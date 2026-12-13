@@ -68,6 +68,9 @@ if [ "$REFRESH_JOBS" = "1" ]; then
 fi
 
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
+# Core Animation's asynchronous layer path races the CPU renderer and SpringBoard
+# restarts now and then; the Android app passes the same (app/.../Kernel.java).
+BOOT_ARGS=(--guest-env CA_DISABLE_ASYNCHRONOUS=1)
 if [ "$WEB_PORT" != "0" ]; then
   KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")
   python3 /opt/idroid/docker/web-panel.py \
@@ -83,4 +86,4 @@ if [ "$#" -gt 0 ]; then
 fi
 
 # shellcheck disable=SC2086
-exec ikernel "${KERNEL_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd
+exec ikernel "${KERNEL_ARGS[@]}" "${BOOT_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd
