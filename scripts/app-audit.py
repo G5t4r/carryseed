@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Opens each built-in iOS app of a booted system and records what happens.
+
+  scripts/app-audit.py OUTDIR [NAME...]
+
+For each Home Screen app (all 49 or the NAMEs given), press Home twice, send its bundle
+identifier to /data/open-app.fifo, wait, then save a screenshot, check the process and
+collect guest-crash lines from ikernel. Writes OUTDIR/report.md, OUTDIR/report.json
+and one PNG per app. "opened" records whether the FIFO write succeeded.
+
+Talks to the panel link like tools/panel.py (IDROID_PANEL_PORT, default 27042) and reads
+the container's processes and log through Docker (PIPSILL_CONTAINER, default
+pipsill-idroid-1; IDROID_AUDIT_WAIT seconds after launching, default 8).
+"""
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+import panel  # noqa: E402
+
+# (name on the Home Screen, bundle identifier, executable): the apps of iOS 27.2.1 for
+# iPhone14,7 that the Home Screen shows (no `hidden` SBAppTag, launch not prohibited).
+APPS = [
+    ("App Store", "com.apple.AppStore", "AppStore"), ("TV", "com.apple.tv", "AppleTV"),
+    ("Apple Vision Pro", "com.apple.visionproapp", "AppleVisionProApp"),
+    ("Books", "com.apple.iBooks", "Books"), ("Watch", "com.apple.Bridge", "Bridge"),
+    ("Calculator", "com.apple.calculator", "Calculator"), ("Camera", "com.apple.camera", "Camera"),
+    ("Compass", "com.apple.compass", "Compass"),
+    ("Contacts", "com.apple.MobileAddressBook", "Contacts"),
+    ("Field Test", "com.apple.FTMInternal", "FTMInternal"),
+    ("FaceTime", "com.apple.facetime", "FaceTime"),
+    ("Feedback", "com.apple.appleseed.FeedbackAssistant", "Feedback Assistant iOS"),
+    ("Files", "com.apple.DocumentsApp", "Files"), ("Find My", "com.apple.findmy", "FindMy"),
+    ("Fitness", "com.apple.Fitness", "Fitness"), ("Freeform", "com.apple.freeform", "Freeform"),
+    ("Games", "com.apple.games", "Games"), ("Health", "com.apple.Health", "Health"),
+    ("Home", "com.apple.Home", "Home"), ("Journal", "com.apple.journal", "Journal"),
+    ("Magnifier", "com.apple.Magnifier", "Magnifier"), ("Maps", "com.apple.Maps", "Maps"),
+    ("Measure", "com.apple.measure", "Measure"), ("Calendar", "com.apple.mobilecal", "MobileCal"),
+    ("Mail", "com.apple.mobilemail", "MobileMail"), ("Notes", "com.apple.mobilenotes", "MobileNotes"),
+    ("Phone", "com.apple.mobilephone", "MobilePhone"), ("Messages", "com.apple.MobileSMS", "MobileSMS"),
+    ("Safari", "com.apple.mobilesafari", "MobileSafari"),
+    ("iTunes Store", "com.apple.MobileStore", "MobileStore"),
+    ("Clock", "com.apple.mobiletimer", "MobileTimer"), ("Music", "com.apple.Music", "Music"),
+    ("News", "com.apple.news", "News"), ("Wallet", "com.apple.Passbook", "Passbook"),
+    ("Passwords", "com.apple.Passwords", "Passwords"),
+    ("Photos", "com.apple.mobileslideshow", "Photos"), ("Podcasts", "com.apple.podcasts", "Podcasts"),
+    ("Settings", "com.apple.Preferences", "Preferences"), ("Preview", "com.apple.Preview", "Preview"),
+    ("Xcode Previews", "com.apple.PreviewShell", "PreviewShell"),
+    ("Reminders", "com.apple.reminders", "Reminders"),
+    ("Translate", "com.apple.Translate", "SequoiaTranslator"),
+    ("Shortcuts", "com.apple.shortcuts", "Shortcuts"), ("Continuity", "com.apple.sidecar", "Sidecar"),
+    ("Stocks", "com.apple.stocks", "Stocks"), ("Remote", "com.apple.TVRemoteApp", "TVRemote"),
+    ("Tips", "com.apple.tips", "Tips"), ("Voice Memos", "com.apple.VoiceMemos", "VoiceMemos"),
+    ("Weather", "com.apple.weather", "Weather"),
+]
+
+CONTAINER = os.environ.get("PIPSILL_CONTAINER", "pipsill-idroid-1")
+WAIT = float(os.environ.get("IDROID_AUDIT_WAIT", "8"))
+
+
+class Panel:
+    def __init__(self):
+        port = int(os.environ.get("IDROID_PANEL_PORT", "27042"))
+        self.s = socket.create_connection(("127.0.0.1", port))
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.frames = panel.Frames(self.s)
+        self.frames.start()
+
+    def home(self):
+        self.s.sendall(struct.pack("<5I", panel.KEY, 0x0C, 0x40, 1, 0))
+        time.sleep(0.06)
+        self.s.sendall(struct.pack("<5I", panel.KEY, 0x0C, 0x40, 0, 0))
+        time.sleep(0.04)
+
+    def shot(self, path):
+        w, h, seq, px = self.frames.settled(1.0)
+        panel.write_png(path, w, h, px)
+        return px
+
+
+def docker(*args):
+    return subprocess.run(["docker", *args], capture_output=True, text=True).stdout
+
+
+def open_app(bid):
+    # Without the FIFO check, redirection could create a regular file before the daemon starts.
+    command = 'test -p /data/open-app.fifo && printf "%s\\n" "$0" > /data/open-app.fifo'
+    try:
+        result = subprocess.run(["docker", "exec", CONTAINER, "sh", "-c", command, bid], timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def running():
+    """Names (`comm`, at most 15 characters) of the container's processes."""
+    out = docker("exec", CONTAINER, "sh", "-c", "cat /proc/[0-9]*/comm 2>/dev/null")
+    return set(out.split("\n"))
+
+
+def crashes(since, exe):
+    lines = subprocess.run(["docker", "logs", "--since", since, CONTAINER],
+                           capture_output=True, text=True)
+    text = lines.stdout + lines.stderr
+    short = exe[:15]
+    pat = re.compile(r"ikernel: guest .*\((%s|%s) pid" % (re.escape(exe), re.escape(short)))
+    return [l for l in text.splitlines() if pat.search(l)][:5]
+
+
+def blank(px):
+    """Share of the frame's pixels equal to its first pixel (one flat colour = nothing drawn)."""
+    first = px[:4]
+    step = 4 * 97
+    same = sum(1 for i in range(0, len(px), step) if px[i:i + 4] == first)
+    return same / (len(px) // step)
+
+
+def audit(out, names):
+    os.makedirs(out, exist_ok=True)
+    p = Panel()
+    p.frames.settled(0.3)
+    results = []
+    for name, bid, exe in APPS:
+        if names and name not in names:
+            continue
+        p.home()
+        time.sleep(1.2)
+        p.home()  # a second press leaves a folder or the search the first press left open
+        time.sleep(1.0)
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)) + "Z"
+        opened = open_app(bid)
+        time.sleep(WAIT)
+        alive = exe[:15] in running()
+        file = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") + ".png"
+        px = p.shot(os.path.join(out, file))
+        crash = crashes(since, exe)
+        r = {"name": name, "bundle": bid, "exe": exe, "opened": opened,
+             "running": alive, "crashes": crash,
+             "flat": round(blank(px), 2), "shot": file}
+        results.append(r)
+        print(f"{name:18} opened={opened!s:5} running={alive!s:5} "
+              f"flat={r['flat']:.2f} crashes={len(crash)}", flush=True)
+    p.home()
+    with open(os.path.join(out, "report.json"), "w") as f:
+        json.dump(results, f, indent=1)
+    with open(os.path.join(out, "report.md"), "w") as f:
+        f.write("| App | Request sent | Running after %gs | Crash lines | Flat share | Screenshot |\n" % WAIT)
+        f.write("| --- | --- | --- | --- | --- | --- |\n")
+        for r in results:
+            f.write(f"| {r['name']} | {'yes' if r['opened'] else 'no'} | "
+                    f"{'yes' if r['running'] else 'no'} | {len(r['crashes'])} | "
+                    f"{r['flat']} | {r['shot']} |\n")
+    return results
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    audit(sys.argv[1], set(sys.argv[2:]))

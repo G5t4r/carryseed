@@ -7,6 +7,7 @@
 // a byte to the FIFO .wake there. This daemon waits on that FIFO and installs every whole
 // entry of the inbox, oldest first; also when it starts, for what came while iOS was not
 // running. Tracked jobs report to Android. Other senders see failures in an iOS alert.
+// The host can also open installed apps through /dev/idroid-open-app, one bundle ID per line.
 //
 // How an app is installed: iOS 27's LaunchServices registers apps only for installd, and
 // installd checks the signature an app came with (an IPA's own, or none, does not pass).
@@ -455,7 +456,6 @@ static void runAction(char command) {
   NSString *page = command=='W' ? @"WIFI" : command=='L' ? @"Privacy&path=LOCATION" : command=='A' ? @"ACCESSIBILITY&path=TOUCH_REACHABILITY_TITLE/AIR_TOUCH_TITLE" : nil;
   if (!page) return;
   NSURL *url = [NSURL URLWithString:[@"prefs:root=" stringByAppendingString:page]];
-  dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices",RTLD_LAZY);
   LSApplicationWorkspace *ws=[NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   BOOL ok=[ws respondsToSelector:@selector(openSensitiveURL:withOptions:)] && [ws openSensitiveURL:url withOptions:@{}];
   if(!ok) {
@@ -467,11 +467,35 @@ static void runAction(char command) {
   }
 }
 
+// A single reader feeds this parser. Keep partial lines across reads and discard
+// the rest of a bad line through its newline, even if its suffix is a valid ID.
+static void openAppByte(char c) {
+  static char line[256];
+  static size_t len;
+  if (c != '\n') {
+    if (len < 255 && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      (c >= '0' && c <= '9') || c == '.' || c == '-'))
+      line[len++] = c;
+    else
+      len = sizeof line;
+    return;
+  }
+  size_t n = len;
+  len = 0;
+  if (!n || n == sizeof line) return;
+  line[n] = 0;
+  NSString *bid = [NSString stringWithUTF8String:line];
+  LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
+  if (![ws applicationIsInstalled:bid])
+    NSLog(@"open %@: not installed", bid);
+  else
+    NSLog(@"open %@: %@", bid, [ws openApplicationWithBundleID:bid] ? @"opened" : @"failed");
+}
+
 // The host closes its writer after each action. Keep a reader alive across every
 // handover so a second writer can never drop a command into a disappearing pipe.
-static void watchControls(void) {
+static void watchControls(const char *path, void (*consume)(char)) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    const char *path = "/dev/idroid-quick-actions";
     struct pollfd p = {open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC), POLLIN, 0};
     while (p.fd >= 0) {
       if (poll(&p, 1, -1) < 0) {
@@ -483,7 +507,7 @@ static void watchControls(void) {
         char commands[64];
         ssize_t n = read(p.fd, commands, sizeof commands);
         if (n < 0 && errno != EINTR && errno != EAGAIN) break;
-        for (ssize_t i = 0; i < n; ++i) @autoreleasepool { runAction(commands[i]); }
+        for (ssize_t i = 0; i < n; ++i) @autoreleasepool { consume(commands[i]); }
       }
       if (p.revents & POLLHUP) {
         // A fresh Linux FIFO reader waits for the next writer without polling the old HUP.
@@ -495,13 +519,15 @@ static void watchControls(void) {
       }
     }
     if (p.fd >= 0) close(p.fd);
-    NSLog(@"guest quick action reader stopped");
+    NSLog(@"%s reader stopped", path);
   });
 }
 
 int main(void) {
   @autoreleasepool {
-    watchControls();
+    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY);
+    watchControls("/dev/idroid-quick-actions", runAction);
+    watchControls("/dev/idroid-open-app", openAppByte);
     watchHome();  // first: SpringBoard may finish while the inbox is scanned
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
@@ -521,7 +547,8 @@ int main(void) {
       else {
         ssize_t n = read(fd, buf, sizeof buf);
         if (n < 0 && errno != EINTR) return 1;  // launchd starts it again
-        // An explicit request can only open our own app. Text never travels via the IPA inbox.
+        // Guest apps can write the IPA inbox, so it can only open our own app and never carries text.
+        // Only the host can write open-app.fifo, and ikernel gives its read end only to this daemon.
         if (n > 0 && memchr(buf, 'C', n)) @autoreleasepool {
           LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
           if ([ws respondsToSelector:@selector(openApplicationWithBundleID:)])

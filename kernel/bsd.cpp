@@ -222,6 +222,21 @@ Sys open_haptic(int flags) {
   return host(fd);
 }
 
+// Only the host writes these FIFOs. Keep them outside the mounted root because
+// host and guest share a Linux uid. Only the guest installer gets a read endpoint.
+Sys open_installer_fifo(const char* name, int flags) {
+  if (strcmp(g_exe_path, "/usr/libexec/idroid-installd") || (flags & O_ACCMODE) != O_RDONLY)
+    return Sys::fail(d::EACCES_);
+  char fifo[path::kMax];
+  if (snprintf(fifo, sizeof fifo, "%s/../%s.fifo", path::root(), name) >= static_cast<int>(sizeof fifo))
+    return Sys::fail(d::ENAMETOOLONG_);
+  if (mkfifo(fifo, 0600) != 0 && errno != EEXIST) return Sys::fail(d::err(errno));
+  struct stat st;
+  if (lstat(fifo, &st) != 0 || !S_ISFIFO(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0077))
+    return Sys::fail(d::EACCES_);
+  return host(open(fifo, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (flags & O_NONBLOCK)));
+}
+
 Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
   const char* gpth = gstr(p);
   if (!gpth) return Sys::fail(d::EFAULT_);
@@ -252,20 +267,8 @@ Sys do_open(int64_t dirfd, uint64_t p, int dflags, int mode) {
     ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
     return fd < 0 && errno == ENOENT ? Sys::fail(d::ENXIO_) : host(fd);
   }
-  // Android writes the host-side FIFO. Only the guest installer gets a read endpoint.
-  // Keep it outside the mounted root: guest and host share a Linux uid.
-  if (!strcmp(host_path, "/dev/idroid-quick-actions")) {
-    if (strcmp(g_exe_path, "/usr/libexec/idroid-installd") || (lflags & O_ACCMODE) != O_RDONLY)
-      return Sys::fail(d::EACCES_);
-    char fifo[path::kMax];
-    if (snprintf(fifo, sizeof fifo, "%s/../quick-actions.fifo", path::root()) >= static_cast<int>(sizeof fifo))
-      return Sys::fail(d::ENAMETOOLONG_);
-    if (mkfifo(fifo, 0600) != 0 && errno != EEXIST) return Sys::fail(d::err(errno));
-    struct stat st;
-    if (lstat(fifo, &st) != 0 || !S_ISFIFO(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0077))
-      return Sys::fail(d::EACCES_);
-    return host(open(fifo, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | (lflags & O_NONBLOCK)));
-  }
+  if (!strcmp(host_path, "/dev/idroid-quick-actions")) return open_installer_fifo("quick-actions", lflags);
+  if (!strcmp(host_path, "/dev/idroid-open-app")) return open_installer_fifo("open-app", lflags);
   // Android creates a fresh report for one confirmed check. Never open a guest-provided
   // path, create the file here, or allow later writes to follow a replacement.
   if (!strcmp(host_path, "/dev/idroid-network-report")) {

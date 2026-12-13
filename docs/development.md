@@ -123,6 +123,11 @@ tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png
 Use `scripts/panel.sh` when targeting a second device via `ANDROID_SERIAL` on a separate
 local port (`PANEL_PORT`, default `27142`).
 
+In Docker, write one bundle identifier per line to the container's `/data/open-app.fifo`
+to ask `idroid-installd` to open a built-in or installed app. Once the Home Screen is ready,
+run `scripts/app-audit.py OUTDIR [NAME...]` to check all 49 Home Screen apps or just the
+named apps and save screenshots, `report.md` and `report.json` in `OUTDIR`.
+
 **Audio link (port `27043`):** streams 16-bit stereo 48 kHz PCM from `/dev/idroid-audio`
 whenever iOS plays sound (when the app relocates the panel link to `PORT`, the audio link
 uses `PORT + 1`):
