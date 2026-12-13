@@ -702,10 +702,9 @@ private var webPanelURL: URL? {
     return URL(string: "http://127.0.0.1:\(port)")
 }
 
-// The project's pages, in Settings and the Help menu. The website is the GitHub project
-// until a site of its own is up.
+// The project's pages, in Settings and the Help menu.
 private let projectLinks: [(String, String)] = [
-    ("Website", "https://github.com/everettjf/pipsill"),
+    ("Website", "https://everettjf.github.io/pipsill/"),
     ("Report an Issue", "https://github.com/everettjf/pipsill/issues"),
     ("iDroid (upstream)", "https://github.com/tiann/iDroid"),
 ]
