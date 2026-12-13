@@ -191,7 +191,7 @@ scripts/build-installer.sh
 
 **设计要点**：
 
-- CPU 路径上限 30 FPS（`kMaxFps`）。iPhone 帧约 4.5 MB，iPad 帧约 13.5 MB；先实测端口转发的吞吐，窗口不可见或最小化时断开面板连接。
+- CPU 路径上限 30 FPS（`kMaxFps`）。iPhone 帧约 11.9 MB（1170×2532×4），实测吞吐见第 4 节；窗口不可见或最小化时断开面板连接（`PIPSILL_KEEP_CONNECTED=1` 可关闭这一行为）。
 - 首启迁移期间不要连接面板，进度条每帧都会走链路并拖慢迁移。
 - 快捷键：`Cmd+H` Home、`Cmd+L` 电源、`Cmd+↑/↓` 音量；左键拖动为单指触控；滚轮发 `IDCR`。
 - 两个端口都以 1 秒间隔自动重连，等待期间窗口显示状态。
@@ -200,7 +200,7 @@ scripts/build-installer.sh
 
 ## 4. 性能预期
 
-以下是按代码和架构做的推断，尚未实测；M1 完成后应补上实测数字。
+下表是按代码和架构做的推断；实测数字在表后。
 
 | 方面 | 相对 Android 手机 | 原因 |
 | --- | --- | --- |
@@ -208,6 +208,20 @@ scripts/build-installer.sh
 | 系统调用密集 | 机制相同，不会更省 | 每个 `svc #0x80` 仍经 `seccomp` 陷入再由 `ikernel` 应答 |
 | 缺页与 `mmap` 密集 | 略有额外成本 | VM 多一层嵌套页表 |
 | 图形（动画、游戏、Watch 表盘） | 更差 | 只有 CPU 渲染；面板链路上限 30 FPS（`kMaxFps`）；每帧整幅 RGBA 走 TCP；依赖 Metal 的内容无法运行 |
+
+**实测**（2026-12-13，OrbStack 2 上的 Docker，VM 12 核 / 15.7 GiB，内核 7.2.12，iPhone14,7 画面 1170×2532，CPU 渲染）：
+
+| 项目 | 结果 | 测法 |
+| --- | --- | --- |
+| 启动到主屏幕（Data 卷已迁移过） | 7–9 秒（两次：9.1、6.6） | 从 `docker-compose up -d` 起计时，到面板链路送出第一幅主屏幕画面；面板端口在 2–3 秒时已可连接 |
+| 首次启动（全新 Data 卷，含 49 个系统 App 迁移） | 约 2 分钟 | 同上，只测过一次 |
+| 空闲占用 | CPU 约 2%，内存 1.7 GiB，约 1700 个线程 | 主屏幕静置 20 秒后 `docker stats` |
+| 界面帧率 | 滑动时 29–30 FPS，即 `kMaxFps` 上限 | 设置列表上下滑动 4 秒收到 98 帧（其中约 2.4 秒在动），`mac-panel` 标题栏读数 29 |
+| 滑动时 CPU | 约 3.8 个核 | 同一次滑动期间容器 cgroup 的 `cpu.stat` |
+| 面板链路吞吐 | 滑动时 330–355 MB/s，没有丢帧迹象 | 每帧 11.85 MB 未压缩 RGBA；在 macOS 侧经 OrbStack 端口转发读 `27142` |
+| `net_dgram_write` 的额外开销 | 每次 `write` 多一次 `getsockopt`，约 0.2 微秒 | 容器内对非套接字 fd 连续调用一百万次取平均；与一次 `seccomp` 陷入相比可忽略 |
+
+iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB；30 FPS 时链路要承受约 355 MB/s，本机回环转发够用。
 
 结论：Phase 1 的 Mac 是一台"CPU 很快、没有 GPU"的设备。日常界面应当可用，图形要超过手机取决于第 5 节。
 
@@ -293,11 +307,15 @@ scripts/build-installer.sh
 ## 7. 里程碑
 
 - [x] **M1 首启**（2026-12-13，OrbStack，内核 7.2.12，VM 不暴露 PAuth）：`docker compose up --build` 完成固件准备并启动到主屏幕；`tools/panel.py shot` 拿到截图，网页面板可交互。首启卡在 `tzinit`，修复见 `kernel/bsd_net.cpp` 的 `net_dgram_write`。
-- [ ] **M2 组件**（2026-12-13 部分完成）：三个 guest 组件已构建，经 `docker-compose.override.yml`（不入库）挂载，`idroid-dns`、`idroid-installd` 在运行。Safari 能联网（容器内可见到 443 端口的连接），`27043` 能连上并给出格式头（48 kHz、双声道、16 位）。未完成：
-  - Safari 页面只画出色块，文字和图片不显示（CPU 渲染下 WebKit 内容的问题，与 `CA_DISABLE_ASYNCHRONOUS=1` 无关）。
-  - 还没有录到非静音的 PCM：锁屏音没有出声，没找到别的声源。
-  - `mediaplaybackd` 有一个线程不停调用未实现的 `aio_write`（返回 `ENOSYS`），占满一个核；`--log missing` 会因此每秒写几万行日志。
-- [ ] **M3 原生客户端**（2026-12-13 初版）：`tools/mac-panel` 已能连上面板并收到画面，音频链路按格式头建流。触控、快捷键、捏合和声音播放尚未逐项实测。
-- [ ] **M4 实测**：补上第 4 节的实测数字（启动时间、界面帧率、面板链路吞吐）。
+- [ ] **M2 组件**（2026-12-13，只剩 Safari 网页内容）：三个 guest 组件已构建，经 `docker-compose.override.yml`（不入库）挂载，`idroid-dns`、`idroid-installd` 在运行。
+  - 联网：Safari 能建立到 443 端口的连接并收到响应。
+  - 声音：已验证。在"设置 > 声音与触感 > 铃声"里点铃声，`tools/panel.py listen` 8 秒内录到 6.5 秒非静音 PCM（48 kHz、双声道、16 位，峰值 25300）。此前录不到是因为音频链路同一时间只服务一个客户端，开着的 `mac-panel` 占着它。
+  - `mediaplaybackd` 空转：已修复。原因是 `aio_write` 等调用未实现，返回 `ENOSYS` 后被不停重试；`kernel/bsd_aio.cpp` 同步实现了 `aio_*` 与 `lio_listio`，修复后该进程不再占 CPU。`tests/abi/aio.c` 还没有在 Mac 上录制 XNU 记录（`scripts/test-abi.sh record aio`）。
+  - 未完成：Safari 的网页内容区是空白的，连 example.com 这样的纯文字页也是；Safari 自己的界面、键盘和搜索建议正常。已排除页面资源、`CA_DISABLE_ASYNCHRONOUS`、`RB_DISABLE_GPU`、`CA_DISABLE_COMPRESSED_CG_IMAGES`、`CA_DISABLE_PRECOMPILED_PIPELINES`。
+- [x] **M3 原生客户端**（2026-12-13）：`tools/mac-panel` 逐项实测通过：点击、拖动滚动列表、滚轮、Home（`Cmd+H` / Device 菜单）、音量键（出现音量条）、铃声经 Mac 扬声器播放链路（客户端收到非静音 PCM 并开始播放）、硬件键盘输入（字母、数字、符号、Shift、退格、回车，在 Safari 地址栏验证）。遗留：
+  - 电源键（`Cmd+L`，也包括 `tools/panel.py key power`）按下后屏幕没有熄灭，原因未查。
+  - Option 捏合只验证了能发出双指触控，没有找到可缩放的界面来确认效果（Safari 页面空白，地图依赖 Metal）。
+  - 声音是否真的从扬声器出来需要人耳确认，自动测试只能确认到客户端开始播放。
+- [x] **M4 实测**（2026-12-13）：第 4 节已补上启动时间、界面帧率、面板链路吞吐和 `net_dgram_write` 开销的实测数字。
 - [ ] **发布前**：完成 0.3 的改名与合规项；注册 GitHub 组织与域名；做一次商标检索。
 - [ ] **M5 GPU 调研**：按 5.5 的顺序完成三项调研，在路线 A 与 B 之间给出选择，或明确结论为不可行。

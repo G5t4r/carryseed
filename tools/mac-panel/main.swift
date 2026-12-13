@@ -2,7 +2,9 @@
 
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import Darwin
+import IOKit.hidsystem
 import QuartzCore
 
 // Little-endian wire values from kernel/hostlink.h.
@@ -380,13 +382,30 @@ private final class AudioLink {
         let samples = UnsafeMutablePointer<Int16>.allocate(capacity: buffer.samplesPerChunk)
         defer { samples.deallocate() }
         let count = buffer.samplesPerChunk * MemoryLayout<Int16>.stride
+        var heard = false
         while readExactly(fd, into: samples, count: count) {
             buffer.enqueue(samples)
+            if !heard, (0..<buffer.samplesPerChunk).contains(where: { samples[$0] != 0 }) {
+                fputs("Audio 127.0.0.1:\(port) playing \(header.first) Hz, \(header.second) channels\n", stderr)
+                heard = true
+            }
         }
     }
 }
 
 @MainActor
+// AppKit can skip responder keyUp delivery while Command is held.
+private final class PanelWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyUp, event.modifierFlags.contains(.command),
+           let panel = firstResponder as? PanelView {
+            panel.keyUp(with: event)
+            return
+        }
+        super.sendEvent(event)
+    }
+}
+
 private final class PanelView: NSView {
     private struct Gesture {
         let session: UInt64
@@ -397,7 +416,13 @@ private final class PanelView: NSView {
     private let link: PanelLink
     private let screenLayer = CALayer()
     private var gesture: Gesture?
-    var session: UInt64?
+    var session: UInt64? {
+        willSet { releaseKeys() }
+        didSet {
+            // A broken socket cannot carry the ups. Retry before accepting new input.
+            if session != nil { releaseKeys() }
+        }
+    }
     var panelSize: CGSize = .zero
 
     init(link: PanelLink) {
@@ -424,6 +449,118 @@ private final class PanelView: NSView {
         CATransaction.setDisableActions(true)
         screenLayer.contents = image
         CATransaction.commit()
+    }
+
+    // HIToolbox Events.h virtual keys to USB HID Keyboard/Keypad page (0x07).
+    private static let usages: [Int: UInt32] = [
+        kVK_ANSI_A: 0x04, kVK_ANSI_B: 0x05, kVK_ANSI_C: 0x06, kVK_ANSI_D: 0x07,
+        kVK_ANSI_E: 0x08, kVK_ANSI_F: 0x09, kVK_ANSI_G: 0x0a, kVK_ANSI_H: 0x0b,
+        kVK_ANSI_I: 0x0c, kVK_ANSI_J: 0x0d, kVK_ANSI_K: 0x0e, kVK_ANSI_L: 0x0f,
+        kVK_ANSI_M: 0x10, kVK_ANSI_N: 0x11, kVK_ANSI_O: 0x12, kVK_ANSI_P: 0x13,
+        kVK_ANSI_Q: 0x14, kVK_ANSI_R: 0x15, kVK_ANSI_S: 0x16, kVK_ANSI_T: 0x17,
+        kVK_ANSI_U: 0x18, kVK_ANSI_V: 0x19, kVK_ANSI_W: 0x1a, kVK_ANSI_X: 0x1b,
+        kVK_ANSI_Y: 0x1c, kVK_ANSI_Z: 0x1d,
+        kVK_ANSI_1: 0x1e, kVK_ANSI_2: 0x1f, kVK_ANSI_3: 0x20, kVK_ANSI_4: 0x21,
+        kVK_ANSI_5: 0x22, kVK_ANSI_6: 0x23, kVK_ANSI_7: 0x24, kVK_ANSI_8: 0x25,
+        kVK_ANSI_9: 0x26, kVK_ANSI_0: 0x27,
+        kVK_Return: 0x28, kVK_Escape: 0x29, kVK_Delete: 0x2a, kVK_Tab: 0x2b,
+        kVK_Space: 0x2c, kVK_ANSI_Minus: 0x2d, kVK_ANSI_Equal: 0x2e,
+        kVK_ANSI_LeftBracket: 0x2f, kVK_ANSI_RightBracket: 0x30, kVK_ANSI_Backslash: 0x31,
+        kVK_ANSI_Semicolon: 0x33, kVK_ANSI_Quote: 0x34, kVK_ANSI_Grave: 0x35,
+        kVK_ANSI_Comma: 0x36, kVK_ANSI_Period: 0x37, kVK_ANSI_Slash: 0x38,
+        kVK_CapsLock: 0x39,
+        kVK_F1: 0x3a, kVK_F2: 0x3b, kVK_F3: 0x3c, kVK_F4: 0x3d,
+        kVK_F5: 0x3e, kVK_F6: 0x3f, kVK_F7: 0x40, kVK_F8: 0x41,
+        kVK_F9: 0x42, kVK_F10: 0x43, kVK_F11: 0x44, kVK_F12: 0x45,
+        kVK_Home: 0x4a, kVK_PageUp: 0x4b, kVK_ForwardDelete: 0x4c,
+        kVK_End: 0x4d, kVK_PageDown: 0x4e, kVK_RightArrow: 0x4f,
+        kVK_LeftArrow: 0x50, kVK_DownArrow: 0x51, kVK_UpArrow: 0x52,
+        kVK_Control: 0xe0, kVK_Shift: 0xe1, kVK_Option: 0xe2, kVK_Command: 0xe3,
+        kVK_RightControl: 0xe4, kVK_RightShift: 0xe5, kVK_RightOption: 0xe6,
+        kVK_RightCommand: 0xe7
+    ]
+
+    // Device-independent flags merge the two sides of each modifier.
+    private static let modifierMasks: [Int: Int32] = [
+        kVK_Control: NX_DEVICELCTLKEYMASK, kVK_RightControl: NX_DEVICERCTLKEYMASK,
+        kVK_Shift: NX_DEVICELSHIFTKEYMASK, kVK_RightShift: NX_DEVICERSHIFTKEYMASK,
+        kVK_Option: NX_DEVICELALTKEYMASK, kVK_RightOption: NX_DEVICERALTKEYMASK,
+        kVK_Command: NX_DEVICELCMDKEYMASK, kVK_RightCommand: NX_DEVICERCMDKEYMASK
+    ]
+    private var heldKeys = Set<Int>()
+    private var pendingCommands = Set<Int>()
+
+    override var acceptsFirstResponder: Bool { true }
+
+    private func setKey(_ code: Int, down: Bool) {
+        guard let session, let usage = Self.usages[code], heldKeys.contains(code) != down else { return }
+        if link.send(inputRecord(keyMagic, 7, usage, down ? 1 : 0, 0), session: session) {
+            if down { heldKeys.insert(code) } else { heldKeys.remove(code) }
+        }
+    }
+
+    func releaseKeys() {
+        pendingCommands.removeAll()
+        for code in heldKeys { setKey(code, down: false) }
+    }
+
+    private func isMenuShortcut(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        return flags == .command && [kVK_ANSI_H, kVK_ANSI_L, kVK_UpArrow, kVK_DownArrow,
+                                     kVK_ANSI_Q].contains(Int(event.keyCode))
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.modifierFlags.contains(.command), !isMenuShortcut(event),
+              Self.usages[Int(event.keyCode)] != nil else { return false }
+        keyDown(with: event)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard !event.isARepeat, !isMenuShortcut(event) else { return }
+        if event.modifierFlags.contains(.command) {
+            for code in [kVK_Command, kVK_RightCommand] {
+                if modifierDown(code, event) { setKey(code, down: true) }
+            }
+            pendingCommands.removeAll()
+        }
+        setKey(Int(event.keyCode), down: true)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        setKey(Int(event.keyCode), down: false)
+    }
+
+    func consumeMenuCommand() {
+        pendingCommands.removeAll()
+    }
+
+    private func modifierDown(_ code: Int, _ event: NSEvent) -> Bool {
+        guard let mask = Self.modifierMasks[code] else { return false }
+        return event.modifierFlags.rawValue & UInt(mask) != 0
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        let code = Int(event.keyCode)
+        if code == kVK_CapsLock {
+            // macOS reports each toggle, while the guest expects a complete press.
+            setKey(code, down: true)
+            setKey(code, down: false)
+            return
+        }
+        guard session != nil, Self.modifierMasks[code] != nil else { return }
+        let down = modifierDown(code, event)
+        if code == kVK_Command || code == kVK_RightCommand {
+            // Defer Command until a guest key follows so menu actions stay local.
+            if down {
+                pendingCommands.insert(code)
+                return
+            }
+            // A standalone Command tap was consumed by neither a menu nor a guest chord.
+            if pendingCommands.remove(code) != nil { setKey(code, down: true) }
+        }
+        setKey(code, down: down)
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -517,6 +654,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var fps = 0
     private var fpsStart = ProcessInfo.processInfo.systemUptime
     private var buttonsDown: [Int: UInt64] = [:]
+    private let keepConnected = ProcessInfo.processInfo.environment["PIPSILL_KEEP_CONNECTED"] == "1"
 
     init(panelPort: UInt16, audioPort: UInt16) {
         let panel = PanelLink(port: panelPort)
@@ -524,7 +662,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         audio = AudioLink(port: audioPort)
         view = PanelView(link: panel)
         let initialSize = CGSize(width: 320, height: 320 * 2532.0 / 1170)
-        window = NSWindow(contentRect: CGRect(origin: .zero, size: initialSize),
+        window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
@@ -548,18 +686,31 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     func windowDidChangeOcclusionState(_ notification: Notification) { updateVisibility() }
     func windowDidMiniaturize(_ notification: Notification) { updateVisibility() }
     func windowDidDeminiaturize(_ notification: Notification) { updateVisibility() }
-    func windowDidResignKey(_ notification: Notification) { view.cancelTouch() }
+    func windowDidBecomeKey(_ notification: Notification) { window.makeFirstResponder(view) }
+    func windowDidResignKey(_ notification: Notification) {
+        view.releaseKeys()
+        view.cancelTouch()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { view.releaseKeys() }
 
     func windowWillClose(_ notification: Notification) {
         view.cancelTouch()
+        view.releaseKeys()
         panel.setVisible(false)
         timer?.invalidate()
     }
 
     private func updateVisibility() {
-        let value = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        // PIPSILL_KEEP_CONNECTED=1: stay on the panel link while covered by other windows too
+        // (for a screen recorder, or a tool that drives the window in the background).
+        let value = window.isVisible && !window.isMiniaturized
+            && (keepConnected || window.occlusionState.contains(.visible))
         guard value != visible else { return }
-        if !value { view.cancelTouch() }
+        if !value {
+            view.releaseKeys()
+            view.cancelTouch()
+        }
         visible = value
         panel.setVisible(value)
         present()
@@ -667,6 +818,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func pressButton(_ sender: NSMenuItem) {
+        view.consumeMenuCommand()
         if sender.tag == 0x40 {
             view.homeSwipe()
             return

@@ -9,3 +9,11 @@ mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
 swiftc -O -module-cache-path "$module_cache" "$source_dir/main.swift" -o "$output_dir/mac-panel"
+
+# The same binary as an application bundle, so that macOS gives it a name, a Dock icon
+# and an identity that accessibility tools can address: open build/mac-panel/Pipsill.app
+app="$output_dir/Pipsill.app/Contents"
+mkdir -p "$app/MacOS"
+cp "$output_dir/mac-panel" "$app/MacOS/mac-panel"
+cp "$source_dir/Info.plist" "$app/Info.plist"
+codesign -f -s - "$output_dir/Pipsill.app" 2>/dev/null
