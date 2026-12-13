@@ -53,6 +53,8 @@ type codePatch struct {
 
 func branch(from, to uint64) uint32 { return 0x14000000 | uint32(((to-from)>>2)&0x3FFFFFF) }
 
+func branchLink(from, to uint64) uint32 { return 0x80000000 | branch(from, to) }
+
 // cbz64 is `cbz xN, to` at from (to within 1 MiB).
 func cbz64(from uint64, n uint32, to uint64) uint32 {
 	return 0xB4000000 | uint32(((to-from)>>2)&0x7FFFF)<<5 | n&0x1F
@@ -90,6 +92,42 @@ var codePatches = []codePatch{
 	// then continue into the original product-type checks.
 	{addr: 0x222D74AF8, sum: "d36fa96ef9ede171b9c3218e969583c166f11687fb90f9a8e857766d2bdaf722",
 		words: []uint32{0xB0B0AC69, 0xB94BB529, 0x36F801A9, 0x902434B4, 0x8B001694, 0x9136C294}},
+	// 24B156 CoreMaterial: the software compositor cannot sample the backdrop.
+	// After isBackdropRequiredEver, send only software backdrops down the existing
+	// no-backdrop path (including the captureOnly check, filter reset and disable).
+	// Use the zero padding after CoreMaterial __TEXT. The method saves x22 and
+	// otherwise leaves it unused. Set w22 only when overriding a requested backdrop.
+	{addr: 0x1BBD139EC, sum: "2b7115b526bf1275a0cf5b4ae0e383c7b54451eb686212224d2f46cb7da14f1a",
+		words: []uint32{branch(0x1BBD139EC, 0x1BBD22E28)}},
+	{addr: 0x1BBD13AB4, sum: "1cf1e663d70d51c0f775f79069c0155873d80e3f0ee054755cb5e23a3d0e53b4",
+		words: []uint32{branchLink(0x1BBD13AB4, 0x1BBD22E48)}},
+	{addr: 0x1BBD22E28, sum: "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb",
+		words: []uint32{
+			0x52800016, 0x360000A0, // mov w22,0; tbz w0,0, ...e40
+			0xF0E42EE9, 0xB94BB529, 0x37F80069, // renderer as above; tbnz w9,31, ...e44
+			0x52800036, branch(0x1BBD22E40, 0x1BBD13A8C), branch(0x1BBD22E44, 0x1BBD139F0),
+			// tintColor interpolates recipe tintAlpha, which can be transparent.
+			// Keep its RGB but ask MTColor for alpha 1 before the original claim
+			// and CGColor conversion. Leave naturally translucent layers alone.
+			0x35000056, branch(0x1BBD22E4C, 0x1C007A5D0), // cbnz w22, ...e50; b tintColor
+			branchLink(0x1BBD22E50, 0x1C007A5D0), 0x1E6E1000, // tintColor; fmov d0,1
+			branchLink(0x1BBD22E58, 0x1C0046FF0), branch(0x1BBD22E5C, 0x1BBD13AB8),
+		}},
+	// 24B156 UIKitCore: _UIAlertControllerPhoneTVMacView's _updateGlassBackground
+	// installs a _UIViewGlass whose _resolvedMaterialUsingTraitCollection:size:
+	// returns nil. In the glass, non-popover case only, use UIColor.systemBackgroundColor
+	// on the view itself on CPU. Rejoin for the style's corner curve and radius.
+	// Use the padding after UIKitCore __TEXT. GPU resumes the _UIViewGlass allocation.
+	{addr: 0x18543AFEC, sum: "77f2dcb67da428a53eabca63109538c1b0f6ce2e0c4229429a11c387d663c22d",
+		words: []uint32{branch(0x18543AFEC, 0x1867A0ED4)}},
+	{addr: 0x1867A0ED4, sum: "7955cb2de90dd9efc6df9fdbf5f5d10c114f4135a9a6b52db1003be749e32f7a",
+		words: []uint32{
+			0xB0FEDB09, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...ee8
+			0xF02CFA68, branch(0x1867A0EE4, 0x18543AFF0), // relocated adrp x8, _UIViewGlass page
+			0xF02CFA48, 0xF9444D00, branchLink(0x1867A0EF0, 0x1880FE870), // UIColor GOT; systemBackgroundColor
+			0xAA0003E2, 0xAA1303E0, branchLink(0x1867A0EFC, 0x1880D48C0), // [self setBackgroundColor:x2]
+			0xD2800014, branch(0x1867A0F04, 0x18543B018), // x20 = nil for release of skipped glass
+		}},
 	// PencilKit: +[PKMetalResourceHandler sharedResourceHandlerWithDevice:] makes a handler
 	// even for a nil device, and the handler's block then builds its compute pipelines from
 	// functions a nil device never made: Metal aborts on "computeFunction must not be nil".

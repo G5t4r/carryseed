@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data` or `fwprep job`.
-const launchdPruneVersion = "p1-2-v17\n"
+const launchdPruneVersion = "p1-2-v18\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -29,6 +29,11 @@ const launchdPruneVersion = "p1-2-v17\n"
 // (bluetoothd, wifid, WirelessRadioManager, PerfPowerServices, seld, aonsensed,
 // biometrickitd.pearl, mobileactivationd, manageddeviced, sleepd) are intentionally NOT here.
 var launchdDisabledLabels = []string{
+	// 24B156: this FSEvents indexer repeatedly hits Swift _assertionFailure at boot.
+	// Both notification registration and FIDaemon storage setup have fatal exits.
+	// Until a caller trace identifies the failing operation, prune only this job.
+	// Files queries use searchd's SearchAgent (see launchdReenabledLabels).
+	"com.apple.fileindexerd",
 	// Absent SEP DRM, IOWatchdog, NVMe panic dump, CoreDevice TCP pairing. fairplayd is
 	// named for its SEP generation: H2 on the iPhone, A2 on the iPad. While launchd keeps
 	// its MachServices, a synchronous request to com.apple.fairplayd.versioned waits for an

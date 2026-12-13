@@ -1,5 +1,38 @@
 # Known issues
 
+## Pipsill on the Mac
+
+Status of the 49 apps on the Home Screen of iOS 27.2.1 on Pipsill 0.1.0, checked with
+`scripts/app-audit.py` (each app opened, screenshotted and checked for a crash) and by hand. The
+container has no GPU: everything is drawn by the CPU.
+
+**Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
+App Store (browsing; no Apple Account), Books, Calculator, Calendar, Camera (no camera: no picture),
+Clock, Compass, Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
+sign in), Fitness, Freeform, Health, Home, Journal, Magnifier (no camera), Mail (add an account),
+Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
+Wi-Fi), Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
+iTunes Store.
+
+**Partly**: Maps (places, search and guides work; the map itself is grey, it needs Metal);
+Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
+empty screen on their own).
+
+**Do not start, need Metal or ARKit**: Apple Vision Pro, Games, Weather (and its widget), Measure.
+
+Also known:
+
+- No GPU yet, so no Metal apps or games; frame rate is up to 30 a second.
+- There is no frosted glass (the CPU renderer cannot blur what lies behind): materials draw as
+  plain colours and alerts get an opaque platter. Control Center's background is not dimmed
+  and most of its controls have no platter.
+- Location Services are off and there is no GPS; apps that ask show the "Turn On Location
+  Services" alert.
+- No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
+- Encrypted App Store apps do not run; install unencrypted `.ipa` files.
+
+The rest of this file is iDroid's, about its Android app.
+
 Read this before reporting. Please don't open a new issue for what is listed here; if you have
 something new about one, add it with your logs to the issue named.
 

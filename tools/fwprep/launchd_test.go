@@ -160,7 +160,7 @@ func TestDNSJob(t *testing.T) {
 // v12 intelligentroutingd and generativeexperiencesd, v13 kept the iPad's fairplayd.A2, v14
 // the App Store's daemons, v15 duetexpertd and mobileassetd, and v16 Wallet and Spotlight.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -224,6 +224,9 @@ func repruneOldRoot(t *testing.T, stamp string) {
 			"RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{}}
 		overrides[label] = true
 	}
+	const indexer = "com.apple.fileindexerd"
+	original[jobKey(indexer)] = map[string]any{
+		"Label": indexer, "MachServices": map[string]any{"com.apple.FileIndexer": true}}
 	const fairplay = "com.apple.fairplayd.A2"
 	original[jobKey(fairplay)] = map[string]any{
 		"Label": fairplay, "MachServices": map[string]any{"com.apple.fairplayd.versioned": true}}
@@ -269,6 +272,9 @@ func repruneOldRoot(t *testing.T, stamp string) {
 	if jobs[installerJobKey] == nil {
 		t.Error("installer job missing")
 	}
+	if jobs[jobKey(indexer)] != nil {
+		t.Error("fileindexerd still holds its Mach services")
+	}
 	if jobs[jobKey(fairplay)] != nil {
 		t.Error("fairplayd.A2 still holds its Mach services")
 	}
@@ -287,6 +293,9 @@ func repruneOldRoot(t *testing.T, stamp string) {
 		if _, ok := disabled[label]; ok {
 			t.Errorf("%s still in disabled.plist", label)
 		}
+	}
+	if disabled[indexer] != true {
+		t.Error("fileindexerd not in disabled.plist")
 	}
 	if disabled[fairplay] != true {
 		t.Error("fairplayd.A2 not in disabled.plist")
