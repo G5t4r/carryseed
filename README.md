@@ -48,6 +48,8 @@ is drawn on the CPU, and is shown by the native `mac-panel` app.
   your Mac's keyboard as a hardware keyboard, Home / power / volume buttons, sound through the
   Mac's speakers, and a settings window for the battery level and charging.
 - Internet access, including Safari pages.
+- Install your own unencrypted `.ipa` apps by dropping them on the window.
+- Most of the 49 built-in apps open and work, and the Home Screen has its wallpaper.
 - A web viewer at `http://127.0.0.1:8080` for a quick look in a browser.
 
 Graphics are drawn on the CPU at up to 30 frames a second; apps that need Metal do not work yet.
@@ -56,28 +58,19 @@ work.
 
 ## Getting started
 
-You need an Apple Silicon Mac with Xcode (or its Command Line Tools), a Docker runtime with at
-least 8 GB of memory given to its VM (12 GB recommended), and about 40 GB of free disk.
+You need an Apple Silicon Mac with Xcode, a Docker runtime with at least 8 GB of memory given to
+its VM (12 GB recommended), and about 40 GB of free disk. In short:
 
-1. Build and start iOS. The first start downloads the firmware (~11 GB, resumable) from Apple's
-   servers into a Docker volume, prepares it, and sets up iOS (a few minutes):
+```sh
+scripts/build-dns.sh && scripts/build-audio.sh && scripts/build-installer.sh
+cp docker/compose.guest.yml docker-compose.override.yml
+docker compose up --build -d
+tools/mac-panel/build.sh && open build/mac-panel/Pipsill.app
+```
 
-   ```sh
-   docker compose up --build
-   ```
-
-2. Build and open the Mac app:
-
-   ```sh
-   tools/mac-panel/build.sh
-   ```
-
-   ```sh
-   open build/mac-panel/Pipsill.app
-   ```
-
-Networking, sound and app installation use small helpers that run inside iOS; they need the iOS
-SDK to build. See step 3 of [PLAN.md](PLAN.md) and [docker-compose.yml](docker-compose.yml).
+The first start downloads the firmware (~11 GB) from Apple's servers and sets up iOS, which takes
+several minutes. The [user guide](docs/user-guide.md) explains each step, the controls, installing
+apps and what to do when something goes wrong.
 
 ## Roadmap
 
@@ -109,6 +102,7 @@ For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Pi
 
 | Document | Contents |
 | --- | --- |
+| [docs/user-guide.md](docs/user-guide.md) | Setting up and using Pipsill |
 | [PLAN.md](PLAN.md) | Pipsill's design on the Mac, measurements, milestones and roadmap (Chinese) |
 | [tools/mac-panel/README.md](tools/mac-panel/README.md) | The Mac app: building, controls, battery settings |
 | [docs/building.md](docs/building.md) | Building from source and host-side firmware setup |

@@ -1,6 +1,8 @@
-# iDroid Documentation
+# Pipsill documentation
 
-Developer and technical documentation for iDroid.
+Developer and technical documentation for Pipsill, a fork of [iDroid](https://github.com/tiann/iDroid).
+To set up and use Pipsill on a Mac, read the [user guide](user-guide.md). The documents below
+come from iDroid and describe the Android design Pipsill inherits.
 
 ## Documents
 
@@ -24,4 +26,4 @@ Developer and technical documentation for iDroid.
   GPU support status.
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — license headers, DCO sign-off, and clean-room
   rules.
-- [TRADEMARKS.md](../TRADEMARKS.md) — rules for using the iDroid name and logo.
+- [TRADEMARKS.md](../TRADEMARKS.md) — iDroid's rules for its name and logo, which is why this fork has its own name.

@@ -1,6 +1,7 @@
 # AGENTS.md
 
-Guidance for coding agents working in the iDroid repository. Read this file first; load the
+Guidance for coding agents working in the Pipsill repository, a fork of iDroid that runs on
+Apple Silicon Macs (see `PLAN.md` and `docs/user-guide.md`). Read this file first; load the
 deeper references under `docs/` and `gpu/` only when your task touches those areas.
 
 ## Project overview
