@@ -44,6 +44,11 @@ bool copy_out(uint64_t dst, const void* src, size_t n);
 Sys bsd(Ctx& c, int num, const uint64_t* a);
 uint64_t mach(Ctx& c, int num, const uint64_t* a);
 
+// BSD AIO uses the same positioned transfers as pread/pwrite, with a stream fallback.
+Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset, bool streams);
+Sys aio_call(Ctx& c, int num, const uint64_t* a);
+void reset_aio(bool fork_child);
+
 // In a forked child: forget the parent's psynch mutex handoffs.
 void reset_sync_after_fork();
 

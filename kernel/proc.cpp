@@ -60,7 +60,10 @@ pid_t fork_guest() {
   trap::necp_before_fork();
   pid_t child = ::fork();
   const int saved_errno = errno;
-  if (child == 0) path::fork_child();
+  if (child == 0) {
+    path::fork_child();
+    trap::reset_aio(true);
+  }
   trap::necp_after_fork();
   fileport::after_fork(child == 0);
   hostlink::torch_after_fork(child == 0);
@@ -396,6 +399,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   th->call_state = 0;
   th->suspend_count = 0;
   th->stopped = 0;
+  trap::reset_aio(false);
   guest_signals_on_exec(th);
 
   uint64_t lo, hi;

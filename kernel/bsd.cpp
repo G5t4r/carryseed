@@ -1278,6 +1278,16 @@ static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, ui
   return result;
 }
 
+Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset, bool streams) {
+  void* p = gp<void>(buf);
+  ssize_t r = writing ? pwrite(fd, p, len, offset) : pread(fd, p, len, offset);
+  bool stream = streams && r < 0 && errno == ESPIPE;
+  if (stream) r = writing ? write(fd, p, len) : read(fd, p, len);
+  if (!writing && r < 0 && errno == EFAULT && memobj::prepare_write(buf, len))
+    r = stream ? read(fd, p, len) : pread(fd, p, len, offset);
+  return transfer(fd, writing, host(r));
+}
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
@@ -1315,14 +1325,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       return transfer(a[0], true, host(r));
     }
-    case B_pread: case B_pread_nocancel: {
-      ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
-      if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
-        r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
-      return transfer(a[0], false, host(r));
-    }
+    case B_aio_fsync: case B_aio_return: case B_aio_suspend: case B_aio_suspend_nocancel:
+    case B_aio_cancel: case B_aio_error: case B_aio_read: case B_aio_write: case B_lio_listio:
+      return aio_call(c, n, a);
+    case B_pread: case B_pread_nocancel:
+      return positioned_io(static_cast<int>(a[0]), false, a[1], a[2], static_cast<int64_t>(a[3]), false);
     case B_pwrite: case B_pwrite_nocancel:
-      return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]))));
+      return positioned_io(static_cast<int>(a[0]), true, a[1], a[2], static_cast<int64_t>(a[3]), false);
     case B_preadv: case B_preadv_nocancel:
       return transfer(a[0], false, host(preadv(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), static_cast<off_t>(a[3]))));
     case B_pwritev: case B_pwritev_nocancel:
