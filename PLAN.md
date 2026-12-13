@@ -1,6 +1,8 @@
 # Pipsill：在 Apple Silicon macOS 上运行 iOS 用户态的落地方案
 
-本文所有路径均相对本仓库根目录。本仓库当前没有 `build/` 和 `work/`：构建产物和固件都需要在本方案内生成或下载。
+本文所有路径均相对本仓库根目录。`build/` 与 `work/` 不入库：构建产物在本机生成，固件由容器下载到数据卷。
+
+当前状态（2026-12-13）：Phase 1 已完成（第 3、4、7 节），iOS 在 Mac 上以 CPU 渲染运行，有原生窗口、触控、键盘、声音和电池设置。接下来的工作见第 8 节。
 
 ## 0. 项目信息
 
@@ -8,25 +10,24 @@
 
 - **名称**：Pipsill，读作 "PIP-sil"。pip 是苹果籽，sill 是窗台：窗台上的一粒苹果籽，对应两个目标平台。
 - **定位**：基于 iDroid 的衍生项目，沿用其 `ikernel`、`fwprep` 与 Docker 路线，把 iOS 用户态带到桌面电脑上。
-- **目标平台**：只有两个——Apple Silicon Mac，以及 ARM 版 Windows。没有其他平台计划。
+- **目标平台**：Apple Silicon Mac 是当前唯一在做的平台。ARM 版 Windows 是长期计划，手头没有这类设备，短期不开发。没有其他平台计划。
 - **对外表述**：名字用 Pipsill，来源写作 "based on iDroid"。不把 iDroid 用作本项目的名字。
 
 名称查重（2026-12-13）：网页搜索无同名产品、公司或项目；GitHub 无同名仓库、用户或组织；PyPI、npm、crates.io 无同名包；`pipsill.com`、`.dev`、`.io` 无解析记录。未做商标检索，域名与 GitHub 组织尚未注册。
 
-### 0.2 仓库形态：在 fork 里做
+### 0.2 仓库形态：带上游历史，独立发展
 
-继续在本仓库（带上游完整历史的 fork，`github.com/everettjf/pipsill`）里开发，不另开项目。
+在本仓库（带上游完整历史的 fork，`github.com/everettjf/pipsill`）里开发，今后独立发展（2026-12-13 定）。
 
-- **协议上两者没有区别**：只要使用 `ikernel`、`fwprep` 的代码，Pipsill 就是 iDroid 的衍生作品，无论仓库怎么组织都要整体以 GPL-3.0-or-later 发布。
-- **长期目标必须改内核**：Mac 上用 GPU 要换宿主层（5.3），Windows 没有 `seccomp`，同样要换拦截方式和宿主层。这些改动在 `kernel/` 里，与上游代码分不开。
-- **上游活跃**：保留完整历史才能持续合并上游修复。
+- **协议上没有区别**：只要使用 `ikernel`、`fwprep` 的代码，Pipsill 就是 iDroid 的衍生作品，无论仓库怎么组织都要整体以 GPL-3.0-or-later 发布。
+- **必须改内核**：Phase 1 已经改了 `kernel/`（`aio`、`net_dgram_write`）、`tools/fwprep`（`drawing`）和 `docker/`（电池）；Mac 上用 GPU 还要换宿主层（5.3）。这些改动与上游代码分不开。
 - **历史即署名**：完整的提交记录保留了原作者信息。
+- **与上游的关系**：短期内不向上游提 PR。上游的修复按需挑着合并，不追求保持同步；分歧变大后合并成本会上升，这是接受的代价。
 
 工程约定：
 
-- 新代码放新目录（如 `tools/mac-panel`，将来 macOS 与 Windows 的宿主层各一个目录），尽量不改上游已有文件，减少合并冲突。
-- 对上游也有用的通用修复提 PR 回馈上游；上游要求每个提交带 `Signed-off-by`（`git commit -s`）。
-- Phase 1 几乎不需要改上游代码：Docker 路线原样可用，新增的只有 `mac-panel`。
+- 新功能优先放新目录（如 `tools/mac-panel`），改上游已有文件时保持改动集中，便于以后挑上游的修复。
+- 每个提交仍带 `Signed-off-by`（`git commit -s`），沿用仓库既有约定。
 
 ### 0.3 协议与合规
 
@@ -44,7 +45,7 @@
 公开发布前要完成的改名：
 
 - README、网站与文档中作为项目名出现的 iDroid。
-- 若发布 Android 应用：应用名、包名、图标和启动画面，位置见 [TRADEMARKS.md](TRADEMARKS.md) 的表格。只发布 Mac 与 Windows 端时不涉及。
+- 若发布 Android 应用：应用名、包名、图标和启动画面，位置见 [TRADEMARKS.md](TRADEMARKS.md) 的表格。只发布 Mac 端时不涉及。
 
 只在本地使用时，以上改名都不是必须的。
 
@@ -78,16 +79,17 @@
 - **存储**：rootfs 位于 named volume（VM 内 ext4），不经过 virtiofs，大小写、链接和 socket 语义都正确。
 - **前后端解耦**：面板链路 `27042`、音频链路 `27043` 是 TCP，compose 已映射到宿主 `127.0.0.1`；另有 `8080` 网页交互面板。
 
-本方案真正的新增工作只有两项：macOS 原生客户端 `mac-panel`（Phase 1），以及 GPU 加速的可行性调研（Phase 2，见第 5 节）。
+在这个底座上，Phase 1 实际新增的是：macOS 原生客户端 `mac-panel`、三处内核与固件准备的修复（见第 7 节 M1、M2）、容器里的电池上报。GPU 加速仍是待调研项（Phase 2，见第 5 节）。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
 │ macOS 宿主 (Apple Silicon)                                            │
 │   浏览器  http://127.0.0.1:8080      网页面板（已有）                   │
 │   tools/panel.py                     截屏/触控/按键冒烟（已有）          │
-│   tools/mac-panel（新增）             AppKit 窗口 + 音频播放             │
+│   tools/mac-panel（新增）             AppKit 窗口 + 音频播放 + 设置       │
 │        ├── 127.0.0.1:27042  面板链路（kernel/hostlink.h）              │
-│        └── 127.0.0.1:27043  音频链路                                   │
+│        ├── 127.0.0.1:27043  音频链路                                   │
+│        └── 127.0.0.1:8080   /api/battery（电池设置）                   │
 ├──────────────────────────────────────────────────────────────────────┤
 │ Docker VM (arm64 Linux, Virtualization.framework)                     │
 │   容器 idroid：entrypoint.sh → fwprep install → ikernel /sbin/launchd  │
@@ -99,12 +101,12 @@
 
 ## 2. 前置条件
 
-| 项 | 现状 | 动作 |
+| 项 | 本机现状（2026-12-13） | 新环境要做的 |
 | --- | --- | --- |
-| 容器运行时 | 本机未安装 `docker` | 安装 OrbStack、Colima 或 Docker Desktop 之一；给 VM 至少 8 GB 内存（建议 12 GB）、6 核、约 40 GB 磁盘（保留固件时更多） |
-| 固件 | 本仓库无 `work/fw` | `iPhone14,7` 与 `Watch7,1` 首次启动自动下载（约 11 GB，可续传）；也可把 `*.ipsw` 放进数据卷的 `firmware/` |
-| Guest 组件 | 本仓库无 `build/guest-*` | 需要 Xcode 与 iOS SDK，在 macOS 上构建（见 Step 3） |
-| 内核能力 | 未实测 | Docker VM 内核需 5.13+；PAuth 是否暴露由 `fwprep` 读 `AT_HWCAP` 自动适配，无需手动加 `-nopauth` |
+| 容器运行时 | OrbStack，VM 12 核 / 15.7 GiB | 安装 OrbStack、Colima 或 Docker Desktop 之一；给 VM 至少 8 GB 内存（建议 12 GB）、6 核、约 40 GB 磁盘（保留固件时更多） |
+| 固件 | 已在数据卷里 | `iPhone14,7` 与 `Watch7,1` 首次启动自动下载（约 11 GB，可续传）；也可把 `*.ipsw` 放进数据卷的 `firmware/` |
+| Guest 组件 | 已构建在 `build/guest-*` | 需要 Xcode 与 iOS SDK，在 macOS 上构建（见 Step 3） |
+| 内核能力 | 内核 7.2.12，VM 不暴露 PAuth，`fwprep` 已自动走 `-nopauth` | Docker VM 内核需 5.13+；PAuth 是否暴露由 `fwprep` 读 `AT_HWCAP` 自动适配，无需手动加 `-nopauth` |
 
 设备选择：先用默认的 `iPhone14,7` 打通，它是仓库的主要目标且固件可自动下载。`iPad14,1` 属实验性，`docker/fetch-firmware.py` 不带它的下载条目，需要自备 IPSW，放到打通之后再试。
 
@@ -162,9 +164,9 @@ scripts/build-installer.sh
 
 ### Step 4：macOS 原生客户端 `tools/mac-panel`
 
-网页面板走 MJPEG 且没有声音，适合验证；`mac-panel` 提供低延迟画面、正确的滑动惯性和音频。先完成 Step 1–3，再评估网页面板的差距后动手。
+网页面板走 MJPEG 且没有声音，适合验证；`mac-panel` 提供低延迟画面、正确的滑动惯性和音频。已完成，用法见 [tools/mac-panel/README.md](tools/mac-panel/README.md)。
 
-实现形式：单文件 Swift（AppKit + AVAudioEngine），零第三方依赖，`swiftc` 直接编译；文件首行加 `SPDX-License-Identifier: GPL-3.0-or-later`。
+实现形式：单文件 Swift（AppKit + AVAudioEngine），零第三方依赖，`tools/mac-panel/build.sh` 用 `swiftc` 编译成 `Pipsill.app`（`dev.pipsill.panel`）。
 
 **协议**（以 [kernel/hostlink.h](kernel/hostlink.h) 为准，全部小端）：
 
@@ -182,7 +184,7 @@ scripts/build-installer.sh
 | --- | --- | --- |
 | `IDTM` | `u64 monotonic_ns, u64 0` | `mac-panel` 不发送：`ikernel` 拿它和自己的 `CLOCK_MONOTONIC` 比（`mach_time_of()`，`kernel/iokit.cpp`），那是 VM 的时钟，不是 Mac 的；不发时按到达时间算 |
 | `IDTC` | `u32 finger, u32 phase(0/1/2/3), f32 x, f32 y` | 归一化 0..1 触控，原点左上 |
-| `IDKY` | `u32 page, u32 usage, u32 down, u32 0` | Home / 电源 / 音量键 |
+| `IDKY` | `u32 page, u32 usage, u32 down, u32 0` | Home / 电源 / 音量键，以及硬件键盘（HID 第 7 页） |
 | `IDPT` | `u32 buttons, u32 flags, f32 x, f32 y` | 指针事件，iPad 上可用 |
 | `IDCR` | `f32 dy, f32 dx, u32 0, u32 0` | 滚轮 / 表冠 |
 | `IDNP` | `u32 1`，其余为 0 | 不接收 GPU 宿主自己显示的帧（仅 Phase 2 用） |
@@ -193,8 +195,13 @@ scripts/build-installer.sh
 
 - CPU 路径上限 30 FPS（`kMaxFps`）。iPhone 帧约 11.9 MB（1170×2532×4），实测吞吐见第 4 节；窗口不可见或最小化时断开面板连接（`PIPSILL_KEEP_CONNECTED=1` 可关闭这一行为）。
 - 首启迁移期间不要连接面板，进度条每帧都会走链路并拖慢迁移。
-- 快捷键：`Cmd+H` Home、`Cmd+L` 电源、`Cmd+↑/↓` 音量；左键拖动为单指触控；滚轮发 `IDCR`。
+- 设备按键：标题栏有 Home、电源、音量减、音量加四个按钮，Device 菜单里也有；快捷键 `Cmd+H` Home、`Cmd+L` 电源、`Cmd+↑/↓` 音量。
+- 触控：左键拖动为单指触控；滚轮发 `IDCR`；按住 Option 拖动，或打开 Device > Two-Finger Drag（标题栏也有开关），为双指捏合。
+- 键盘：其余按键作为硬件键盘转发给 iOS。
 - 两个端口都以 1 秒间隔自动重连，等待期间窗口显示状态。
+- 设置窗口（`Cmd+,`）：电池电量和是否充电，见下。
+
+**电池**：`ikernel` 的 `--battery-socket` 接收 40 字节的 `IDBT` 记录。容器里由 `docker/web-panel.py` 上报，状态存在数据卷的 `battery.json`，默认 100%、充电中，初值可用环境变量 `IDROID_BATTERY_PERCENT`、`IDROID_BATTERY_CHARGING` 设定。运行中经 `GET/POST http://127.0.0.1:8080/api/battery` 读写，网页面板和 `mac-panel` 的设置窗口都走这个接口。只在网页面板启用时有效。
 
 ---
 
@@ -317,8 +324,10 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
   - 捏合：在 Safari 的 apple.com 上实测，`mac-panel` 的双指拖动把放大的页面缩回原大小。两个入口都测过：Device > Two-Finger Drag 菜单开关，以及向窗口发送 Option 按下事件后的普通拖动。
   - 声音：点铃声后 `mac-panel` 先后打印 `Audio … playing 48000 Hz, 2 channels` 和 `Audio output: the output device is pulling sound`，即 Mac 默认输出设备（Mac mini Speakers）的渲染线程取到了非静音采样。扬声器实际出声已由人耳确认（2026-12-13）。
 - [x] **M4 实测**（2026-12-13）：第 4 节已补上启动时间、界面帧率、面板链路吞吐和 `net_dgram_write` 开销的实测数字。
-- [ ] **发布前**：完成 0.3 的改名与合规项；注册 GitHub 组织与域名；做一次商标检索。
-- [ ] **M5 GPU 调研**：按 5.5 的顺序完成三项调研，在路线 A 与 B 之间给出选择，或明确结论为不可行。
+- [x] **M4 之后的补充**（2026-12-13）：`mac-panel` 标题栏的设备按键与捏合开关；电池电量可设（容器上报、`/api/battery`、网页面板控件、`mac-panel` 设置窗口），实测状态栏图标随设置变化。
+- [ ] **M5 GPU 调研**：按 5.5 的顺序完成三项调研，在路线 A 与 B 之间给出选择，或明确结论为不可行。第一项（读 `reims-vgpu` 源码）提前到现在做，见第 8 节。
+
+发布相关的事项归入第 8 节的 v0.1。
 
 ---
 
@@ -326,7 +335,22 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 M1–M4 完成后的方向（2026-12-13 定）。除标明"已实测"的以外，各 App 的状况尚未逐个看过，所以 v0.2 的第一步是摸底。
 
-建议的顺序：先把 v0.3 的最小路径打通（能装一个自己编译的 App），再做 v0.2。能装自己的 App 之后，可以写针对性的小测试程序来调试系统 App 的问题。
+建议的顺序：
+
+1. 现在就做 M5 的第一项调研（读 `reims-vgpu` 源码，回答 5.4 第一项）。成本最低，又决定 v0.2 和 v0.4 里有多少项能真正解决。
+2. 把 v0.3 的最小路径打通（能装一个自己编译的 App）。之后可以写针对性的小测试程序来调试系统 App 的问题。
+3. 再做 v0.2，然后 v0.4、v0.5。
+
+v0.1 的发布事项与以上互不依赖，决定公开时再做。
+
+### v0.1 当前状态的首个版本
+
+功能即 M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘、声音、电池设置。剩下的只有发布事项：
+
+- [ ] 完成 0.3 的改名与合规项（README、文档中作为项目名出现的 iDroid；写明基于 iDroid 及改动）。
+- [ ] 注册 GitHub 组织与域名；做一次商标检索。
+- [ ] 把 `m1-first-boot` 分支合入 `main`，打标签。
+- [ ] 一份面向使用者的上手说明：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
 
 ### v0.2 系统自带 App 全部可用
 
@@ -361,5 +385,13 @@ M1–M4 完成后的方向（2026-12-13 定）。除标明"已实测"的以外�
 ### 贯穿各版本
 
 - **GPU（M5）**：地图、相机预览、游戏、部分墙纸和动画最终都卡在没有 Metal 上。与 v0.2 并行调研，它决定 v0.2 和 v0.4 有多少项能真正解决。
-- **Windows on ARM**：放在本仓库，客户端在 `tools/win-panel/`，与 `tools/mac-panel/` 并列，`kernel/` 和 `docker/` 不出现平台分支。v0.3 之后先做一次与 M1 相同的可行性检查（WSL2 的内核版本、`seccomp`、页大小、端口转发吞吐），再写客户端。
-- **命名**：项目名保持 Pipsill，对外以"based on iDroid"说明来源。名字里不带 Mac，因为范围包含 Windows。
+- **上游**：独立发展，短期不提 PR（0.2 节）。上游修了与本项目相关的问题时按需挑着合并。
+- **命名**：项目名保持 Pipsill，对外以"based on iDroid"说明来源。名字里不带 Mac，因为长期范围包含 Windows。
+
+### 长期：Windows on ARM
+
+不在以上任何版本里。手头没有 ARM 芯片的 Windows 设备，短期无法开发和验证（2026-12-13 定）。有设备后的做法：
+
+- 放在本仓库，不另开项目。第一阶段走 WSL2 加现有 Docker 路线，只新增客户端 `tools/win-panel/`，与 `tools/mac-panel/` 并列，`kernel/` 和 `docker/` 不出现平台分支。
+- 先做一次与 M1 相同的可行性检查（WSL2 的内核版本、`seccomp`、页大小、端口转发吞吐），再写客户端。
+- 不经 Linux 的原生移植（Windows 没有 `seccomp`，要换拦截方式和宿主层）与 5.3 同级，更远。
