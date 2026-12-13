@@ -29,6 +29,9 @@ if [ ! -f "$ROOT_DIR/.system-volume" ] || [ ! -f "$ROOT_DIR/private/var/.data-vo
   fi
 fi
 
+# Docker has no GPU host, so WebKit needs bitmap backing stores to draw pages.
+fwprep drawing -root "$ROOT_DIR" -accelerated=false
+
 # Install optional guest components if mounted under /opt/idroid/guest
 REFRESH_JOBS=0
 if [ -f /opt/idroid/guest/idroid-dns ]; then

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -184,10 +185,11 @@ func applyLocale(root string, want localeSettings) error {
 	return os.WriteFile(stamp, raw, 0o644)
 }
 
-// mergePlist sets keys in the dictionary plist at path (made where there is none; one that
-// cannot be read is made anew), keeping its other keys.
+// mergePlist creates or updates a dictionary plist, keeping unrelated keys.
+// A nil value removes the key.
 func mergePlist(path string, keys map[string]any) error {
 	doc := map[string]any{}
+	changed := false
 	if raw, err := os.ReadFile(path); err == nil {
 		// A file this cannot read as a dictionary is left as it is: rewriting it with only
 		// these keys would lose the rest of its preferences.
@@ -199,9 +201,22 @@ func mergePlist(path string, keys map[string]any) error {
 		}
 	} else if !os.IsNotExist(err) {
 		return err
+	} else {
+		changed = true
 	}
 	for k, val := range keys {
-		doc[k] = val
+		if val == nil {
+			if _, ok := doc[k]; ok {
+				delete(doc, k)
+				changed = true
+			}
+		} else if !reflect.DeepEqual(doc[k], val) {
+			doc[k] = val
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

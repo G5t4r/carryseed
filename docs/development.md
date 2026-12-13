@@ -148,6 +148,11 @@ and the sparse APFS image at `/dev/disk0s1` formatted by the firmware's `newfs_a
 By default `fwprep data` disables the lock screen via SpringBoard's `SBDontLockEver` managed
 preference. Set `IDROID_LOCKSCREEN=1` in the environment to keep the lock screen enabled.
 
+For CPU rendering, run `fwprep drawing -root DIR -accelerated=false` before boot to make
+WebKit use bitmap backing stores. Docker runs this automatically. Before reusing the root
+with a GPU host, run `fwprep drawing -root DIR -accelerated=true` to remove the override
+from the guest's global preferences.
+
 ### Shared cache patches (`tools/fwprep/cache.go`)
 
 `tools/fwprep` is the single source of truth for firmware preparation on both the app and
