@@ -158,9 +158,9 @@ func TestDNSJob(t *testing.T) {
 // `fwprep job` restores previously pruned jobs and extensions without a firmware install.
 // v7 predates eager chronod, v10 still disabled photoanalysisd, v11 siriactionsd and linkd,
 // v12 intelligentroutingd and generativeexperiencesd, v13 kept the iPad's fairplayd.A2, v14
-// the App Store's daemons, and v15 duetexpertd and mobileassetd.
+// the App Store's daemons, v15 duetexpertd and mobileassetd, and v16 Wallet and Spotlight.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -208,6 +208,8 @@ func repruneOldRoot(t *testing.T, stamp string) {
 		"com.apple.intelligentroutingd", "com.apple.generativeexperiencesd",
 		"com.apple.amsaccountsd", "com.apple.appstored", "com.apple.itunesstored",
 		"com.apple.jetpackassetd", "com.apple.duetexpertd", "com.apple.mobileassetd",
+		"com.apple.passd", "com.apple.financed", "com.apple.searchd",
+		"com.apple.corespotlightservice", "com.apple.spotlight.IndexAgent",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	original := map[string]any{

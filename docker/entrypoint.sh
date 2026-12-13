@@ -39,19 +39,16 @@ fi
 fwprep drawing -root "$ROOT_DIR" -accelerated=false
 
 # Install optional guest components if mounted under /opt/idroid/guest
-REFRESH_JOBS=0
 if [ -f /opt/idroid/guest/idroid-dns ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-dns "$ROOT_DIR/usr/libexec/idroid-dns"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
-  REFRESH_JOBS=1
 fi
 
 if [ -f /opt/idroid/guest/idroid-installd ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-installd "$ROOT_DIR/usr/libexec/idroid-installd"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
-  REFRESH_JOBS=1
 fi
 
 if [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/guest/iDroidAudio.driver/Info.plist ]; then
@@ -63,9 +60,8 @@ if [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/g
   chmod 644 "$HAL_DIR/Info.plist"
 fi
 
-if [ "$REFRESH_JOBS" = "1" ]; then
-  fwprep job -root "$ROOT_DIR" >/dev/null || true
-fi
+# Refresh launchd overrides and re-prune outdated roots even without guest helpers.
+fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2
 
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
 # Core Animation's asynchronous layer path races the CPU renderer and SpringBoard

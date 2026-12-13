@@ -14,15 +14,16 @@ import (
 
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
-// launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v16\n"
+// launchd.plist.orig on the next `fwprep data` or `fwprep job`.
+const launchdPruneVersion = "p1-2-v17\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
 // Apple Watch/Vision companion services, always-crashing daemons, background telemetry /
 // proactive / Duet schedulers, and non-essential system services (HomeKit, Siri/AI,
-// cellular/telephony, iCloud/Apple ID/Store/Wallet, Find My/Health, Screen Time/MDM,
-// Continuity/AirDrop, widgets/Spotlight) that no foreground iOS app depends on.
+// cellular/telephony, iCloud/Apple ID/Store, Find My/Health, Screen Time/MDM,
+// Continuity/AirDrop, widgets). Wallet and Spotlight services used by foreground apps
+// are kept on demand (see launchdReenabledLabels).
 //
 // Daemons whose live clients retry-loop on bootstrap_look_up or break Home Screen boot
 // (bluetoothd, wifid, WirelessRadioManager, PerfPowerServices, seld, aonsensed,
@@ -158,7 +159,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.sociallayerd",
 	"com.apple.cmfsyncagent",
 
-	// iCloud / Push / Apple ID / Store / TV / Books / GameCenter / Wallet / Finance.
+	// iCloud / Push / Apple ID / Store / TV / Books / GameCenter / Secure Element.
 	"com.apple.cloudd",
 	"com.apple.apsd",
 	"com.apple.syncdefaultsd",
@@ -178,8 +179,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.videosubscriptionsd",
 	"com.apple.gamed",
 	"com.apple.gamepolicyd",
-	"com.apple.passd",
-	"com.apple.financed",
 	"com.apple.seserviced",
 	"com.apple.frauddefensed",
 
@@ -225,12 +224,9 @@ var launchdDisabledLabels = []string{
 	"com.apple.pfd",
 	"com.apple.mediaanalysisd",
 
-	// Widgets / Spotlight / Accessibility / Background indexers.
-	"com.apple.searchd",
+	// Widgets / Accessibility / Background indexers.
 	"com.apple.AccessibilityUIServer",
 	"com.apple.accessibility.axassetsd",
-	"com.apple.corespotlightservice",
-	"com.apple.spotlight.IndexAgent",
 	"com.apple.siriappintentsd",
 	"com.apple.remoteappintentsd",
 	"com.apple.contacts.postersyncd",
@@ -302,6 +298,13 @@ var launchdDisabledLabels = []string{
 //	com.apple.mobileassetd: duetexpertd has it make the data vault of its
 //	DuetExpertCenterAsset first (MAEnsureDataVault), and aborts when that fails: without
 //	mobileassetd duetexpertd ends on a breakpoint each time it starts.
+//	com.apple.passd and com.apple.financed: Wallet needs the pass library and retries
+//	com.apple.financed.service.coredatastore synchronously until the scene-create watchdog
+//	kills it when the store is unavailable.
+//	com.apple.searchd owns Spotlight's SearchAgent, IndexAgent and IndexDelegateAgent.
+//	Without SearchAgent, Files and Preview queries fail with CSSearchQueryErrorDomain -2001.
+//	Keep CoreSpotlight and the separate spotlight.IndexAgent job (spotlight.userfs) on
+//	demand for file indexing and Home Screen Spotlight searches.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -325,6 +328,11 @@ var launchdReenabledLabels = []string{
 	"com.apple.jetpackassetd",
 	"com.apple.duetexpertd",
 	"com.apple.mobileassetd",
+	"com.apple.passd",
+	"com.apple.financed",
+	"com.apple.searchd",
+	"com.apple.corespotlightservice",
+	"com.apple.spotlight.IndexAgent",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
