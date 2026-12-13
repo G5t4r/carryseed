@@ -25,6 +25,8 @@ services:
       IDROID_BATTERY_PERCENT: "${IDROID_BATTERY_PERCENT:-100}"   # integer 0–100
       IDROID_BATTERY_CHARGING: "${IDROID_BATTERY_CHARGING:-true}" # true/false or 1/0
       IDROID_KEEP_FIRMWARE: "${IDROID_KEEP_FIRMWARE:-0}"
+      # The guest's time zone until the Mac app reports the Mac's (an IANA name, e.g. Europe/Paris).
+      IDROID_TIMEZONE: "${IDROID_TIMEZONE:-}"
       IDROID_ARGS: "${IDROID_ARGS:-}"
     volumes:
       - idroid-data:/data

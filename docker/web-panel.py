@@ -528,6 +528,51 @@ def extract_ipa(source, out: Path):
     return app.name, bundle
 
 
+ZONE_NAME = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*")
+
+
+def set_time_zone(zone, root=None, saved=None):
+    """Point the guest's zone links at zone, as iOS Settings does (/var/db/timezone/localtime,
+    a link into /var/db/timezone/zoneinfo), and keep the choice in saved for the next boot
+    (docker/entrypoint.sh). Returns whether the links changed. The Android app does the same
+    at every boot (app/.../GuestFiles.java timeZone)."""
+    root = root or DATA / "root"
+    saved = saved or DATA / "timezone"
+    if not isinstance(zone, str) or len(zone) > 64 or not ZONE_NAME.fullmatch(zone) or ".." in zone:
+        raise ValueError("bad time zone name")
+    if not (root / "usr/share/zoneinfo.default" / zone).is_file():
+        raise ValueError("the firmware has no zone " + zone)
+    target = "/var/db/timezone/zoneinfo/" + zone
+    changed = False
+    for link in (root / "private/var/db/timezone/localtime", root / "private/etc/localtime"):
+        if link.parent.is_dir() and not (link.is_symlink() and os.readlink(link) == target):
+            fresh = link.with_name(link.name + ".new")
+            fresh.unlink(missing_ok=True)
+            fresh.symlink_to(target)
+            fresh.replace(link)
+            changed = True
+    tmp = saved.with_name(saved.name + ".new")
+    tmp.write_text(zone + "\n")
+    tmp.replace(saved)
+    return changed
+
+
+def announce_time_zone(fifo=None):
+    """Tell the running guest (idroid-installd) to post the time zone notifications. Without a
+    reader (the guest is not up), the zone applies at its next boot."""
+    try:
+        fd = os.open(fifo or DATA / "open-app.fifo", os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        os.write(fd, b"-timezone\n")
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def inbox():
     return DATA / "root/private/var/mobile/Media/iDroidInbox"
 
@@ -756,6 +801,18 @@ def make_handler(bridge: PanelBridge, battery: Battery):
                     self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save battery settings")
                     return
                 self._json(state)
+                return
+            if self.path == "/api/timezone":
+                try:
+                    changed = set_time_zone(data.get("zone"))
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                    return
+                except OSError:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not set the time zone")
+                    return
+                self._json({"zone": data.get("zone"), "changed": changed,
+                            "announced": changed and announce_time_zone()})
                 return
             if self.path == "/api/touch":
                 bridge.touch(int(data.get("phase", 0)), float(data.get("x", 0.5)), float(data.get("y", 0.5)))

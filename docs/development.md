@@ -136,6 +136,9 @@ In Docker, write one bundle identifier per line to the container's `/data/open-a
 to ask `idroid-installd` to open a built-in or installed app. Once the Home Screen is ready,
 run `scripts/app-audit.py OUTDIR [NAME...]` to check all 49 Home Screen apps or just the
 named apps and save screenshots, `report.md` and `report.json` in `OUTDIR`.
+The line `-timezone` makes it post the time zone notifications, after the web panel's
+`POST /api/timezone` (`{"zone": "Europe/Paris"}`) has pointed the guest's zone links at a zone
+from the firmware's zone data and saved it in `/data/timezone` for the entrypoint.
 
 **Audio link (port `27043`):** streams 16-bit stereo 48 kHz PCM from `/dev/idroid-audio`
 whenever iOS plays sound (when the app relocates the panel link to `PORT`, the audio link

@@ -51,6 +51,13 @@ prepared with `fwprep data -lockscreen` locks on it.
 
 The seven Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands and the Two-Finger Drag switch are also in the Device menu, and in the Device menu button at the right of the window's title bar (with Install App… and Settings…). The Help menu and the Settings window link to the project's website, its issues, and the upstream iDroid project.
 
+## Time zone
+
+At launch, and when the Mac's time zone changes, mac-panel sends it to the web panel
+(`POST /api/timezone`). The container points iOS's zone at it, iOS's clock follows at once, and
+the container keeps it for the next boot. Until the app has run once, iOS uses
+`IDROID_TIMEZONE` from `docker-compose.yml`, else UTC.
+
 ## Install an app
 
 Drop one unencrypted `.ipa` onto the iOS display, choose **Device > Install App…** (Command-I), or

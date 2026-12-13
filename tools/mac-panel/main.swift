@@ -841,8 +841,53 @@ private final class BatterySettings: NSObject {
     }
 }
 
+// Tells the container the Mac's time zone (POST /api/timezone), so iOS's clock is the Mac's:
+// at launch, again when the Mac's zone changes, and every 10 s until the web panel answers
+// (the container may start after the app). The container keeps it for the next boot.
+@MainActor
+private final class TimeZoneSync {
+    private var sent: String?
+    private var retry: Timer?
+
+    func start() {
+        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.send() }
+        }
+        send()
+    }
+
+    private func send() {
+        retry?.invalidate()
+        retry = nil
+        NSTimeZone.resetSystemTimeZone()
+        let zone = TimeZone.current.identifier
+        guard zone != sent, let base = webPanelURL else { return }
+        var request = URLRequest(url: base.appendingPathComponent("api/timezone"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["zone": zone])
+        Task {
+            let status = (try? await URLSession.shared.data(for: request))
+                .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+            if status == 200 {
+                sent = zone
+            } else if status == 400 {
+                FileHandle.standardError.write(Data("time zone \(zone): not in iOS's zone data\n".utf8))
+                sent = zone
+            } else {
+                retry = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
+                    MainActor.assumeIsolated { self.send() }
+                }
+            }
+        }
+    }
+}
+
 @MainActor
 private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let timeZone = TimeZoneSync()
     private let panel: PanelLink
     private let audio: AudioLink
     private let view: PanelView
@@ -896,6 +941,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         updateVisibility()
         scheduleDisplay(hz: 0)
         audio.start()
+        timeZone.start()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

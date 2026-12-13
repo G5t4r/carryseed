@@ -73,7 +73,7 @@ Run these from the repository root.
 | Command-comma | Settings (battery level and charging) |
 
 The Device button at the right of the title bar has the same commands. The screen does not lock
-by default.
+by default. iOS takes the Mac's time zone from the Mac app.
 
 ## Install an app
 

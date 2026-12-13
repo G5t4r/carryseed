@@ -63,6 +63,17 @@ fi
 # Refresh launchd overrides and re-prune outdated roots even without guest helpers.
 fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2
 
+# The guest's time zone: the one the Mac app last reported (POST /api/timezone, saved in
+# /data/timezone), else IDROID_TIMEZONE. A fresh Data volume has UTC.
+ZONE="$(cat "$DATA/timezone" 2>/dev/null || true)"
+ZONE="${ZONE:-${IDROID_TIMEZONE:-}}"
+if [ -n "$ZONE" ]; then
+  python3 -c 'import importlib.util, sys
+s = importlib.util.spec_from_file_location("web_panel", "/opt/idroid/docker/web-panel.py")
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+m.set_time_zone(sys.argv[1])' "$ZONE" || echo "time zone $ZONE not applied" >&2
+fi
+
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
 # Core Animation's asynchronous layer path races the CPU renderer and SpringBoard
 # restarts now and then; the Android app passes the same (app/.../Kernel.java).

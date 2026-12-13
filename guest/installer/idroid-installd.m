@@ -7,7 +7,8 @@
 // a byte to the FIFO .wake there. This daemon waits on that FIFO and installs every whole
 // entry of the inbox, oldest first; also when it starts, for what came while iOS was not
 // running. Tracked jobs report to Android. Other senders see failures in an iOS alert.
-// The host can also open installed apps through /dev/idroid-open-app, one bundle ID per line.
+// The host can also open installed apps through /dev/idroid-open-app, one bundle ID per line
+// (and announce a new time zone with the line "-timezone").
 //
 // How an app is installed: iOS 27's LaunchServices registers apps only for installd, and
 // installd checks the signature an app came with (an IPA's own, or none, does not pass).
@@ -484,6 +485,15 @@ static void openAppByte(char c) {
   len = 0;
   if (!n || n == sizeof line) return;
   line[n] = 0;
+  // "-timezone" (no bundle ID starts with '-'): the host has pointed the zone links at
+  // another zone. Post what Settings posts when it sets the time zone, so that libc and
+  // CFTimeZone read the zone again and the status bar's clock follows.
+  if (!strcmp(line, "-timezone")) {
+    notify_post("com.apple.system.timezone");
+    notify_post("SignificantTimeChangeNotification");
+    NSLog(@"time zone changed by the host");
+    return;
+  }
   NSString *bid = [NSString stringWithUTF8String:line];
   LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   if (![ws applicationIsInstalled:bid])

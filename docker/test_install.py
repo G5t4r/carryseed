@@ -90,5 +90,38 @@ class InstallTests(unittest.TestCase):
             panel.extract_ipa(ipa({"X.app/X": b""}), self.out)
 
 
+
+class TimeZoneTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "root"
+        (self.root / "usr/share/zoneinfo.default/Europe").mkdir(parents=True)
+        (self.root / "usr/share/zoneinfo.default/Europe/Paris").write_bytes(b"TZif")
+        for d in ("private/var/db/timezone", "private/etc"):
+            (self.root / d).mkdir(parents=True)
+        (self.root / "private/var/db/timezone/localtime").symlink_to("/var/db/timezone/zoneinfo/UTC")
+        self.saved = Path(self.tmp.name) / "timezone"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_sets_both_links_and_saves(self):
+        self.assertTrue(panel.set_time_zone("Europe/Paris", self.root, self.saved))
+        for link in ("private/var/db/timezone/localtime", "private/etc/localtime"):
+            self.assertEqual(os.readlink(self.root / link), "/var/db/timezone/zoneinfo/Europe/Paris")
+        self.assertEqual(self.saved.read_text(), "Europe/Paris\n")
+        self.assertFalse(panel.set_time_zone("Europe/Paris", self.root, self.saved))
+
+    def test_rejects_unknown_and_bad_names(self):
+        for zone in ("Mars/Olympus", "../etc", "Europe/../../x", "", None, "a b"):
+            with self.assertRaises(ValueError):
+                panel.set_time_zone(zone, self.root, self.saved)
+        self.assertFalse(self.saved.exists())
+
+    def test_no_reader_is_not_announced(self):
+        fifo = Path(self.tmp.name) / "fifo"
+        os.mkfifo(fifo)
+        self.assertFalse(panel.announce_time_zone(fifo))
+
 if __name__ == "__main__":
     unittest.main()
