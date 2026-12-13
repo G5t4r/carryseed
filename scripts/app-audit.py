@@ -116,6 +116,21 @@ def crashes(since, exe):
     return [l for l in text.splitlines() if pat.search(l)][:5]
 
 
+# SpringBoard's "Turn On Location Services" alert (Location Services are off) stays over
+# every app opened after the one that asked. Its Cancel button sits here.
+ALERT_CANCEL = (0.684, 0.562)
+
+
+def alert_up(frame):
+    w, h, _, px = frame
+    for x, y in (ALERT_CANCEL, (0.70, 0.565)):
+        i = (int(y * h) * w + int(x * w)) * 4
+        r, g, b = px[i], px[i + 1], px[i + 2]
+        if not (r < 60 and 40 < g < 140 and b > 130):
+            return False
+    return True
+
+
 def blank(px):
     """Share of the frame's pixels equal to its first pixel (one flat colour = nothing drawn)."""
     first = px[:4]
@@ -139,13 +154,19 @@ def audit(out, names):
         since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)) + "Z"
         opened = open_app(bid)
         time.sleep(WAIT)
+        alert = alert_up(p.frames.settled(1.0))
+        if alert:
+            panel.touch(p.s, 0, *ALERT_CANCEL)
+            time.sleep(0.08)
+            panel.touch(p.s, 2, *ALERT_CANCEL)
+            time.sleep(1.5)
         alive = exe[:15] in running()
         file = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") + ".png"
         px = p.shot(os.path.join(out, file))
         crash = crashes(since, exe)
         r = {"name": name, "bundle": bid, "exe": exe, "opened": opened,
              "running": alive, "crashes": crash,
-             "flat": round(blank(px), 2), "shot": file}
+             "flat": round(blank(px), 2), "shot": file, "alert": alert}
         results.append(r)
         print(f"{name:18} opened={opened!s:5} running={alive!s:5} "
               f"flat={r['flat']:.2f} crashes={len(crash)}", flush=True)

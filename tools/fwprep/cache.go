@@ -79,6 +79,17 @@ var codePatches = []codePatch{
 	{addr: 0x184301BB4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x184301BB4, 0x1846713D8)}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{addr: 0x1846BA540, words: []uint32{0xD2800000, 0xD65F03C0}},
+	// 24B156 PosterBoard, PBFInitialPosterHelper's provider/descriptor choice.
+	// Mercury cannot create its wallpaper coordinator without Metal. Use the
+	// existing CollectionsPoster path at 0x222D74B34, which gets the device's
+	// wallpaper ID from WKDefaultWallpaperManager. Leave saved posters alone.
+	// Test the renderer above at runtime (adrp/ldr w9, tbz w9,31): the CPU
+	// branch has bit 31 clear, the entry restored by restore_metal_compositor
+	// has it set. On GPU, index the adjacent space.dynamic and celosia.timeOfDay
+	// CFStrings by PUIFeatureEnabled's boolean (x20 = 0x26B408DB0 + x0*32),
+	// then continue into the original product-type checks.
+	{addr: 0x222D74AF8, sum: "d36fa96ef9ede171b9c3218e969583c166f11687fb90f9a8e857766d2bdaf722",
+		words: []uint32{0xB0B0AC69, 0xB94BB529, 0x36F801A9, 0x902434B4, 0x8B001694, 0x9136C294}},
 	// PencilKit: +[PKMetalResourceHandler sharedResourceHandlerWithDevice:] makes a handler
 	// even for a nil device, and the handler's block then builds its compute pipelines from
 	// functions a nil device never made: Metal aborts on "computeFunction must not be nil".

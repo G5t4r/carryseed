@@ -181,6 +181,34 @@ host scripts. To add a new patch to the shared cache:
    On a device, point `-patch-only` at
    `root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`.
 
+### Testing the initial wallpaper on 24B156
+
+With software compositing, PosterBoard asks CollectionsPoster for the device's
+default wallpaper. With Metal it keeps the firmware's choice. This only affects
+initial selection. Docker patches the cache at startup, but an existing poster
+store keeps its selection even after a change of renderer.
+
+To exercise initial selection on an existing Docker test volume, stop the guest
+and move the poster store aside. This also sets aside custom Lock Screens and
+their widget layouts. Keep the backup until you have checked the result.
+
+```sh
+docker compose build idroid
+docker compose stop idroid
+docker compose run --rm --no-deps --entrypoint sh idroid -ec '
+  cd "/data/root/private/var/mobile/Library/Application Support"
+  store=PRBPosterExtensionDataStore
+  test ! -e "$store.before-wallpaper-test"
+  mv "$store" "$store.before-wallpaper-test"
+'
+docker compose up -d idroid
+```
+
+After the Home Screen settles, capture it with `tools/panel.py key home shot x.png`
+(set `IDROID_PANEL_PORT` to the mapped host port). To restore the old store, stop
+the guest again, move the newly created store to a different unused name, and
+move the backup back to `PRBPosterExtensionDataStore` before booting.
+
 ## Profiling helpers
 
 - `scripts/guest-ps.sh` — runs on device; lists live guest processes with host PID, name,
