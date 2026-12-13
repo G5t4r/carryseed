@@ -16,7 +16,16 @@ scripts/test-abi.sh         # compare ikernel's answers with XNU's (tests/abi/RE
 scripts/test-audio.sh       # boot iOS, play a tone inside iOS, verify it on the audio link
 scripts/boot.sh [options]   # boot iOS as adb's shell user, outside the app (boot.sh stop to end)
 scripts/sym.sh 0x18053efd8  # resolve a guest address in the firmware's shared cache
+scripts/cache-sym.py 0x181c76ac0 0x1b25ed4cc  # nearest names and sections without .symbols (unslid, 24B156)
 ```
+
+With the Docker web panel enabled, run `scripts/build-hello.sh` and then
+`scripts/install-ipa.sh --docker build/hello/PipsillHello.ipa` to try an unencrypted app.
+Use `--docker URL` to override `http://127.0.0.1:${IDROID_WEB_PORT:-8080}`. The CLI, browser
+and Mac panel send up to 4 GiB of raw IPA bytes as `application/octet-stream` to
+`POST /api/install` (optional `?name=` for logging). The response includes `entry`, `app`
+and `bundle`. Poll `GET /api/install/ENTRY` for up to 60 seconds. The initial state is
+`pending`, then receipts include `state`, `detail` and `done`. Only `installed` means success.
 
 ## Device targets (`IDROID_TARGET`)
 

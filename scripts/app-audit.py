@@ -111,7 +111,8 @@ def crashes(since, exe):
                            capture_output=True, text=True)
     text = lines.stdout + lines.stderr
     short = exe[:15]
-    pat = re.compile(r"ikernel: guest .*\((%s|%s) pid" % (re.escape(exe), re.escape(short)))
+    # "ikernel: guest fault (/Applications/Games.app/Games pid 453): signal 11 ..."
+    pat = re.compile(r"ikernel: guest .*\((?:\S*/)?(%s|%s) pid" % (re.escape(exe), re.escape(short)))
     return [l for l in text.splitlines() if pat.search(l)][:5]
 
 

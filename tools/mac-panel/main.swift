@@ -6,6 +6,7 @@ import Carbon.HIToolbox
 import Darwin
 import IOKit.hidsystem
 import QuartzCore
+import UniformTypeIdentifiers
 
 // Little-endian wire values from kernel/hostlink.h.
 private let frameMagic: UInt32 = 0x42464449   // IDFB
@@ -439,6 +440,27 @@ private final class PanelView: NSView {
         }
     }
     var panelSize: CGSize = .zero
+    let installStatus = NSTextField(wrappingLabelWithString: "")
+    var dropIPA: ((URL) -> Bool)?
+
+    private func droppedFile(_ sender: NSDraggingInfo) -> URL? {
+        let board = sender.draggingPasteboard
+        guard board.pasteboardItems?.count == 1,
+              let path = board.string(forType: .fileURL), let url = URL(string: path),
+              url.isFileURL, url.pathExtension.lowercased() == "ipa",
+              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        else { return nil }
+        return url
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        droppedFile(sender) == nil ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let file = droppedFile(sender) else { return false }
+        return dropIPA?(file) == true
+    }
 
     init(link: PanelLink) {
         self.link = link
@@ -447,6 +469,20 @@ private final class PanelView: NSView {
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.addSublayer(screenLayer)
         screenLayer.contentsGravity = .resizeAspect
+        registerForDraggedTypes([.fileURL])
+        installStatus.isHidden = true
+        installStatus.textColor = .white
+        installStatus.backgroundColor = NSColor.black.withAlphaComponent(0.85)
+        installStatus.drawsBackground = true
+        installStatus.alignment = .center
+        installStatus.maximumNumberOfLines = 5
+        installStatus.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(installStatus)
+        NSLayoutConstraint.activate([
+            installStatus.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            installStatus.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            installStatus.topAnchor.constraint(equalTo: topAnchor, constant: 20)
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -522,7 +558,7 @@ private final class PanelView: NSView {
     private func isMenuShortcut(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         return flags == .command && [kVK_ANSI_H, kVK_ANSI_L, kVK_UpArrow, kVK_DownArrow,
-                                     kVK_ANSI_Comma, kVK_ANSI_Q].contains(Int(event.keyCode))
+                                     kVK_ANSI_Comma, kVK_ANSI_I, kVK_ANSI_Q].contains(Int(event.keyCode))
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -660,6 +696,28 @@ private final class PanelView: NSView {
     }
 }
 
+private var webPanelURL: URL? {
+    guard let port = UInt16(ProcessInfo.processInfo.environment["IDROID_WEB_PORT"] ?? "8080"),
+          port != 0 else { return nil }
+    return URL(string: "http://127.0.0.1:\(port)")
+}
+
+// The project's pages, in Settings and the Help menu. The website is the GitHub project
+// until a site of its own is up.
+private let projectLinks: [(String, String)] = [
+    ("Website", "https://github.com/everettjf/pipsill"),
+    ("Report an Issue", "https://github.com/everettjf/pipsill/issues"),
+    ("iDroid (upstream)", "https://github.com/tiann/iDroid"),
+]
+
+private extension NSBox {
+    static func separator() -> NSBox {
+        let box = NSBox()
+        box.boxType = .separator
+        return box
+    }
+}
+
 @MainActor
 private final class BatterySettings: NSObject {
     private struct Reading: Decodable {
@@ -668,13 +726,12 @@ private final class BatterySettings: NSObject {
         let connected: Bool
     }
 
-    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 380, height: 150),
+    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 215),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
     private let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
     private let level = NSTextField(labelWithString: "—")
     private let charging = NSButton(checkboxWithTitle: "Charging", target: nil, action: nil)
     private let status = NSTextField(wrappingLabelWithString: "")
-    private let webPort = UInt16(ProcessInfo.processInfo.environment["IDROID_WEB_PORT"] ?? "8080") ?? 0
     private var busy = false
 
     override init() {
@@ -693,7 +750,21 @@ private final class BatterySettings: NSObject {
         status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         let row = NSStackView(views: [NSTextField(labelWithString: "Battery"), slider, level])
         row.alignment = .centerY
-        let stack = NSStackView(views: [row, charging, status])
+        let links = NSStackView(views: projectLinks.map { title, url in
+            let b = NSButton(title: title, target: self, action: #selector(openLink(_:)))
+            b.isBordered = false
+            b.attributedTitle = NSAttributedString(string: title, attributes: [
+                .foregroundColor: NSColor.linkColor,
+                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
+            ])
+            b.toolTip = url
+            return b
+        })
+        links.spacing = 8
+        let about = NSTextField(labelWithString: "Pipsill is based on iDroid. Thanks to its authors.")
+        about.textColor = .secondaryLabelColor
+        about.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let stack = NSStackView(views: [row, charging, status, NSBox.separator(), about, links])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -702,6 +773,7 @@ private final class BatterySettings: NSObject {
         content.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -20),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             row.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -713,6 +785,10 @@ private final class BatterySettings: NSObject {
     func show() {
         window.makeKeyAndOrderFront(nil)
         request()
+    }
+
+    @objc private func openLink(_ sender: NSButton) {
+        if let url = URL(string: sender.toolTip ?? "") { NSWorkspace.shared.open(url) }
     }
 
     @objc private func changeLevel() {
@@ -729,12 +805,12 @@ private final class BatterySettings: NSObject {
         guard !busy else { return }
         slider.isEnabled = false
         charging.isEnabled = false
-        guard webPort != 0 else {
+        guard let base = webPanelURL else {
             status.stringValue = "Battery control needs a valid web panel port (IDROID_WEB_PORT)."
             return
         }
-        let host = "127.0.0.1:\(webPort)"
-        var request = URLRequest(url: URL(string: "http://\(host)/api/battery")!,
+        let host = base.absoluteString
+        var request = URLRequest(url: base.appendingPathComponent("api/battery"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         if let changes {
             request.httpMethod = "POST"
@@ -781,9 +857,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var fps = 0
     private var fpsStart = ProcessInfo.processInfo.systemUptime
     private var buttonsDown: [Int: UInt64] = [:]
+    private var installing = false
+    private var hideStatus: Task<Void, Never>?
     private lazy var settings = BatterySettings()
     private var pinchItem: NSMenuItem?
-    private var pinchButton: NSButton?
+    private var pinchMenuItem: NSMenuItem?
     private let keepConnected = ProcessInfo.processInfo.environment["PIPSILL_KEEP_CONNECTED"] == "1"
 
     init(panelPort: UInt16, audioPort: UInt16) {
@@ -796,10 +874,15 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
+        view.dropIPA = { [weak self] file in
+            guard let self, !self.installing else { return false }
+            self.install(file)
+            return true
+        }
         window.contentView = view
         window.delegate = self
         window.title = "Pipsill — Connecting"
-        installTitlebarButtons()
+        installTitlebarMenu()
         resizeWindow(to: initialSize, firstFrame: true)
     }
 
@@ -925,6 +1008,97 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         if firstFrame { window.center() }
     }
 
+    private struct InstallJob: Decodable {
+        let entry: String
+        let app: String
+    }
+
+    private struct Receipt: Decodable {
+        let state: String
+        let detail: String?
+        let done: Bool?
+    }
+
+    @objc private func chooseApp() {
+        view.consumeMenuCommand()
+        guard !installing else { return }
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = [UTType(filenameExtension: "ipa")!]
+        picker.message = "Choose an unencrypted .ipa to install in iOS"
+        // Its own window: a sheet on the narrow phone-shaped window would not fit.
+        picker.begin { [weak self] response in
+            if response == .OK, let file = picker.url, file.pathExtension.lowercased() == "ipa" {
+                self?.install(file)
+            }
+        }
+    }
+
+    // Finder's Open With, a double-click once the .ipa type is ours, or `open -a Pipsill X.ipa`.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let file = urls.first(where: { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" }) {
+            install(file)
+        }
+    }
+
+    private func showInstall(_ message: String) {
+        guard view.installStatus.isHidden || view.installStatus.stringValue != message else { return }
+        fputs("Install: \(message)\n", stderr)
+        view.installStatus.stringValue = message
+        view.installStatus.isHidden = false
+    }
+
+    private func install(_ file: URL) {
+        guard !installing else { return }
+        installing = true
+        hideStatus?.cancel()
+        Task {
+            defer {
+                installing = false
+                hideStatus = Task {
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    if !Task.isCancelled { view.installStatus.isHidden = true }
+                }
+            }
+            guard let base = webPanelURL else {
+                showInstall("Set IDROID_WEB_PORT to a valid port.")
+                return
+            }
+            let url = base.appendingPathComponent("api/install")
+            var request = URLRequest(url: url, timeoutInterval: 300)
+            request.httpMethod = "POST"
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            showInstall("Uploading \(file.lastPathComponent)…")
+            do {
+                let decoder = JSONDecoder()
+                let (data, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                    let problem = try? decoder.decode([String: String].self, from: data)
+                    showInstall(problem?["error"] ?? "Upload rejected by \(base.absoluteString)")
+                    return
+                }
+                let job = try decoder.decode(InstallJob.self, from: data)
+                let poll = URLRequest(url: url.appendingPathComponent(job.entry),
+                                      cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+                let deadline = ProcessInfo.processInfo.systemUptime + 60
+                repeat {
+                    let (data, response) = try await URLSession.shared.data(for: poll)
+                    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                        showInstall("Cannot read installation status for \(job.app)")
+                        return
+                    }
+                    let result = try decoder.decode(Receipt.self, from: data)
+                    let detail = result.detail ?? ""
+                    showInstall("\(job.app): \(result.state)" + (detail.isEmpty ? "" : " — " + detail))
+                    if result.done == true { return }
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                } while ProcessInfo.processInfo.systemUptime < deadline
+                showInstall("Timed out waiting for \(job.app) (\(job.entry))")
+            } catch {
+                showInstall("Web panel \(base.absoluteString): \(error.localizedDescription)")
+            }
+        }
+    }
+
     @objc private func showSettings() {
         view.consumeMenuCommand()
         settings.show()
@@ -946,6 +1120,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         bar.addItem(deviceItem)
         let deviceMenu = NSMenu(title: "Device")
         deviceItem.submenu = deviceMenu
+        deviceMenu.addItem(withTitle: "Install App…", action: #selector(chooseApp),
+                           keyEquivalent: "i").target = self
+        deviceMenu.addItem(.separator())
         for (title, shortcut, usage) in [
             ("Home", "h", 0x40), ("Power / Lock", "l", 0x30),
             ("Volume Up", String(UnicodeScalar(NSUpArrowFunctionKey)!), 0xe9),
@@ -962,39 +1139,62 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                                        keyEquivalent: "")
         pinch.target = self
         pinchItem = pinch
+
+        let helpItem = NSMenuItem()
+        bar.addItem(helpItem)
+        let helpMenu = NSMenu(title: "Help")
+        helpItem.submenu = helpMenu
+        for (title, url) in projectLinks {
+            let item = helpMenu.addItem(withTitle: title == "Website" ? "Pipsill Website" : title,
+                                        action: #selector(openLink(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = url
+        }
+        NSApp.helpMenu = helpMenu
         NSApp.mainMenu = bar
     }
 
-    // The device's buttons in the title bar, for a mouse: the same actions as the Device menu.
-    // They never take the keyboard, which goes on to the guest.
-    private func installTitlebarButtons() {
-        func button(_ symbol: String, _ help: String, _ action: Selector, tag: Int = 0) -> NSButton {
-            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: help) ?? NSImage()
-            let b = NSButton(image: image, target: self, action: action)
-            b.bezelStyle = .accessoryBarAction
-            b.isBordered = false
-            b.toolTip = help
-            b.tag = tag
-            b.refusesFirstResponder = true
-            b.setAccessibilityLabel(help)
-            return b
+    // One menu button in the title bar, for a mouse: the device's buttons and the panel's
+    // switches, the same actions as the Device menu. It never takes the keyboard, which
+    // goes on to the guest.
+    private func installTitlebarMenu() {
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem(title: "", action: nil, keyEquivalent: ""))  // a pull-down's title slot
+        func add(_ title: String, _ symbol: String, _ action: Selector, tag: Int = 0) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.tag = tag
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            return item
         }
-        let pinch = button("arrow.up.left.and.arrow.down.right", "Two-Finger Drag", #selector(togglePinchDrags(_:)))
-        pinch.setButtonType(.pushOnPushOff)
-        pinchButton = pinch
-        let stack = NSStackView(views: [
-            button("house", "Home (Command-H)", #selector(pressButton(_:)), tag: 0x40),
-            button("lock", "Power / Lock (Command-L)", #selector(pressButton(_:)), tag: 0x30),
-            button("speaker.minus", "Volume Down (Command-Down)", #selector(pressButton(_:)), tag: 0xea),
-            button("speaker.plus", "Volume Up (Command-Up)", #selector(pressButton(_:)), tag: 0xe9),
-            pinch
-        ])
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 10)
+        _ = add("Home", "house", #selector(pressButton(_:)), tag: 0x40)
+        _ = add("Power / Lock", "lock", #selector(pressButton(_:)), tag: 0x30)
+        _ = add("Volume Up", "speaker.plus", #selector(pressButton(_:)), tag: 0xe9)
+        _ = add("Volume Down", "speaker.minus", #selector(pressButton(_:)), tag: 0xea)
+        menu.addItem(.separator())
+        pinchMenuItem = add("Two-Finger Drag", "arrow.up.left.and.arrow.down.right", #selector(togglePinchDrags(_:)))
+        _ = add("Install App…", "square.and.arrow.down", #selector(chooseApp))
+        _ = add("Settings…", "gearshape", #selector(showSettings))
+
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.menu = menu
+        button.bezelStyle = .accessoryBarAction
+        button.isBordered = false
+        button.refusesFirstResponder = true
+        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        let title = menu.items[0]
+        title.image = NSImage(systemSymbolName: "iphone.gen3", accessibilityDescription: "Device")
+        title.title = ""
+        button.toolTip = "Device: Home, Power, Volume, Install App, Settings"
+        button.setAccessibilityLabel("Device")
+        let holder = NSView()
+        holder.addSubview(button)
+        button.sizeToFit()
+        holder.setFrameSize(NSSize(width: button.frame.width + 16, height: button.frame.height))
+        button.setFrameOrigin(NSPoint(x: 6, y: 0))
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .trailing
-        accessory.view = stack
-        stack.setFrameSize(stack.fittingSize)
+        accessory.view = holder
         window.addTitlebarAccessoryViewController(accessory)
     }
 
@@ -1002,7 +1202,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         view.pinchDrags.toggle()
         let state: NSControl.StateValue = view.pinchDrags ? .on : .off
         pinchItem?.state = state
-        pinchButton?.state = state
+        pinchMenuItem?.state = state
+    }
+
+    @objc private func openLink(_ sender: NSMenuItem) {
+        if let url = URL(string: sender.representedObject as? String ?? "") { NSWorkspace.shared.open(url) }
     }
 
     @objc private func pressButton(_ sender: Any) {

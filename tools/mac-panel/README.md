@@ -24,7 +24,7 @@ IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
 | --- | --- | --- |
 | `IDROID_PANEL_PORT` | `27042` | Display and input on `127.0.0.1` |
 | `IDROID_AUDIO_PORT` | `27043` | Speaker PCM on `127.0.0.1` |
-| `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for battery settings |
+| `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for battery settings and IPA installation |
 | `PIPSILL_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 
 Each link retries once a second after disconnecting. The panel pauses while its window is minimized or fully hidden by other windows and reconnects when visible. Audio stays connected independently and may be unavailable while the guest's speaker service starts. Playback buffers about 70 ms of the guest speaker's signed 16-bit PCM before starting or resuming after an underrun.
@@ -37,6 +37,7 @@ Each link retries once a second after disconnecting. The panel pauses while its 
 | Hold Option when starting a drag, or turn on Device > Two-Finger Drag | Two-finger pinch mirrored around the panel center |
 | Scroll wheel or trackpad scroll | Send scroll deltas |
 | Type in the active panel window | Forward physical keys and shortcuts to iOS, including Command-A, Command-C, and Command-V |
+| Command-I | Install App… |
 | Command-H | Home (a swipe up from the bottom edge) |
 | Command-L | Power / Lock |
 | Command-Up | Volume Up |
@@ -48,7 +49,18 @@ Power / Lock does not lock or darken a system prepared the default way: `fwprep`
 `SBDontLockEver` (`tools/fwprep/data.go`), and the button only wakes a dark screen. A Data volume
 prepared with `fwprep data -lockscreen` locks on it.
 
-The six Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands and the Two-Finger Drag switch are also in the Device menu and as buttons at the right of the window's title bar.
+The seven Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands and the Two-Finger Drag switch are also in the Device menu, and in the Device menu button at the right of the window's title bar (with Install App… and Settings…). The Help menu and the Settings window link to the project's website, its issues, and the upstream iDroid project.
+
+## Install an app
+
+Drop one unencrypted `.ipa` onto the iOS display, choose **Device > Install App…** (Command-I), or
+open the file with Pipsill (Finder's Open With, or `open -a build/mac-panel/Pipsill.app X.ipa`).
+The panel uploads it to the Docker web panel on `IDROID_WEB_PORT`. The overlay shows installation
+progress and the result, also logged to stderr. If the wait times out after 60 seconds, the app
+may still install when the guest starts. Encrypted App Store downloads are unsupported.
+
+To try it with the iOS SDK installed, run `scripts/build-hello.sh` from the repository root,
+drop `build/hello/PipsillHello.ipa` onto the panel, then open **Pipsill Hello** and tap the button.
 
 ## Battery
 

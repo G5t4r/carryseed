@@ -1,31 +1,43 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Install an unencrypted .ipa from the host PC into iDroid's inbox on a connected Android device.
-# Usage: scripts/install-ipa.sh [--serial SERIAL] <path/to/app.ipa>
+# Install an unencrypted .ipa via the Docker web panel or a connected Android device.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 Usage: scripts/install-ipa.sh [--serial SERIAL] <path/to/app.ipa>
+       scripts/install-ipa.sh --docker [URL] <path/to/app.ipa>
 
-Unpacks Payload/ from an unencrypted .ipa on the PC and installs it into
+With --docker, upload an unencrypted IPA to the web panel (default http://127.0.0.1:8080)
+and wait up to 60 seconds for the guest installer.
+
+Otherwise, unpack Payload/ from an unencrypted .ipa on the PC and install it into
 iDroid's inbox on the connected Android device (requires root `su` or debuggable `run-as`).
 The app icon appears on the iOS Home Screen automatically once idroid-installd processes it.
 
 Environment:
+  IDROID_WEB_PORT  Local web panel port when URL is omitted (default: 8080)
   ANDROID_SERIAL   Target adb device serial (default: auto-detect USB device)
 EOF
 }
 
 SERIAL="${ANDROID_SERIAL:-}"
 IPA=""
+WEB=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help)
       usage
       exit 0
+      ;;
+    --docker)
+      WEB="http://127.0.0.1:${IDROID_WEB_PORT:-8080}"
+      shift
+      case "${1:-}" in
+        http://*|https://*) WEB="${1%/}"; shift ;;
+      esac
       ;;
     -s|--serial)
       [ "$#" -ge 2 ] || { echo "error: --serial requires an argument" >&2; exit 2; }
@@ -47,6 +59,29 @@ done
 
 [ -n "$IPA" ] || { usage >&2; exit 2; }
 [ -f "$IPA" ] || { echo "error: file not found: $IPA" >&2; exit 1; }
+
+if [ -n "$WEB" ]; then
+  # --upload-file streams from disk even for multi-gigabyte IPAs.
+  job="$(curl --fail-with-body -sS -X POST -H 'Content-Type: application/octet-stream' \
+    --upload-file "$IPA" "$WEB/api/install")" || { echo "$job" >&2; exit 1; }
+  entry="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["entry"])' <<<"$job")"
+  echo "$job"
+  deadline=$((SECONDS + 60))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    result="$(curl -fsS --max-time "$remaining" "$WEB/api/install/$entry")"
+    status="$(python3 -c 'import json,sys
+r = json.load(sys.stdin)
+print(r["state"] if r.get("done") else "pending")' <<<"$result")"
+    if [ "$status" != pending ]; then
+      echo "$result"
+      [ "$status" = installed ] && exit 0
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "Timed out waiting for $entry. Last result: $result" >&2
+  exit 1
+fi
 
 if [ -z "$SERIAL" ]; then
   # Prefer USB-connected device, falling back to first ready device.

@@ -3,19 +3,27 @@
 """Lightweight interactive web viewer for ikernel's panel link (port 27042)."""
 
 import argparse
+import errno
 import io
 import json
 import os
+import plistlib
+import re
+import secrets
+import shutil
 import socket
+import stat
 import struct
+import tempfile
 import threading
 import time
+import zipfile
+import zlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
-
-from PIL import Image
+from urllib.parse import parse_qs, urlparse
+from xml.parsers.expat import ExpatError
 
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
 
@@ -75,6 +83,10 @@ HTML_PAGE = """<!doctype html>
       <span id="batteryStatus" role="status"></span>
     </div>
   </div>
+  <div class="bar">
+    <label>Install IPA <input type="file" id="ipa" accept=".ipa"></label>
+    <span id="installStatus" role="status"></span>
+  </div>
   <div class="meta" id="meta">Connecting...</div>
 <script>
 const img = document.getElementById('screen');
@@ -85,6 +97,37 @@ const percent = document.getElementById('percent');
 const charging = document.getElementById('charging');
 const batteryStatus = document.getElementById('batteryStatus');
 let batteryRevision = 0;
+
+const ipa = document.getElementById('ipa');
+const installStatus = document.getElementById('installStatus');
+ipa.onchange = async () => {
+  const file = ipa.files[0];
+  if (!file) return;
+  ipa.disabled = true;
+  try {
+    installStatus.textContent = 'Uploading…';
+    const response = await fetch('/api/install?name=' + encodeURIComponent(file.name), {
+      method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: file
+    });
+    const job = await response.json();
+    if (!response.ok) throw new Error(job.error);
+    const deadline = Date.now() + 60000;
+    do {
+      const poll = await fetch('/api/install/' + job.entry);
+      const result = await poll.json();
+      if (!poll.ok) throw new Error(result.error);
+      installStatus.textContent = job.app + ': ' + result.state + (result.detail ? ' — ' + result.detail : '');
+      if (result.done) return;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    } while (Date.now() < deadline);
+    installStatus.textContent += ' (timed out waiting for installer)';
+  } catch (error) {
+    installStatus.textContent = error.message;
+  } finally {
+    ipa.disabled = false;
+    ipa.value = '';
+  }
+};
 
 async function batteryRequest(changes) {
   const revision = ++batteryRevision;
@@ -339,6 +382,8 @@ class PanelBridge:
         t.start()
 
     def _loop(self) -> None:
+        from PIL import Image
+
         while True:
             s = None
             try:
@@ -422,6 +467,121 @@ class PanelBridge:
             self._send_touch(2, x1, y1)
 
 
+DATA = Path("/data")
+MAX_UPLOAD = 4 * 1024**3
+
+
+def extract_ipa(source, out: Path):
+    """Extract into an empty staging directory. Never write through archive links."""
+    links = []
+    with zipfile.ZipFile(source) as archive:
+        for info in archive.infolist():
+            if not info.filename.startswith("Payload/"):
+                continue
+            parts = Path(info.filename).parts
+            if ".." in parts or "\0" in info.orig_filename:
+                raise ValueError("Unsafe IPA path")
+            if any(p.startswith("._") or p == "__MACOSX" for p in parts):
+                continue
+            dest = out.joinpath(*parts)
+            mode = info.external_attr >> 16
+            if stat.S_ISLNK(mode):
+                if len(parts) > 2 and parts[1].endswith(".app") and info.file_size <= 4096:
+                    target = os.fsdecode(archive.read(info))
+                    if target and "\0" not in target and not os.path.isabs(target):
+                        links.append((dest, target))
+            elif info.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info) as src, dest.open("xb") as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+                if mode & 0o777:
+                    dest.chmod(mode & 0o777)
+
+    apps = list((out / "Payload").glob("*.app"))
+    if len(apps) != 1 or not apps[0].is_dir():
+        raise ValueError("Expected exactly one Payload/*.app directory")
+    app = apps[0]
+    for dest, _ in links:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    for dest, target in links:
+        dest.symlink_to(target)
+    # Check the complete link graph, including forward references and cycles.
+    root = app.resolve()
+    for dest, _ in links:
+        try:
+            if dest.resolve(strict=True).is_relative_to(root):
+                continue
+        except (OSError, RuntimeError):
+            pass
+        dest.unlink()
+
+    bundle = None
+    try:
+        with (app / "Info.plist").open("rb") as f:
+            metadata = plistlib.load(f)
+        if isinstance(metadata, dict) and isinstance(metadata.get("CFBundleIdentifier"), str):
+            bundle = metadata["CFBundleIdentifier"]
+    except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
+        pass  # The guest validates the bundle and reports any installation error.
+    return app.name, bundle
+
+
+def inbox():
+    return DATA / "root/private/var/mobile/Media/iDroidInbox"
+
+
+def queue_ipa(source, size):
+    directory = inbox()
+    jobs = DATA / "root/private/var/idroid/install-jobs"
+    directory.mkdir(parents=True, exist_ok=True)
+    jobs.mkdir(parents=True, exist_ok=True)
+    entry = f"{time.time_ns()}-{secrets.token_hex(8)}"
+    part = directory / (entry + ".part")
+    job = jobs / entry
+    part.mkdir(mode=0o700)
+    try:
+        app, bundle = extract_ipa(source, part)
+        # trackedInstall checks for this regular file before writing any receipts.
+        with job.open("x") as f:
+            f.write(f"{' '.join(app.splitlines())}\n{size}\nwaiting\n")
+        part.rename(directory / entry)
+    except Exception:
+        shutil.rmtree(part, ignore_errors=True)
+        job.unlink(missing_ok=True)
+        raise
+
+    try:
+        fd = os.open(directory / ".wake", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                os.write(fd, b"x")
+        finally:
+            os.close(fd)
+    except OSError as e:
+        # Already published. The daemon scans at startup even without a wake.
+        if e.errno not in (errno.ENOENT, errno.ENXIO):
+            print(f"[web-panel] cannot wake installer: {e}", flush=True)
+    return {"entry": entry, "app": app, "bundle": bundle}
+
+
+def install_result(entry):
+    results = inbox() / ".results"
+    try:
+        directory = os.open(results, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(entry, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, encoding="utf-8") as receipt:
+            state, _, detail = receipt.read(65536).partition("\n")
+    except FileNotFoundError:
+        return {"state": "pending"}
+    return {"state": state, "detail": detail,
+            "done": state in ("installed", "invalid", "failed", "restored")}
+
+
 def _host_matches(url_header: str, host_header: str) -> bool:
     parsed = urlparse(url_header)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
@@ -436,7 +596,7 @@ def make_handler(bridge: PanelBridge, battery: Battery):
         def log_message(self, fmt, *args):
             pass
 
-        def _same_origin_ok(self) -> bool:
+        def _same_origin_ok(self, content_type="application/json") -> bool:
             host = self.headers.get("Host", "").strip()
             if not host:
                 return False
@@ -452,13 +612,13 @@ def make_handler(bridge: PanelBridge, battery: Battery):
                 if referer is not None and not _host_matches(referer, host):
                     return False
             ctype = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-            if ctype != "application/json":
+            if ctype != content_type:
                 return False
             return True
 
-        def _battery_response(self, state):
+        def _json(self, state, status=HTTPStatus.OK):
             payload = json.dumps(state).encode()
-            self.send_response(HTTPStatus.OK)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(payload)))
@@ -473,8 +633,13 @@ def make_handler(bridge: PanelBridge, battery: Battery):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif re.fullmatch(r"/api/install/[0-9]+-[0-9a-f]{16}", self.path):
+                try:
+                    self._json(install_result(self.path.rsplit("/", 1)[1]))
+                except (OSError, UnicodeError):
+                    self._json({"error": "Cannot read receipt"}, HTTPStatus.INTERNAL_SERVER_ERROR)
             elif self.path == "/api/battery":
-                self._battery_response(battery.snapshot())
+                self._json(battery.snapshot())
             elif self.path == "/api/status":
                 with bridge.lock:
                     payload = json.dumps(
@@ -530,7 +695,47 @@ def make_handler(bridge: PanelBridge, battery: Battery):
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
 
+        def _install(self):
+            self.close_connection = True  # An early rejection leaves unread body bytes.
+            if not self._same_origin_ok("application/octet-stream"):
+                self._json({"error": "Expected same-origin binary upload"}, HTTPStatus.FORBIDDEN)
+                return
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get("Transfer-Encoding") or len(lengths) != 1
+                    or not re.fullmatch(r"[0-9]{1,20}", lengths[0])):
+                self._json({"error": "Expected Content-Length"}, HTTPStatus.LENGTH_REQUIRED)
+                return
+            size = int(lengths[0])
+            if size > MAX_UPLOAD:
+                self._json({"error": "IPA exceeds 4 GiB"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return
+            try:
+                with tempfile.TemporaryFile(dir=DATA) as upload:
+                    remaining = size
+                    while remaining:
+                        chunk = self.rfile.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            raise ValueError("Incomplete upload")
+                        upload.write(chunk)
+                        remaining -= len(chunk)
+                    upload.seek(0)
+                    result = queue_ipa(upload, size)
+            except (ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,
+                    FileExistsError, NotADirectoryError, IsADirectoryError) as e:
+                self._json({"error": f"Invalid IPA: {e}"}, HTTPStatus.BAD_REQUEST)
+                return
+            except OSError as e:
+                print(f"[web-panel] install failed: {e}", flush=True)
+                self._json({"error": "Cannot stage IPA"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            name = parse_qs(urlparse(self.path).query).get("name", [result["app"]])[0]
+            print(f"[web-panel] queued {name!r} as {result['entry']}", flush=True)
+            self._json(result)
+
         def do_POST(self):
+            if self.path.partition("?")[0] == "/api/install":
+                self._install()
+                return
             if not self._same_origin_ok():
                 self.send_error(HTTPStatus.FORBIDDEN, "cross-origin or non-JSON control request rejected")
                 return
@@ -550,7 +755,7 @@ def make_handler(bridge: PanelBridge, battery: Battery):
                 except OSError:
                     self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save battery settings")
                     return
-                self._battery_response(state)
+                self._json(state)
                 return
             if self.path == "/api/touch":
                 bridge.touch(int(data.get("phase", 0)), float(data.get("x", 0.5)), float(data.get("y", 0.5)))
