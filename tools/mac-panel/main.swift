@@ -565,9 +565,13 @@ private final class PanelView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    // Device > Two-Finger Drag: every drag is a pinch, as one that starts with Option held.
+    var pinchDrags = false
+
     override func mouseDown(with event: NSEvent) {
         guard let session, let point = position(event, clamp: false) else { return }
-        let gesture = Gesture(session: session, pinch: event.modifierFlags.contains(.option), point: point)
+        let pinch = pinchDrags || event.modifierFlags.contains(.option)
+        let gesture = Gesture(session: session, pinch: pinch, point: point)
         if sendTouch(gesture, phase: 0) { self.gesture = gesture }
     }
 
@@ -814,7 +818,15 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             item.target = self
             item.tag = usage
         }
+        deviceMenu.addItem(.separator())
+        deviceMenu.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
+                           keyEquivalent: "").target = self
         NSApp.mainMenu = bar
+    }
+
+    @objc private func togglePinchDrags(_ sender: NSMenuItem) {
+        view.pinchDrags.toggle()
+        sender.state = view.pinchDrags ? .on : .off
     }
 
     @objc private func pressButton(_ sender: NSMenuItem) {

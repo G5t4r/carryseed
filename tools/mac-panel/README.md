@@ -33,7 +33,7 @@ Each link retries once a second after disconnecting. The panel pauses while its 
 | Input | Action |
 | --- | --- |
 | Left click or drag | Single-finger touch |
-| Hold Option when starting a drag | Two-finger pinch mirrored around the panel center |
+| Hold Option when starting a drag, or turn on Device > Two-Finger Drag | Two-finger pinch mirrored around the panel center |
 | Scroll wheel or trackpad scroll | Send scroll deltas |
 | Type in the active panel window | Forward physical keys and shortcuts to iOS, including Command-A, Command-C, and Command-V |
 | Command-H | Home (a swipe up from the bottom edge) |
@@ -41,6 +41,10 @@ Each link retries once a second after disconnecting. The panel pauses while its 
 | Command-Up | Volume Up |
 | Command-Down | Volume Down |
 | Command-Q | Quit |
+
+Power / Lock does not lock or darken a system prepared the default way: `fwprep` sets SpringBoard's
+`SBDontLockEver` (`tools/fwprep/data.go`), and the button only wakes a dark screen. A Data volume
+prepared with `fwprep data -lockscreen` locks on it.
 
 The five Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands are also available in the Device menu.
 
