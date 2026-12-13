@@ -175,6 +175,46 @@ var codePatches = []codePatch{
 			0xAA0003E2, 0xAA1303E0, branchLink(0x1867A0EFC, 0x1880D48C0), // [self setBackgroundColor:x2]
 			0xD2800014, branch(0x1867A0F04, 0x18543B018), // x20 = nil for release of skipped glass
 		}},
+	// 24B156 UIKitCore: UIView._setBackground: unwraps _UIViewGlass at
+	// 0x184985BBC. _UITabBarPlatterView (wantsMaterial) builds the same Swift
+	// material directly at 0x18603F188. SpringBoardHome dock and search pill
+	// glass use the same witness and setter (0x1C5CDA080 and 0x1C5CDA3E4).
+	// Intercept the setter before it compares or installs the material.
+	// x19 owns the argument, x22 is self.
+	{addr: 0x184766D10, sum: "b811034370cee20bad0c9b3c5a79c364eb5315f2cbdeefca144413db5b95d658",
+		words: []uint32{branch(0x184766D10, 0x1867A0F08)}},
+	// UIKitCore __TEXT padding. Match the glass witness table only, leaving
+	// nil, groups and other materials alone. Feed a dynamic UIColor back through
+	// _setBackground: so removal and trait changes still work. Its witness is
+	// different (0x184985C84). Use the setter's own argument cleanup on return.
+	{addr: 0x1867A0F08, sum: "f2c0d5456a983ecd12e314fcfa19879179fc8424343baeb1325457472ae85601",
+		words: []uint32{
+			0xF9400E69, cbz64(0x1867A0F0C, 9, 0x1867A0F4C), // nil metadata
+			0xB0FEDB09, 0xB94BB529, 0x37F801A9, // renderer; tbnz w9,31, ...f4c
+			0xF9401269, 0xD02DD94A, 0x9102214A, // [x19+32], 0x1e22ca088
+			0xEB0A013F, 0x54000101, // cmp x9,x10; b.ne ...f4c
+			0xF02CFA48, 0xF9444D00, branchLink(0x1867A0F38, 0x1880CF6D0), // UIColor.secondarySystemBackgroundColor
+			0xAA0003E2, 0xAA1603E0, branchLink(0x1867A0F44, 0x188059000), // [self _setBackground:color]
+			branch(0x1867A0F48, 0x1847671B8),             // destroy original glass
+			0xAA1403E0, branch(0x1867A0F50, 0x184766D14), // original mov x0,x20
+		}},
+	// 24B156 UIKitCore: the floating provider also gives _UILiquidLensView
+	// a separate _UITabSelectionView as its resting background (0x18499CA5C).
+	// In updateBackground, only intervene when neither an override nor a
+	// selectionBackgroundColor was supplied and it would enable CABackdropLayer.
+	{addr: 0x1849A3D84, sum: "fe8f16e183c84b5011837a940c18fcf3049b5525eebb34671dda8f412315d3bf",
+		words: []uint32{branch(0x1849A3D84, 0x1867A0F54)}},
+	// UIKitCore __TEXT padding. CPU takes the existing solid selection path
+	// (disable backdrop, set background, release color) with a distinct grey.
+	// GPU keeps the gaussianBlur and colorMatrix filters.
+	{addr: 0x1867A0F54, sum: "85759b3811ff7dc47b03792ac85317be51431a3f9e01dcafce317ed736a391b0",
+		words: []uint32{
+			0xB0FEDB09, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...f68
+			0xAA1503E0, branch(0x1867A0F64, 0x1849A3D88), // original mov x0,x21
+			0xF02CFA48, 0xF9444D00, branchLink(0x1867A0F70, 0x1880FEA50), // UIColor.systemGray4Color
+			branchLink(0x1867A0F74, 0x1881399E0),         // objc_retain
+			0xAA0003F4, branch(0x1867A0F7C, 0x1849A3D14), // x20 = retained selection color
+		}},
 	// PencilKit: +[PKMetalResourceHandler sharedResourceHandlerWithDevice:] makes a handler
 	// even for a nil device, and the handler's block then builds its compute pipelines from
 	// functions a nil device never made: Metal aborts on "computeFunction must not be nil".

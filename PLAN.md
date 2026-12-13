@@ -366,7 +366,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 目标：49 个系统 App 逐个能打开、主要功能能用。
 
 - [x] 摸底：`scripts/app-audit.py` 经 `/dev/idroid-open-app` 逐个打开 49 个 App、截图、查崩溃，自动关掉定位弹窗。结果见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md) 的 "Pipsill on the Mac"：41 能用、4 部分、4 需要 Metal 打不开。
-- [ ] 已知问题：电话等 App 的玻璃标签栏有黑色噪点（见 0.0.4）；地图依赖 Metal；时区是 UTC（已修：mac-panel 把 Mac 的时区报给容器，见 tools/mac-panel/README.md）；默认不锁屏（`SBDontLockEver`，见 M3 说明）。
+- [ ] 已知问题：电话等 App 的玻璃标签栏有黑色噪点（已修，见 0.0.4）；地图依赖 Metal；时区是 UTC（已修：mac-panel 把 Mac 的时区报给容器，见 tools/mac-panel/README.md）；默认不锁屏（`SBDontLockEver`，见 M3 说明）。
 - [x] 已修：Journal（屏幕色域报 P3，只带 P3 图的 App 不再取不到图）；Passwords（`AppleCredentialManager` 服务，无密码设备可解锁）；Wallet（恢复 `passd`、`financed`，不再被看门狗杀掉）；Files 与预览（恢复 Spotlight 的 `searchd`，"最近项目"能显示）；`fileindexerd` 启动即断言，保持禁用。
 - [x] 不修（需要 GPU，见 M5）：Apple Vision Pro、游戏、天气、测距仪；地图的地图区域。
 - [ ] 余项：缺的系统调用和 IOKit 接口；WebKit 类内容（`fwprep drawing` 应已覆盖一批）；需要硬件的功能（相机、定位、蓝牙）逐项决定模拟还是标为不支持。
@@ -384,7 +384,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 墙纸：默认海报 Mercury（celosia）没有 Metal 建不出渲染协调器；CPU 合成时 PosterBoard 改走固件自己的 CollectionsPoster 分支，显示设备默认墙纸。原记录：启动日志里墙纸和小组件的扩展进程被信号 9 杀掉，且它们申请的 `&8f0` 压缩表面被拒绝（`IOSurface create refused`，`0xe00002c7`）。与 Safari 空白页同类（没有 GPU 时压缩表面没人写），先确认是哪一个原因在起作用。
 - [x] 毛玻璃：CPU 渲染器取不到背景，材质改画不透明底色，弹窗有底板（"降低透明度"试过，弹窗仍无底板且栏变红，弃用）。
 - [x] 控制中心：CPU 下背景画成半透明黑，模块底板画成深灰（`_Glass.controlCenter` 与 `CCUIOverlayBackgroundView` 的补丁）。
-- [ ] App 底部玻璃标签栏（电话、时钟、文件等）顶部有黑色噪点。
+- [x] 玻璃标签栏、Dock、搜索按钮：CPU 下 `_UIViewGlass` 等玻璃材质画成 `secondarySystemBackgroundColor`，标签栏的选中胶囊不再出现黑色噪点。
 - [ ] 天气小组件（需要 Metal）、动画流畅度：留给 GPU（M5）。
 
 ### 0.1.0 第一个公开发布版
