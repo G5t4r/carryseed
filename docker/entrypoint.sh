@@ -29,6 +29,12 @@ if [ ! -f "$ROOT_DIR/.system-volume" ] || [ ! -f "$ROOT_DIR/private/var/.data-vo
   fi
 fi
 
+# Refresh existing iOS cryptexes too. Already applied code patches are skipped.
+CACHE_DIR="$ROOT_DIR/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
+if [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ]; then
+  fwprep cache -patch-only "$CACHE_DIR"
+fi
+
 # Docker has no GPU host, so WebKit needs bitmap backing stores to draw pages.
 fwprep drawing -root "$ROOT_DIR" -accelerated=false
 

@@ -63,6 +63,14 @@ func cbz64(from uint64, n uint32, to uint64) uint32 {
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
 var codePatches = []codePatch{
+	// 24B156 CADisplayMode.colorGamut feeds FrontBoard's display mode and UIKit's
+	// asset selection. CAEnableDeepFramebuffer=false (data.go) also clears
+	// supportsExtendedColors. Keep that rendering constraint, but report the
+	// sole built-in panel's gamut from the same Gestalt capability QuartzCore
+	// checks before applying the preference. Revisit for external displays.
+	// adrp/add x0, HasExtendedColorDisplay (0x1e227feb0); bl MGGetBoolAnswer.
+	{addr: 0x18439D638, sum: "176efaad24fd40815b4520174cafca1e1f635d93d757b1de5f0760f5fb718bd4",
+		words: []uint32{0xD02EF700, 0x913AC000, 0x80000000 | branch(0x18439D640, 0x1881507C0)}},
 	// QuartzCore: no Metal device exists, so the window server composites in software.
 	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
 	// (the CPU renderer every server carries); render_update/render_surface take whatever
@@ -862,8 +870,7 @@ func patchCache(dir string) error {
 // A watch's root prepared by an older fwprep gets the code patches added since, before a
 // boot (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does,
 // once for each version of the list (a patch already made is left). The Data volume is not
-// touched. The phone's roots are left as they are: their list has no patch that a root made
-// by an older fwprep lacks and needs.
+// touched. For existing phone roots use cache -patch-only on the OS cryptex.
 const watchCachePatchVersion = "2\n" // 1: the empty face gallery; 2: appsRestoreFile
 
 func refreshWatchCachePatches(root string) error {
