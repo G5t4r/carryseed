@@ -1,0 +1,697 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+import AVFoundation
+import Darwin
+import QuartzCore
+
+// Little-endian wire values from kernel/hostlink.h.
+private let frameMagic: UInt32 = 0x42464449   // IDFB
+private let powerMagic: UInt32 = 0x57504449   // IDPW
+private let sensorMagic: UInt32 = 0x52534449  // IDSR
+private let touchMagic: UInt32 = 0x43544449   // IDTC
+private let wheelMagic: UInt32 = 0x52434449   // IDCR
+private let keyMagic: UInt32 = 0x594b4449     // IDKY
+private let audioMagic: UInt32 = 0x55414449   // IDAU
+
+private func port(_ name: String, default fallback: UInt16) -> UInt16 {
+    guard let value = ProcessInfo.processInfo.environment[name] else { return fallback }
+    guard let parsed = UInt16(value), parsed != 0 else {
+        fputs("\(name) must be a TCP port from 1 to 65535\n", stderr)
+        exit(2)
+    }
+    return parsed
+}
+
+private func connectLoopback(_ port: UInt16) -> Int32? {
+    let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    guard fd >= 0 else { return nil }
+
+    var enabled: Int32 = 1
+    let optionSize = socklen_t(MemoryLayout<Int32>.size)
+    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, optionSize) == 0 else {
+        close(fd)
+        return nil
+    }
+    _ = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, optionSize)
+
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = port.bigEndian
+    address.sin_addr.s_addr = in_addr_t(INADDR_LOOPBACK).bigEndian
+    let result = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    guard result == 0 else {
+        close(fd)
+        return nil
+    }
+    return fd
+}
+
+private func readExactly(_ fd: Int32, into bytes: UnsafeMutableRawPointer, count: Int) -> Bool {
+    var offset = 0
+    while offset < count {
+        let received = recv(fd, bytes + offset, count - offset, 0)
+        if received < 0 && errno == EINTR { continue }
+        guard received > 0 else { return false }
+        offset += received
+    }
+    return true
+}
+
+private struct Header {
+    let magic: UInt32
+    let first: UInt32
+    let second: UInt32
+    let third: UInt32
+
+    static func read(from fd: Int32) -> Header? {
+        var words: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0)
+        guard withUnsafeMutableBytes(of: &words, {
+            readExactly(fd, into: $0.baseAddress!, count: $0.count)
+        }) else { return nil }
+        return Header(magic: UInt32(littleEndian: words.0), first: UInt32(littleEndian: words.1),
+                      second: UInt32(littleEndian: words.2), third: UInt32(littleEndian: words.3))
+    }
+}
+
+private func appendLE<T: FixedWidthInteger>(_ word: T, to packet: inout Data) {
+    var little = word.littleEndian
+    withUnsafeBytes(of: &little) { packet.append(contentsOf: $0) }
+}
+
+private func inputRecord(_ magic: UInt32, _ a: UInt32, _ b: UInt32,
+                         _ c: UInt32, _ d: UInt32) -> Data {
+    var packet = Data(capacity: 20)
+    for word in [magic, a, b, c, d] { appendLE(word, to: &packet) }
+    return packet
+}
+
+private final class PanelLink {
+    struct Snapshot {
+        var session: UInt64?
+        var image: CGImage?
+        var powered = true
+        var refreshHz: UInt32 = 0
+    }
+
+    private let port: UInt16
+    private let queue = DispatchQueue(label: "mac-panel.display", qos: .userInitiated)
+    private let lock = NSLock()
+    private var visible = false
+    private var visibilityEpoch: UInt64 = 0
+    private var sessionCounter: UInt64 = 0
+    private var socket: Int32?
+    private var snapshot = Snapshot()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    init(port: UInt16) {
+        self.port = port
+    }
+
+    func setVisible(_ value: Bool) {
+        lock.lock()
+        guard visible != value else {
+            lock.unlock()
+            return
+        }
+        visible = value
+        visibilityEpoch &+= 1
+        let epoch = visibilityEpoch
+        if !value {
+            // The reader owns close(). shutdown() wakes it without risking reuse of its fd.
+            if let socket { shutdown(socket, SHUT_RDWR) }
+            snapshot = Snapshot()
+        }
+        lock.unlock()
+        if value { queue.async { self.run(epoch: epoch) } }
+    }
+
+    func takeSnapshot() -> Snapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        let current = snapshot
+        snapshot.image = nil
+        return current
+    }
+
+    func send(_ packet: Data, session: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard snapshot.session == session, let socket else { return false }
+        let complete = packet.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let sent = Darwin.send(socket, bytes.baseAddress! + offset, bytes.count - offset,
+                                       MSG_DONTWAIT)
+                if sent < 0 && errno == EINTR { continue }
+                guard sent > 0 else { return false }
+                offset += sent
+            }
+            return true
+        }
+        if !complete {
+            // Closing a stalled stream also releases any touches owned by this connection.
+            shutdown(socket, SHUT_RDWR)
+            snapshot = Snapshot()
+        }
+        return complete
+    }
+
+    private func run(epoch: UInt64) {
+        lock.lock()
+        let active = visible && visibilityEpoch == epoch
+        lock.unlock()
+        guard active else { return }
+
+        if let fd = connectLoopback(port) {
+            lock.lock()
+            if visible && visibilityEpoch == epoch {
+                sessionCounter &+= 1
+                let session = sessionCounter
+                socket = fd
+                snapshot = Snapshot(session: session)
+                lock.unlock()
+
+                readPanel(fd, session: session)
+
+                lock.lock()
+                socket = nil
+                snapshot = Snapshot()
+            }
+            lock.unlock()
+            close(fd)
+        }
+
+        queue.asyncAfter(deadline: .now() + 1) { self.run(epoch: epoch) }
+    }
+
+    private func readPanel(_ fd: Int32, session: UInt64) {
+        var firstFrame = true
+        while let header = Header.read(from: fd) {
+            switch header.magic {
+            case frameMagic:
+                guard let image = readImage(fd, width: Int(header.first), height: Int(header.second))
+                else { return }
+                lock.lock()
+                if snapshot.session == session { snapshot.image = image }
+                lock.unlock()
+                if firstFrame {
+                    fputs("Panel 127.0.0.1:\(port) received \(image.width)x\(image.height) (frame \(header.third))\n",
+                          stderr)
+                    firstFrame = false
+                }
+            case powerMagic:
+                lock.lock()
+                if snapshot.session == session {
+                    snapshot.powered = header.first != 0
+                    snapshot.refreshHz = header.second
+                }
+                lock.unlock()
+            case sensorMagic:
+                continue
+            default:
+                return
+            }
+        }
+    }
+
+    private func readImage(_ fd: Int32, width: Int, height: Int) -> CGImage? {
+        guard (1...16_384).contains(width), (1...16_384).contains(height),
+              width * height <= 32 * 1024 * 1024 else { return nil }
+        let rowBytes = width * 4
+        let byteCount = rowBytes * height
+        let pixels = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 16)
+        guard readExactly(fd, into: pixels, count: byteCount),
+              let provider = CGDataProvider(dataInfo: nil, data: pixels, size: byteCount,
+                                            releaseData: { _, data, _ in
+                                                UnsafeMutableRawPointer(mutating: data).deallocate()
+                                            }) else {
+            pixels.deallocate()
+            return nil
+        }
+        // The panel is opaque. Skip the alpha byte while using the wire order R, G, B, A.
+        let bitmap = CGBitmapInfo.byteOrder32Big.union(
+            CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue))
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: rowBytes, space: colorSpace, bitmapInfo: bitmap,
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}
+
+// TCP has no chunk boundaries. Assemble 10 ms of whole PCM frames per queue slot.
+private final class AudioBuffer {
+    let samplesPerChunk: Int
+    private let channels: Int
+    private let chunkFrames: Int
+    private let capacity = 10
+    private let startThreshold = 7
+    private let slots: UnsafeMutablePointer<Int16>
+    private let current: UnsafeMutablePointer<Int16>
+    private let lock = NSLock()
+    private var head = 0
+    private var count = 0
+    private var primed = false
+    private var offset: Int
+
+    init(rate: Int, channels: Int) {
+        self.channels = channels
+        chunkFrames = rate / 100
+        offset = chunkFrames
+        samplesPerChunk = chunkFrames * channels
+        slots = .allocate(capacity: samplesPerChunk * capacity)
+        current = .allocate(capacity: samplesPerChunk)
+    }
+
+    deinit {
+        slots.deallocate()
+        current.deallocate()
+    }
+
+    func enqueue(_ samples: UnsafePointer<Int16>) {
+        lock.lock()
+        if count == capacity {
+            head = (head + 1) % capacity
+            count -= 1
+        }
+        let tail = (head + count) % capacity
+        memcpy(slots + tail * samplesPerChunk, samples, samplesPerChunk * MemoryLayout<Int16>.stride)
+        count += 1
+        lock.unlock()
+    }
+
+    func render(frames: Int, into buffers: UnsafeMutablePointer<AudioBufferList>) -> Bool {
+        let output = UnsafeMutableAudioBufferListPointer(buffers)
+        for buffer in output {
+            if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+        }
+
+        var written = 0
+        while written < frames {
+            if offset == chunkFrames {
+                guard lock.try() else { break }
+                if count >= startThreshold { primed = true }
+                let available = primed && count > 0
+                if available {
+                    memcpy(current, slots + head * samplesPerChunk,
+                           samplesPerChunk * MemoryLayout<Int16>.stride)
+                    head = (head + 1) % capacity
+                    count -= 1
+                    offset = 0
+                } else {
+                    primed = false
+                }
+                lock.unlock()
+                if !available { break }
+            }
+
+            let length = min(frames - written, chunkFrames - offset)
+            for channel in 0..<channels {
+                guard let data = output[channel].mData?.assumingMemoryBound(to: Float.self) else {
+                    continue
+                }
+                for index in 0..<length {
+                    let sample = Int16(littleEndian: current[(offset + index) * channels + channel])
+                    data[written + index] = Float(sample) / 32768
+                }
+            }
+            written += length
+            offset += length
+        }
+        return written == 0
+    }
+}
+
+private final class AudioLink {
+    private let port: UInt16
+    private let queue = DispatchQueue(label: "mac-panel.audio", qos: .userInitiated)
+
+    init(port: UInt16) {
+        self.port = port
+    }
+
+    func start() {
+        queue.async { self.run() }
+    }
+
+    private func run() {
+        if let fd = connectLoopback(port) {
+            play(fd)
+            close(fd)
+        }
+        queue.asyncAfter(deadline: .now() + 1) { self.run() }
+    }
+
+    private func play(_ fd: Int32) {
+        // The guest speaker exports signed 16-bit interleaved PCM.
+        guard let header = Header.read(from: fd), header.magic == audioMagic, header.third == 16,
+              (8_000...192_000).contains(header.first), (1...2).contains(header.second),
+              let format = AVAudioFormat(standardFormatWithSampleRate: Double(header.first),
+                                         channels: AVAudioChannelCount(header.second)) else { return }
+
+        let buffer = AudioBuffer(rate: Int(header.first), channels: Int(header.second))
+        let engine = AVAudioEngine()
+        let source = AVAudioSourceNode(format: format) { silence, _, frames, output in
+            silence.pointee = ObjCBool(buffer.render(frames: Int(frames), into: output))
+            return noErr
+        }
+        engine.attach(source)
+        do {
+            #if compiler(>=6.4)
+            if #available(macOS 27.0, *) {
+                try engine.connectNode(source, to: engine.mainMixerNode, format: format)
+            } else {
+                engine.connect(source, to: engine.mainMixerNode, format: format)
+            }
+            #else
+            engine.connect(source, to: engine.mainMixerNode, format: format)
+            #endif
+            try engine.start()
+        } catch {
+            fputs("Audio output could not start: \(error)\n", stderr)
+            return
+        }
+        defer { engine.stop() }
+
+        let samples = UnsafeMutablePointer<Int16>.allocate(capacity: buffer.samplesPerChunk)
+        defer { samples.deallocate() }
+        let count = buffer.samplesPerChunk * MemoryLayout<Int16>.stride
+        while readExactly(fd, into: samples, count: count) {
+            buffer.enqueue(samples)
+        }
+    }
+}
+
+@MainActor
+private final class PanelView: NSView {
+    private struct Gesture {
+        let session: UInt64
+        let pinch: Bool
+        var point: CGPoint
+    }
+
+    private let link: PanelLink
+    private let screenLayer = CALayer()
+    private var gesture: Gesture?
+    var session: UInt64?
+    var panelSize: CGSize = .zero
+
+    init(link: PanelLink) {
+        self.link = link
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.addSublayer(screenLayer)
+        screenLayer.contentsGravity = .resizeAspect
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        screenLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func display(_ image: CGImage?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        screenLayer.contents = image
+        CATransaction.commit()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let session, let point = position(event, clamp: false) else { return }
+        let gesture = Gesture(session: session, pinch: event.modifierFlags.contains(.option), point: point)
+        if sendTouch(gesture, phase: 0) { self.gesture = gesture }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard var gesture, let point = position(event, clamp: true) else { return }
+        gesture.point = point
+        self.gesture = sendTouch(gesture, phase: 1) ? gesture : nil
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard var gesture else { return }
+        self.gesture = nil
+        gesture.point = position(event, clamp: true) ?? gesture.point
+        _ = sendTouch(gesture, phase: 2)
+    }
+
+    func cancelTouch() {
+        guard let gesture else { return }
+        self.gesture = nil
+        _ = sendTouch(gesture, phase: 3)
+    }
+
+    // Home on a phone without a Home button: a quarter-second swipe up from the bottom edge,
+    // as docker/web-panel.py's "Home Swipe". Not while the mouse holds a touch of its own.
+    func homeSwipe() {
+        guard gesture == nil, let session else { return }
+        let steps = 15
+        var gesture = Gesture(session: session, pinch: false, point: CGPoint(x: 0.5, y: 0.99))
+        guard sendTouch(gesture, phase: 0) else { return }
+        for step in 1...steps {
+            let y = 0.99 - 0.59 * CGFloat(step) / CGFloat(steps)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250 * step / steps)) {
+                guard self.session == session else { return }
+                gesture.point.y = y
+                _ = self.sendTouch(gesture, phase: step == steps ? 2 : 1)
+            }
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let session else { return }
+        _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern,
+                                  Float(event.scrollingDeltaX).bitPattern, 0, 0), session: session)
+    }
+
+    private func position(_ event: NSEvent, clamp: Bool) -> CGPoint? {
+        guard panelSize.width > 0, panelSize.height > 0 else { return nil }
+        let rect = AVMakeRect(aspectRatio: panelSize, insideRect: bounds)
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        let point = convert(event.locationInWindow, from: nil)
+        if !clamp && !rect.contains(point) { return nil }
+        return CGPoint(x: min(1, max(0, (point.x - rect.minX) / rect.width)),
+                       y: min(1, max(0, (rect.maxY - point.y) / rect.height)))
+    }
+
+    private func sendTouch(_ gesture: Gesture, phase: UInt32) -> Bool {
+        // No 'IDTM' before a touch: ikernel reads that time against its own CLOCK_MONOTONIC
+        // (mach_time_of(), kernel/iokit.cpp), which is the Linux VM's, not this Mac's. Without
+        // one a touch happened when it arrived, and each is sent as its event comes.
+        var packet = Data(capacity: gesture.pinch ? 40 : 20)
+        func appendContact(_ finger: UInt32, x: CGFloat, y: CGFloat) {
+            packet.append(inputRecord(touchMagic, finger, phase, Float(x).bitPattern, Float(y).bitPattern))
+        }
+        appendContact(1, x: gesture.point.x, y: gesture.point.y)
+        if gesture.pinch {
+            appendContact(2, x: 1 - gesture.point.x, y: 1 - gesture.point.y)
+        }
+        return link.send(packet, session: gesture.session)
+    }
+}
+
+@MainActor
+private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let panel: PanelLink
+    private let audio: AudioLink
+    private let view: PanelView
+    private let window: NSWindow
+    private var timer: Timer?
+    private var refreshHz: UInt32 = 0
+    private var latestImage: CGImage?
+    private var visible = false
+    private var wasDark = false
+    private var presented = 0
+    private var fps = 0
+    private var fpsStart = ProcessInfo.processInfo.systemUptime
+    private var buttonsDown: [Int: UInt64] = [:]
+
+    init(panelPort: UInt16, audioPort: UInt16) {
+        let panel = PanelLink(port: panelPort)
+        self.panel = panel
+        audio = AudioLink(port: audioPort)
+        view = PanelView(link: panel)
+        let initialSize = CGSize(width: 320, height: 320 * 2532.0 / 1170)
+        window = NSWindow(contentRect: CGRect(origin: .zero, size: initialSize),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        super.init()
+        window.contentView = view
+        window.delegate = self
+        window.title = "Pipsill — Connecting"
+        resizeWindow(to: initialSize, firstFrame: true)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        installMenus()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        updateVisibility()
+        scheduleDisplay(hz: 0)
+        audio.start()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateVisibility() }
+    func windowDidMiniaturize(_ notification: Notification) { updateVisibility() }
+    func windowDidDeminiaturize(_ notification: Notification) { updateVisibility() }
+    func windowDidResignKey(_ notification: Notification) { view.cancelTouch() }
+
+    func windowWillClose(_ notification: Notification) {
+        view.cancelTouch()
+        panel.setVisible(false)
+        timer?.invalidate()
+    }
+
+    private func updateVisibility() {
+        let value = window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        guard value != visible else { return }
+        if !value { view.cancelTouch() }
+        visible = value
+        panel.setVisible(value)
+        present()
+    }
+
+    private func scheduleDisplay(hz: UInt32) {
+        refreshHz = hz
+        timer?.invalidate()
+        let rate = hz == 0 ? 60 : min(hz, 240)
+        let timer = Timer(timeInterval: 1 / Double(rate), target: self,
+                          selector: #selector(present), userInfo: nil, repeats: true)
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func present() {
+        let snapshot = panel.takeSnapshot()
+        let now = ProcessInfo.processInfo.systemUptime
+        if view.session != snapshot.session {
+            view.cancelTouch()
+            view.session = snapshot.session
+            latestImage = nil
+            presented = 0
+            fps = 0
+            fpsStart = now
+            view.display(nil)
+        }
+
+        if let image = snapshot.image {
+            let size = CGSize(width: image.width, height: image.height)
+            if size != view.panelSize {
+                let firstFrame = view.panelSize == .zero
+                view.panelSize = size
+                resizeWindow(to: size, firstFrame: firstFrame)
+            }
+            latestImage = image
+        }
+
+        if !snapshot.powered && !wasDark {
+            view.display(nil)
+        } else if snapshot.powered, let latestImage, snapshot.image != nil || wasDark {
+            view.display(latestImage)
+            presented += 1
+        }
+        wasDark = !snapshot.powered
+
+        if now - fpsStart >= 1 {
+            fps = Int((Double(presented) / (now - fpsStart)).rounded())
+            presented = 0
+            fpsStart = now
+        }
+        let title: String
+        if !visible {
+            title = "Pipsill — Paused"
+        } else if snapshot.session == nil {
+            title = "Pipsill — Connecting"
+        } else if let image = latestImage {
+            title = "Pipsill — \(image.width)×\(image.height) — \(fps) fps"
+        } else {
+            title = "Pipsill — Waiting for frame"
+        }
+        if title != window.title { window.title = title }
+        if snapshot.refreshHz != refreshHz { scheduleDisplay(hz: snapshot.refreshHz) }
+    }
+
+    private func resizeWindow(to size: CGSize, firstFrame: Bool) {
+        let screen = window.screen ?? NSScreen.main
+        let visibleSize = screen?.visibleFrame.size ?? CGSize(width: 800, height: 800)
+        let chrome = window.frameRect(forContentRect: .zero).height
+        let available = CGSize(width: visibleSize.width * 0.9, height: visibleSize.height * 0.9 - chrome)
+        let previous = view.bounds.size
+        let limits = firstFrame ? available : CGSize(width: min(previous.width, available.width),
+                                                       height: min(previous.height, available.height))
+        let scale = min(1, limits.width / size.width, limits.height / size.height)
+        window.contentAspectRatio = size
+        window.setContentSize(CGSize(width: size.width * scale, height: size.height * scale))
+        if firstFrame { window.center() }
+    }
+
+    private func installMenus() {
+        let bar = NSMenu()
+        let appItem = NSMenuItem()
+        bar.addItem(appItem)
+        let appMenu = NSMenu(title: "Pipsill")
+        appItem.submenu = appMenu
+        appMenu.addItem(withTitle: "Quit Pipsill", action: #selector(NSApplication.terminate(_:)),
+                        keyEquivalent: "q")
+
+        let deviceItem = NSMenuItem()
+        bar.addItem(deviceItem)
+        let deviceMenu = NSMenu(title: "Device")
+        deviceItem.submenu = deviceMenu
+        for (title, shortcut, usage) in [
+            ("Home", "h", 0x40), ("Power / Lock", "l", 0x30),
+            ("Volume Up", String(UnicodeScalar(NSUpArrowFunctionKey)!), 0xe9),
+            ("Volume Down", String(UnicodeScalar(NSDownArrowFunctionKey)!), 0xea)
+        ] {
+            let item = deviceMenu.addItem(withTitle: title, action: #selector(pressButton(_:)),
+                                          keyEquivalent: shortcut)
+            item.keyEquivalentModifierMask = .command
+            item.target = self
+            item.tag = usage
+        }
+        NSApp.mainMenu = bar
+    }
+
+    @objc private func pressButton(_ sender: NSMenuItem) {
+        if sender.tag == 0x40 {
+            view.homeSwipe()
+            return
+        }
+        guard let session = view.session, buttonsDown[sender.tag] != session else { return }
+        let usage = UInt32(sender.tag)
+        guard panel.send(inputRecord(keyMagic, 0x0c, usage, 1, 0), session: session) else { return }
+        buttonsDown[sender.tag] = session
+        let tag = sender.tag
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(80)) {
+            guard self.buttonsDown[tag] == session else { return }
+            self.buttonsDown[tag] = nil
+            _ = self.panel.send(inputRecord(keyMagic, 0x0c, usage, 0, 0), session: session)
+        }
+    }
+}
+
+@MainActor
+private func runApplication() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let delegate = Application(panelPort: port("IDROID_PANEL_PORT", default: 27042),
+                               audioPort: port("IDROID_AUDIO_PORT", default: 27043))
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+}
+
+MainActor.assumeIsolated { runApplication() }

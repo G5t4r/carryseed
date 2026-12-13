@@ -180,7 +180,7 @@ scripts/build-installer.sh
 
 | Magic | 字段 | 用途 |
 | --- | --- | --- |
-| `IDTM` | `u64 monotonic_ns, u64 0` | 紧接在触控前发送；必须用单调时钟，否则滑动速度和惯性不对 |
+| `IDTM` | `u64 monotonic_ns, u64 0` | `mac-panel` 不发送：`ikernel` 拿它和自己的 `CLOCK_MONOTONIC` 比（`mach_time_of()`，`kernel/iokit.cpp`），那是 VM 的时钟，不是 Mac 的；不发时按到达时间算 |
 | `IDTC` | `u32 finger, u32 phase(0/1/2/3), f32 x, f32 y` | 归一化 0..1 触控，原点左上 |
 | `IDKY` | `u32 page, u32 usage, u32 down, u32 0` | Home / 电源 / 音量键 |
 | `IDPT` | `u32 buttons, u32 flags, f32 x, f32 y` | 指针事件，iPad 上可用 |
@@ -293,8 +293,11 @@ scripts/build-installer.sh
 ## 7. 里程碑
 
 - [x] **M1 首启**（2026-12-13，OrbStack，内核 7.2.12，VM 不暴露 PAuth）：`docker compose up --build` 完成固件准备并启动到主屏幕；`tools/panel.py shot` 拿到截图，网页面板可交互。首启卡在 `tzinit`，修复见 `kernel/bsd_net.cpp` 的 `net_dgram_write`。
-- [ ] **M2 组件**：三个 guest 组件构建并挂载；Safari 可联网，`27043` 有音频流。
-- [ ] **M3 原生客户端**：`tools/mac-panel` 实现实时画面、触控、快捷键和音频播放。
+- [ ] **M2 组件**（2026-12-13 部分完成）：三个 guest 组件已构建，经 `docker-compose.override.yml`（不入库）挂载，`idroid-dns`、`idroid-installd` 在运行。Safari 能联网（容器内可见到 443 端口的连接），`27043` 能连上并给出格式头（48 kHz、双声道、16 位）。未完成：
+  - Safari 页面只画出色块，文字和图片不显示（CPU 渲染下 WebKit 内容的问题，与 `CA_DISABLE_ASYNCHRONOUS=1` 无关）。
+  - 还没有录到非静音的 PCM：锁屏音没有出声，没找到别的声源。
+  - `mediaplaybackd` 有一个线程不停调用未实现的 `aio_write`（返回 `ENOSYS`），占满一个核；`--log missing` 会因此每秒写几万行日志。
+- [ ] **M3 原生客户端**（2026-12-13 初版）：`tools/mac-panel` 已能连上面板并收到画面，音频链路按格式头建流。触控、快捷键、捏合和声音播放尚未逐项实测。
 - [ ] **M4 实测**：补上第 4 节的实测数字（启动时间、界面帧率、面板链路吞吐）。
 - [ ] **发布前**：完成 0.3 的改名与合规项；注册 GitHub 组织与域名；做一次商标检索。
 - [ ] **M5 GPU 调研**：按 5.5 的顺序完成三项调研，在路线 A 与 B 之间给出选择，或明确结论为不可行。
