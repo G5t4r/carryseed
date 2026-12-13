@@ -357,8 +357,23 @@ private final class AudioLink {
 
         let buffer = AudioBuffer(rate: Int(header.first), channels: Int(header.second))
         let engine = AVAudioEngine()
+        // Says once that the output device's own render thread pulled sound, not silence:
+        // from there it is the Mac's mixer and speaker.
+        final class Once: @unchecked Sendable { var said = false }
+        let once = Once()
         let source = AVAudioSourceNode(format: format) { silence, _, frames, output in
-            silence.pointee = ObjCBool(buffer.render(frames: Int(frames), into: output))
+            let quiet = buffer.render(frames: Int(frames), into: output)
+            silence.pointee = ObjCBool(quiet)
+            if !quiet, !once.said, UnsafeMutableAudioBufferListPointer(output).contains(where: { b in
+                guard let data = b.mData else { return false }
+                let bytes = UnsafeRawBufferPointer(start: data, count: Int(b.mDataByteSize))
+                return bytes.contains { $0 != 0 }
+            }) {
+                once.said = true
+                DispatchQueue.global().async {
+                    fputs("Audio output: the output device is pulling sound (\(frames) frames a cycle)\n", stderr)
+                }
+            }
             return noErr
         }
         engine.attach(source)
@@ -570,7 +585,9 @@ private final class PanelView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let session, let point = position(event, clamp: false) else { return }
+        // Option as the event has it, or as this window's own key events left it.
         let pinch = pinchDrags || event.modifierFlags.contains(.option)
+            || heldKeys.contains(kVK_Option) || heldKeys.contains(kVK_RightOption)
         let gesture = Gesture(session: session, pinch: pinch, point: point)
         if sendTouch(gesture, phase: 0) { self.gesture = gesture }
     }

@@ -314,8 +314,8 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
   - Safari 网页内容：已修复，apple.com 的文字和图片正常显示。原因是没有 GPU 宿主时，WebKit 的 GPU 进程经 CoreGraphics 往 IOSurface（`&w3r`，由 `kernel/iosurface.cpp` 当作线性 `w30r` 提供）里画的内容是空的（导出表面内存确认全为 0）。把全局偏好 `WebKitDebugAcceleratedDrawingEnabled` 设为 `false` 后 WebKit 改用位图后备存储。`fwprep drawing -root DIR -accelerated=false` 负责写入，`docker/entrypoint.sh` 每次启动前调用。Android 端的 CPU 渲染路径没有改，见 `KNOWN-ISSUES.md`。
 - [x] **M3 原生客户端**（2026-12-13）：`tools/mac-panel` 逐项实测通过：点击、拖动滚动列表、滚轮、Home（`Cmd+H` / Device 菜单）、音量键（出现音量条）、铃声经 Mac 扬声器播放链路（客户端收到非静音 PCM 并开始播放）、硬件键盘输入（字母、数字、符号、Shift、退格、回车，在 Safari 地址栏验证）。说明：
   - 电源键（`Cmd+L`）：按键链路正常。默认准备的数据卷里 `fwprep` 写了 SpringBoard 的 `SBDontLockEver`（上游的有意设计，见 `tools/fwprep/data.go`），所以按下不锁屏、不熄屏，只用于唤醒。临时去掉该设置后实测：按下 0.23 秒内面板报告熄灭，唤醒后是锁屏界面。要保留锁屏用 `fwprep data -lockscreen`。
-  - 捏合：在 Safari 的 apple.com 上实测，`mac-panel` 的双指拖动把放大的页面缩回原大小。测试经 Device > Two-Finger Drag 菜单开关触发（自动化工具按不住 Option）；按住 Option 起拖只是同一段代码的另一个入口。
-  - 声音是否真的从扬声器出来需要人耳确认，自动测试只能确认到客户端收到非静音 PCM 并开始播放。
+  - 捏合：在 Safari 的 apple.com 上实测，`mac-panel` 的双指拖动把放大的页面缩回原大小。两个入口都测过：Device > Two-Finger Drag 菜单开关，以及向窗口发送 Option 按下事件后的普通拖动。
+  - 声音：点铃声后 `mac-panel` 先后打印 `Audio … playing 48000 Hz, 2 channels` 和 `Audio output: the output device is pulling sound`，即 Mac 默认输出设备（Mac mini Speakers）的渲染线程取到了非静音采样。测试时这台 Mac 的系统输出是静音、音量 0（没有改动这个设置），机器也没有麦克风，所以没有做声学层面的确认。
 - [x] **M4 实测**（2026-12-13）：第 4 节已补上启动时间、界面帧率、面板链路吞吐和 `net_dgram_write` 开销的实测数字。
 - [ ] **发布前**：完成 0.3 的改名与合规项；注册 GitHub 组织与域名；做一次商标检索。
 - [ ] **M5 GPU 调研**：按 5.5 的顺序完成三项调研，在路线 A 与 B 之间给出选择，或明确结论为不可行。
