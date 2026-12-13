@@ -1,6 +1,52 @@
-# iDroidMac：在 Apple Silicon macOS 上运行 iDroid（ikernel）落地方案
+# Pipsill：在 Apple Silicon macOS 上运行 iOS 用户态的落地方案
 
 本文所有路径均相对本仓库根目录。本仓库当前没有 `build/` 和 `work/`：构建产物和固件都需要在本方案内生成或下载。
+
+## 0. 项目信息
+
+### 0.1 名称与定位
+
+- **名称**：Pipsill，读作 "PIP-sil"。pip 是苹果籽，sill 是窗台：窗台上的一粒苹果籽，对应两个目标平台。
+- **定位**：基于 iDroid 的衍生项目，沿用其 `ikernel`、`fwprep` 与 Docker 路线，把 iOS 用户态带到桌面电脑上。
+- **目标平台**：只有两个——Apple Silicon Mac，以及 ARM 版 Windows。没有其他平台计划。
+- **对外表述**：名字用 Pipsill，来源写作 "based on iDroid"。不把 iDroid 用作本项目的名字。
+
+名称查重（2026-12-13）：网页搜索无同名产品、公司或项目；GitHub 无同名仓库、用户或组织；PyPI、npm、crates.io 无同名包；`pipsill.com`、`.dev`、`.io` 无解析记录。未做商标检索，域名与 GitHub 组织尚未注册。
+
+### 0.2 仓库形态：在 fork 里做
+
+继续在本仓库（带上游完整历史的 fork，`github.com/everettjf/pipsill`）里开发，不另开项目。
+
+- **协议上两者没有区别**：只要使用 `ikernel`、`fwprep` 的代码，Pipsill 就是 iDroid 的衍生作品，无论仓库怎么组织都要整体以 GPL-3.0-or-later 发布。
+- **长期目标必须改内核**：Mac 上用 GPU 要换宿主层（5.3），Windows 没有 `seccomp`，同样要换拦截方式和宿主层。这些改动在 `kernel/` 里，与上游代码分不开。
+- **上游活跃**：保留完整历史才能持续合并上游修复。
+- **历史即署名**：完整的提交记录保留了原作者信息。
+
+工程约定：
+
+- 新代码放新目录（如 `tools/mac-panel`，将来 macOS 与 Windows 的宿主层各一个目录），尽量不改上游已有文件，减少合并冲突。
+- 对上游也有用的通用修复提 PR 回馈上游；上游要求每个提交带 `Signed-off-by`（`git commit -s`）。
+- Phase 1 几乎不需要改上游代码：Docker 路线原样可用，新增的只有 `mac-panel`。
+
+### 0.3 协议与合规
+
+依据仓库内的 `LICENSE`、[CONTRIBUTING.md](CONTRIBUTING.md)、[TRADEMARKS.md](TRADEMARKS.md)。以下是对这些文件的理解，不是法律意见。
+
+| 要求 | 做法 |
+| --- | --- |
+| 整体 GPL-3.0-or-later | 保留 `LICENSE`；每个新源文件第一行写 `SPDX-License-Identifier: GPL-3.0-or-later` |
+| 保留原有版权与许可声明 | 不删改已有文件头；`gpu/patches/`、`gpu/bundle/compat/` 与 `tools/fwprep/aea/` 保持各自的许可 |
+| 标明修改 | README 写明基于 iDroid、改了什么及日期；提交历史作为补充 |
+| 发布二进制时提供源码 | 发布 App 或镜像时，同时公开对应版本的完整源码 |
+| 不含 Apple 的东西 | 不提交固件、从固件提取或反汇编的任何内容、密钥与证书；不拷贝 Apple 的开源代码，只阅读后净室重写 |
+| 商标条款 | 改动过的版本不得使用 iDroid 的名字和图标，也不得使用包名 `dev.idroid.panel` |
+
+公开发布前要完成的改名：
+
+- README、网站与文档中作为项目名出现的 iDroid。
+- 若发布 Android 应用：应用名、包名、图标和启动画面，位置见 [TRADEMARKS.md](TRADEMARKS.md) 的表格。只发布 Mac 与 Windows 端时不涉及。
+
+只在本地使用时，以上改名都不是必须的。
 
 ## 1. 架构选型
 
@@ -12,7 +58,18 @@
 2. **代码签名与 W^X**：不关 SIP/AMFI 时，`fwprep` 改写过的 shared cache 不能以可执行方式文件映射；改用匿名 JIT 内存则各 daemon 无法共享物理页。
 3. **`svc #0x80` 同号**：macOS 没有 `seccomp`，这条指令本身就是宿主的系统调用，漏拦一条就直接穿透到宿主 XNU。
 
-### 1.2 选定方案：arm64 Linux VM + 仓库现有 Docker 路线
+### 1.2 `ikernel` 必须跑在 Linux 里吗
+
+原理上不必须：`ikernel` 的本质是拦住 iOS 程序的系统调用并代替 XNU 应答。但现有代码的拦截方式和宿主层是照着 Linux 写的：
+
+- **拦截**：用 `seccomp` 捕获 guest 的 `svc #0x80`。
+- **进程模型**：每个 iOS 进程是一个 Linux 进程（`fork`），共享状态放在一块共享内存里。
+- **内核接口**：`memfd`、`pidfd`、`/proc`，以及控制 PAC 密钥的 `prctl`。
+- **地址空间**：guest 占用固定的地址区间和 commpage 地址。
+
+因此在 macOS 上只有两条路：把 Linux 带上（VM，本方案 Phase 1），或者换掉拦截方式和宿主层（Hypervisor.framework，见 5.3）。
+
+### 1.3 选定方案：arm64 Linux VM + 仓库现有 Docker 路线
 
 仓库已官方支持在 Apple Silicon Mac 的 Docker VM 里运行（[Dockerfile](Dockerfile)、[docker-compose.yml](docker-compose.yml)、[docker/entrypoint.sh](docker/entrypoint.sh)，README "Running in Docker"）。本方案直接以它为底座：
 
@@ -21,7 +78,7 @@
 - **存储**：rootfs 位于 named volume（VM 内 ext4），不经过 virtiofs，大小写、链接和 socket 语义都正确。
 - **前后端解耦**：面板链路 `27042`、音频链路 `27043` 是 TCP，compose 已映射到宿主 `127.0.0.1`；另有 `8080` 网页交互面板。
 
-本方案真正的新增工作只有两项：macOS 原生客户端 `mac-panel`（Phase 1），以及 GPU 加速的可行性调研（Phase 2）。
+本方案真正的新增工作只有两项：macOS 原生客户端 `mac-panel`（Phase 1），以及 GPU 加速的可行性调研（Phase 2，见第 5 节）。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -141,27 +198,85 @@ scripts/build-installer.sh
 
 ---
 
-## 4. Phase 2：GPU 加速（待调研，未立项）
+## 4. 性能预期
 
-现有 GPU 链路（[gpu/README.md](gpu/README.md)）假设 `ikernel` 与 `gpu-host` 在同一台机器的同一个内核下：
+以下是按代码和架构做的推断，尚未实测；M1 完成后应补上实测数字。
 
-- 两者经 Unix socket 通信，`gpu-host` 用 `SCM_RIGHTS` 传文件描述符；
-- `ikernel` 把宿主授予的 region 以 `MAP_SHARED` 映射进 guest 进程（`kernel/gpu.cpp`）。
+| 方面 | 相对 Android 手机 | 原因 |
+| --- | --- | --- |
+| CPU 密集（启动、首启迁移、`fwprep install`、App 冷启动） | 更快 | M 系列单核和多核都强于手机 SoC；VM 内 arm64 指令原生执行，没有翻译；没有手机的温控降频 |
+| 系统调用密集 | 机制相同，不会更省 | 每个 `svc #0x80` 仍经 `seccomp` 陷入再由 `ikernel` 应答 |
+| 缺页与 `mmap` 密集 | 略有额外成本 | VM 多一层嵌套页表 |
+| 图形（动画、游戏、Watch 表盘） | 更差 | 只有 CPU 渲染；面板链路上限 30 FPS（`kMaxFps`）；每帧整幅 RGBA 走 TCP；依赖 Metal 的内容无法运行 |
 
-vsock 和 TCP 既传不了文件描述符，也共享不了页，所以把 `--gpu` 扩展成网络地址并不能跨 VM 边界工作。立项前先用一个 spike 回答三个问题：
-
-1. **上游宿主端**：`reims-vgpu` 是"为 macOS guest 做的半虚拟 Metal 设备"。它的宿主端是否有可在 macOS 上直接使用的 Metal 后端，需要拉取源码（`scripts/gpu-sources.sh`）确认。
-2. **内存共享怎么过 VM 边界**，候选：
-   - region 改为跨 VM 拷贝：实现简单，失去零拷贝，性能待测；
-   - 在 VM 内沿用现有 Vulkan 路线：需要 VM 提供 Vulkan（virtio-gpu Venus），Virtualization.framework 不提供，要换 hypervisor；
-   - 宿主与 VM 之间的共享内存设备：依赖 hypervisor 能力，待查。
-3. **是否值得去掉 Linux**：用 Hypervisor.framework 让 `ikernel` 成为 macOS 进程，guest 代码跑在不带操作系统的裸 VM 里，`svc` 陷入后由 `ikernel` 应答。这样 1.1 的三个阻塞都不存在，GPU 内存可以直接映射给 guest；代价是重写 `ikernel` 的宿主层（陷入、进程与线程、内存管理、文件系统语义），工作量远大于以上各项，只评估不承诺。
-
-在此之前，`Watch7,1` 的表盘（依赖 Metal）和重度 3D 应用不在范围内。
+结论：Phase 1 的 Mac 是一台"CPU 很快、没有 GPU"的设备。日常界面应当可用，图形要超过手机取决于第 5 节。
 
 ---
 
-## 5. 排障速查
+## 5. Phase 2：GPU 加速（待调研，未立项）
+
+### 5.1 Mac 的 GPU 很强，为什么用不上
+
+问题不在 GPU 本身，而在 iOS 的绘图指令送不到它那里：
+
+- **iOS 在 VM 里，GPU 在 VM 外**：`ikernel` 需要 Linux，所以整个 iOS 用户态都在 VM 内；Mac 的 GPU 由 macOS 管理。
+- **VM 内没有可用的 GPU**：Virtualization.framework 给 Linux guest 的图形设备不提供 Vulkan，而仓库现有路线（Metal 转 Vulkan，[gpu/README.md](gpu/README.md)）要求本机有 Vulkan。
+- **现有 GPU 链路假设同一个内核**：`ikernel` 与 `gpu-host` 经 Unix socket 通信，`gpu-host` 用 `SCM_RIGHTS` 传文件描述符，`ikernel` 再把宿主授予的 region 以 `MAP_SHARED` 映射进 guest 进程（`kernel/gpu.cpp`）。vsock 和 TCP 既传不了文件描述符，也共享不了页，所以把 `--gpu` 扩展成网络地址并不能跨 VM 边界工作。
+
+潜力其实比手机大：iOS 应用发出的本来就是 Metal 指令，Mac 的 GPU 原生支持 Metal，不需要像 Android 那样翻译成 Vulkan。
+
+### 5.2 路线 A：保留 Linux VM，让内存过 VM 边界
+
+| 做法 | 优点 | 问题 |
+| --- | --- | --- |
+| region 改为跨 VM 拷贝 | 实现最简单，`ikernel` 主体不动 | 每帧多一次拷贝，失去零拷贝；性能待测 |
+| VM 内沿用现有 Vulkan 路线（virtio-gpu Venus） | 复用现有 `gpu-host` 与 `metal2vulkan` | Virtualization.framework 不提供，要换 hypervisor；Metal 到 Vulkan 再到 Metal，多一层翻译 |
+| 宿主与 VM 之间的共享内存设备 | 最接近现有设计 | 依赖 hypervisor 能力，待查 |
+
+除第二种外，都还需要 5.4 的 macOS GPU 宿主。
+
+### 5.3 路线 B：去掉 Linux，改用 Hypervisor.framework
+
+让 `ikernel` 成为 macOS 进程，iOS 的代码跑在一个不带操作系统的裸 VM 里，`svc` 一执行就陷入回 `ikernel`。
+
+**好处**
+
+- 1.1 的三个阻塞都消失：guest 有自己独立的地址空间；guest 内存对 macOS 只是数据，不受代码签名约束；`svc` 不会碰到宿主内核。
+- VM 边界不存在了：`ikernel` 和 GPU 宿主都是普通 macOS 进程，可以照常共享内存，`ikernel` 再把这块内存直接映射进 guest。现有链路"授予一块内存、guest 映射它"的设计可以保留，画面也能零拷贝交给窗口。
+- guest 可以用 16K 页，和 iOS 一致。
+- 不再需要 Docker、VM 镜像和端口转发，面板与音频可以直接做进原生 App。
+
+**代价**
+
+- 重写 `ikernel` 的整个宿主层：陷入方式、进程与线程模型、缺页与内存管理、文件系统语义（macOS 默认卷大小写不敏感）。
+- BSD 与 Mach 的应答逻辑可以保留，但这仍是一次大移植，工作量远大于路线 A 的任何一项。
+- 之后要同时维护 Linux 与 macOS 两套宿主层。
+
+**未验证**
+
+- 每次系统调用的陷入开销相比 `seccomp` 是快还是慢。
+- PAC 密钥在这种 VM 里的行为。
+- "每个 iOS 进程一个宿主进程"的模型如何对应到 Hypervisor.framework 的 VM 与 vCPU。
+
+**注意**：用了 Hypervisor.framework 并不等于自动有 GPU。它只去掉了共享内存这个最硬的阻塞，5.4 的两项仍然要做；而且前提是移植本身已经完成。
+
+### 5.4 两条路线都要解决的事
+
+- **macOS 上的 GPU 宿主**：仓库里的 `gpu-host` 面向 Android，后端是 Metal 转 Vulkan，显示走 Android 的缓冲区。Mac 上需要一个直接调用 Metal 的宿主。`reims-vgpu` 是"为 macOS guest 做的半虚拟 Metal 设备"，其上游宿主端能否直接在 macOS 上使用，要拉源码（`scripts/gpu-sources.sh`）确认；这决定了是接上就行还是自己写。
+- **iOS 的 Metal 内容能否直接交给 Mac 的 Metal**：guest 发出的是为 iOS 编译的着色器和指令。预计大体兼容，但像素格式与特性集的差异需要实测。
+
+### 5.5 调研顺序与取舍
+
+1. 读 `reims-vgpu` 源码，回答 5.4 的第一项。成本最低，且两条路线都依赖它。
+2. 做一个拷贝版 region 的原型（路线 A 第一种），测出帧率和延迟，得到"最省事方案"的上限。
+3. 做一个 Hypervisor.framework 的最小原型：在裸 VM 里跑一个只发几个系统调用的 arm64 程序，测陷入开销和 PAC 行为。
+4. 依据以上数据在路线 A 与 B 之间选择。
+
+取舍：只想尽快看到 iOS 在 Mac 上运行，Linux VM 加 CPU 渲染最快；目标是让 Mac 的 GPU 充分发挥，路线 B 最彻底但最贵。在调研完成前，`Watch7,1` 的表盘和重度 3D 应用不在范围内。
+
+---
+
+## 6. 排障速查
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
@@ -174,9 +289,11 @@ vsock 和 TCP 既传不了文件描述符，也共享不了页，所以把 `--gp
 
 ---
 
-## 6. 里程碑
+## 7. 里程碑
 
 - [ ] **M1 首启**：装好容器运行时，`docker compose up --build` 完成固件准备并启动到主屏幕；`tools/panel.py shot` 拿到截图，网页面板可交互。
 - [ ] **M2 组件**：三个 guest 组件构建并挂载；Safari 可联网，`27043` 有音频流。
 - [ ] **M3 原生客户端**：`tools/mac-panel` 实现实时画面、触控、快捷键和音频播放。
-- [ ] **M4 GPU 调研**：完成第 4 节的 spike，给出可行路线或明确结论为不可行。
+- [ ] **M4 实测**：补上第 4 节的实测数字（启动时间、界面帧率、面板链路吞吐）。
+- [ ] **发布前**：完成 0.3 的改名与合规项；注册 GitHub 组织与域名；做一次商标检索。
+- [ ] **M5 GPU 调研**：按 5.5 的顺序完成三项调研，在路线 A 与 B 之间给出选择，或明确结论为不可行。
