@@ -11,8 +11,10 @@ services:
     ports:
       # Bound to host loopback by default. Set IDROID_BIND_HOST=0.0.0.0 to expose on the network.
       - "${IDROID_BIND_HOST:-127.0.0.1}:8080:8080"     # Interactive web viewer
-      - "${IDROID_BIND_HOST:-127.0.0.1}:27042:27042"   # Raw panel link (tools/panel.py)
-      - "${IDROID_BIND_HOST:-127.0.0.1}:27043:27043"   # Raw audio link (requires mounted iDroidAudio.driver)
+      # IDROID_PANEL_HOST_PORT / IDROID_AUDIO_HOST_PORT move the host side of the two links, for a
+      # host where 27042 and 27043 are taken (an `adb forward` to a phone or emulator running iDroid).
+      - "${IDROID_BIND_HOST:-127.0.0.1}:${IDROID_PANEL_HOST_PORT:-27042}:27042"   # Raw panel link (tools/panel.py)
+      - "${IDROID_BIND_HOST:-127.0.0.1}:${IDROID_AUDIO_HOST_PORT:-27043}:27043"   # Raw audio link (requires mounted iDroidAudio.driver)
     environment:
       IDROID_DEVICE: "${IDROID_DEVICE:-iPhone14,7}"
       IDROID_PANEL_BIND: "0.0.0.0"

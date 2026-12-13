@@ -284,6 +284,7 @@ scripts/build-installer.sh
 | 启动慢或某进程无响应 | daemon 死锁或反复崩溃 | 查日志里的 watchdog（10/60/240/300 秒）；对卡住的宿主 PID 发 `kill -30` 导出 guest 线程栈 |
 | 看不到 guest 日志 | 默认不转发 guest `stderr` 与 `os_log` | `IDROID_ARGS="--log trap --only 进程名 --guest-env OS_ACTIVITY_DT_MODE=1"` |
 | 宿主连不上 `27042` | 面板只绑了容器内回环 | 确认 `IDROID_PANEL_BIND=0.0.0.0`（compose 已设） |
+| `tools/panel.py` 截到的是别的系统 | 宿主的 `27042`/`27043` 已被 `adb forward` 占用，容器的端口映射没有生效也不报错 | 在仓库根目录的 `.env`（不入库）里设 `IDROID_PANEL_HOST_PORT`、`IDROID_AUDIO_HOST_PORT` 换宿主端口，客户端用 `IDROID_PANEL_PORT`、`IDROID_AUDIO_PORT` 指过去 |
 | SpringBoard 偶发重启（CPU 渲染） | Core Animation 异步图层路径的时序问题 | `IDROID_ARGS="--guest-env CA_DISABLE_ASYNCHRONOUS=1"`，Android App 同样这么做 |
 | iPad 每 100 秒重启 SpringBoard | 缺背光驱动 | 用 `IDROID_DEVICE=iPad14,1` 让 `fwprep install` 生成 iPad 自己的 registry，不要套用手机设备树 |
 
@@ -291,7 +292,7 @@ scripts/build-installer.sh
 
 ## 7. 里程碑
 
-- [ ] **M1 首启**：装好容器运行时，`docker compose up --build` 完成固件准备并启动到主屏幕；`tools/panel.py shot` 拿到截图，网页面板可交互。
+- [x] **M1 首启**（2026-12-13，OrbStack，内核 7.2.12，VM 不暴露 PAuth）：`docker compose up --build` 完成固件准备并启动到主屏幕；`tools/panel.py shot` 拿到截图，网页面板可交互。首启卡在 `tzinit`，修复见 `kernel/bsd_net.cpp` 的 `net_dgram_write`。
 - [ ] **M2 组件**：三个 guest 组件构建并挂载；Safari 可联网，`27043` 有音频流。
 - [ ] **M3 原生客户端**：`tools/mac-panel` 实现实时画面、触控、快捷键和音频播放。
 - [ ] **M4 实测**：补上第 4 节的实测数字（启动时间、界面帧率、面板链路吞吐）。

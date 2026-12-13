@@ -14,7 +14,8 @@
   tools/panel.py rec swipe ... save DIR 5  # every 5th frame presented during the actions
   tools/panel.py listen out.wav [seconds]  # the speaker (the audio link, port 27043), for 5 s
 
-IDROID_PANEL_PORT names another port than 27042 (a second system's panel link).
+IDROID_PANEL_PORT names another port than 27042 (a second system's panel link), and
+IDROID_AUDIO_PORT another than 27043 for `listen`.
 
 Several commands can follow each other: `swipe ... shot after.png` (a shot after an
 action waits a moment for the screen to settle). `listen` stands alone: the speaker has
@@ -116,7 +117,7 @@ def listen(path, seconds):
     nothing plays, as the link sends samples only while there is sound)."""
     import wave
 
-    s = socket.create_connection(("127.0.0.1", 27043))
+    s = socket.create_connection(("127.0.0.1", int(os.environ.get("IDROID_AUDIO_PORT", "27043"))))
     magic, rate, channels, bits = struct.unpack("<4I", recv_exact(s, 16))
     if magic != AUDIO:
         sys.exit("not the audio link")
