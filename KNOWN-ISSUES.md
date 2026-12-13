@@ -24,7 +24,8 @@ Also known:
 
 - No GPU yet, so no Metal apps or games; frame rate is up to 30 a second.
 - There is no frosted glass (the CPU renderer cannot blur what lies behind): materials draw as
-  plain colours: alerts, tab bars and the Dock get opaque platters, Control Center a dark one.
+  plain colours: alerts, tab bars and the Dock get opaque platters, Control Center a dark one. Spotlight's
+  background is not dimmed: its results show over the Home Screen.
 - Location Services are off and there is no GPS; apps that ask show the "Turn On Location
   Services" alert.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
