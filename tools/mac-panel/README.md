@@ -46,7 +46,7 @@ Power / Lock does not lock or darken a system prepared the default way: `fwprep`
 `SBDontLockEver` (`tools/fwprep/data.go`), and the button only wakes a dark screen. A Data volume
 prepared with `fwprep data -lockscreen` locks on it.
 
-The five Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands are also available in the Device menu.
+The five Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands and the Two-Finger Drag switch are also in the Device menu and as buttons at the right of the window's title bar.
 
 ## One listener on the speaker
 

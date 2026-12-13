@@ -675,6 +675,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var fps = 0
     private var fpsStart = ProcessInfo.processInfo.systemUptime
     private var buttonsDown: [Int: UInt64] = [:]
+    private var pinchItem: NSMenuItem?
+    private var pinchButton: NSButton?
     private let keepConnected = ProcessInfo.processInfo.environment["PIPSILL_KEEP_CONNECTED"] == "1"
 
     init(panelPort: UInt16, audioPort: UInt16) {
@@ -690,6 +692,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         window.contentView = view
         window.delegate = self
         window.title = "Pipsill — Connecting"
+        installTitlebarButtons()
         resizeWindow(to: initialSize, firstFrame: true)
     }
 
@@ -836,27 +839,64 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             item.tag = usage
         }
         deviceMenu.addItem(.separator())
-        deviceMenu.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
-                           keyEquivalent: "").target = self
+        let pinch = deviceMenu.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
+                                       keyEquivalent: "")
+        pinch.target = self
+        pinchItem = pinch
         NSApp.mainMenu = bar
     }
 
-    @objc private func togglePinchDrags(_ sender: NSMenuItem) {
-        view.pinchDrags.toggle()
-        sender.state = view.pinchDrags ? .on : .off
+    // The device's buttons in the title bar, for a mouse: the same actions as the Device menu.
+    // They never take the keyboard, which goes on to the guest.
+    private func installTitlebarButtons() {
+        func button(_ symbol: String, _ help: String, _ action: Selector, tag: Int = 0) -> NSButton {
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: help) ?? NSImage()
+            let b = NSButton(image: image, target: self, action: action)
+            b.bezelStyle = .accessoryBarAction
+            b.isBordered = false
+            b.toolTip = help
+            b.tag = tag
+            b.refusesFirstResponder = true
+            b.setAccessibilityLabel(help)
+            return b
+        }
+        let pinch = button("arrow.up.left.and.arrow.down.right", "Two-Finger Drag", #selector(togglePinchDrags(_:)))
+        pinch.setButtonType(.pushOnPushOff)
+        pinchButton = pinch
+        let stack = NSStackView(views: [
+            button("house", "Home (Command-H)", #selector(pressButton(_:)), tag: 0x40),
+            button("lock", "Power / Lock (Command-L)", #selector(pressButton(_:)), tag: 0x30),
+            button("speaker.minus", "Volume Down (Command-Down)", #selector(pressButton(_:)), tag: 0xea),
+            button("speaker.plus", "Volume Up (Command-Up)", #selector(pressButton(_:)), tag: 0xe9),
+            pinch
+        ])
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 10)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .trailing
+        accessory.view = stack
+        stack.setFrameSize(stack.fittingSize)
+        window.addTitlebarAccessoryViewController(accessory)
     }
 
-    @objc private func pressButton(_ sender: NSMenuItem) {
+    @objc private func togglePinchDrags(_ sender: Any) {
+        view.pinchDrags.toggle()
+        let state: NSControl.StateValue = view.pinchDrags ? .on : .off
+        pinchItem?.state = state
+        pinchButton?.state = state
+    }
+
+    @objc private func pressButton(_ sender: Any) {
+        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSControl)?.tag ?? 0
         view.consumeMenuCommand()
-        if sender.tag == 0x40 {
+        if tag == 0x40 {
             view.homeSwipe()
             return
         }
-        guard let session = view.session, buttonsDown[sender.tag] != session else { return }
-        let usage = UInt32(sender.tag)
+        guard let session = view.session, buttonsDown[tag] != session else { return }
+        let usage = UInt32(tag)
         guard panel.send(inputRecord(keyMagic, 0x0c, usage, 1, 0), session: session) else { return }
-        buttonsDown[sender.tag] = session
-        let tag = sender.tag
+        buttonsDown[tag] = session
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(80)) {
             guard self.buttonsDown[tag] == session else { return }
             self.buttonsDown[tag] = nil
