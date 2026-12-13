@@ -393,7 +393,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 - [x] README 写明来源与致谢、独立发展、只支持 macOS。
 - [x] 完成 0.3 节其余的改名与合规项：介绍本项目的文档用 Pipsill，沿用的 iDroid 文档在开头注明。
-- [ ] 把开发分支合入 `main`，打标签 `v0.1.0`，在 GitHub 上建 Release，写明对应源码。
+- [x] 把开发分支合入 `main`，打标签 `v0.1.0`，在 GitHub 上建 Release，写明对应源码（2026-12-13 发布：https://github.com/everettjf/pipsill/releases/tag/v0.1.0）。
 - [x] 一份面向使用者的上手说明（[docs/user-guide.md](docs/user-guide.md)）：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
 - [ ] 注册 GitHub 组织与域名、商标检索：不阻塞 0.1.0。
 
