@@ -113,6 +113,53 @@ var codePatches = []codePatch{
 			branchLink(0x1BBD22E50, 0x1C007A5D0), 0x1E6E1000, // tintColor; fmov d0,1
 			branchLink(0x1BBD22E58, 0x1C0046FF0), branch(0x1BBD22E5C, 0x1BBD13AB8),
 		}},
+	// 24B156 ControlCenterUIKit: CCUIOverlayBackgroundView.configureBackdrop,
+	// just after addSubview: (x19 is the retained container). On CPU give it
+	// a black fill and skip both the "overlayBackground" MTMaterialView and
+	// the advanced CABackdropLayer setup. GPU resumes after the original release.
+	{addr: 0x227963EE8, sum: "8d610c227789109d63a6d59825dc9f6b9784f053e2a20effcb4eff44bfcb7301",
+		words: []uint32{branch(0x227963EE8, 0x227977580)}},
+	// setPresentationProgress: use the container alpha path on CPU (the
+	// optional extra dimming view is nil). Keep the scene capability test on GPU.
+	{addr: 0x227964F58, sum: "aba66cc0ead1b888daa4d97bc5b540ca6eecdfbd0e4bc84740dc177070d3a874",
+		words: []uint32{branchLink(0x227964F58, 0x2279775C8)}},
+	// ControlCenterUIKit __TEXT padding. Start hidden and let the gesture
+	// fade in the dim. Use 7/8 opacity to obscure detail without a blur.
+	{addr: 0x227977580, sum: "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+		words: []uint32{
+			0xD0AE4C49, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...594
+			branchLink(0x22797758C, 0x22813F380), branch(0x227977590, 0x227963EEC),
+			0xD0204448, 0xF9476D00, 0x6F00E400, 0x1E6D9001, // UIColor, d0=0, d1=0.875
+			branchLink(0x2279775A4, 0x22800CBD0),                         // colorWithWhite:alpha:
+			0xAA0003E2, 0xAA1303E0, branchLink(0x2279775B0, 0x2280021B0), // setBackgroundColor:
+			0x6F00E400, 0xAA1303E0, branchLink(0x2279775BC, 0x228002140), // setAlpha:0
+			branchLink(0x2279775C0, 0x22813F380), branch(0x2279775C4, 0x2279644BC), // release x19; epilogue
+			0xD0AE4C49, 0xB94BB529, 0x36F80049, // renderer; tbz w9,31, ...5d8
+			branch(0x2279775D4, 0x228124E90), 0x52800020, 0xD65F03C0, // supportsAdvancedBackdropRendering or YES
+		}},
+	// 24B156 ControlCenterUI: CCUIContentModuleContentContainerView._configureGlass
+	// tests moduleProvidesOwnPlatter. Clear our fill when the module takes over.
+	{addr: 0x2265B315C, sum: "e83ab5d7275bda71b72ce0b4e99b70449c887fa508ec6b503c1164bcebf2ca6b",
+		words: []uint32{branch(0x2265B315C, 0x22665B780)}},
+	// CCUIContentModuleContainerViewController._applyTreatmentToContainerView:
+	// applies the same glass styles to individual containerViewsForPlatterTreatment.
+	{addr: 0x2265C08D4, sum: "348971c7ccbf7017a688d127509417ffae22b51a704489442fdf2edb25efba1b",
+		words: []uint32{branch(0x2265C08D4, 0x22665B7A0)}},
+	// ControlCenterUI __TEXT padding. Renderer checks preserve NZCV for the
+	// displaced GPU branches. CPU shares one fill using the overlay's Reduce
+	// Transparency systemDarkGrayColor. Leave container corner radii intact.
+	{addr: 0x22665B780, sum: "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+		words: []uint32{
+			0xD0AEE529, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...794
+			0x54ABCEC1, branch(0x22665B790, 0x2265B3160), // b.ne 0x2265b3164; else remove glass
+			0x54000141, 0xD2800002, branch(0x22665B79C, 0x2280021B0), // b.ne ...7bc; else setBackgroundColor:nil
+			0xD0AEE529, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...7b4
+			0x54B289E0, branch(0x22665B7B0, 0x2265C08D8), // b.eq 0x2265c08e8; else test subdued
+			branchLink(0x22665B7B4, 0x22665B7BC), branch(0x22665B7B8, 0x2265C08F4), // fill; resume release
+			0xD503237F, 0xA9BF7BE0, // pacibsp; stp x0,lr,[sp,-16]!
+			0xD020DD28, 0xF9476D00, branchLink(0x22665B7CC, 0x22804F000), // UIColor.systemDarkGrayColor
+			0xAA0003E2, 0xA8C17BE0, 0xD50323FF, branch(0x22665B7DC, 0x2280021B0), // x2=color; restore; setBackgroundColor:
+		}},
 	// 24B156 UIKitCore: _UIAlertControllerPhoneTVMacView's _updateGlassBackground
 	// installs a _UIViewGlass whose _resolvedMaterialUsingTraitCollection:size:
 	// returns nil. In the glass, non-popover case only, use UIColor.systemBackgroundColor

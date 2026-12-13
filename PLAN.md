@@ -365,31 +365,36 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 目标：49 个系统 App 逐个能打开、主要功能能用。
 
-- [ ] 摸底：脚本逐个启动 App、截图、收集崩溃和 `--log missing` 报出的缺失调用，产出"能用 / 部分 / 打不开"的表。
-- [ ] 已知问题：电话 App 的标签栏显示错乱；地图依赖 Metal；时区是 UTC；默认不锁屏（`SBDontLockEver`，见 M3 说明）。
-- [ ] 按类修：缺的系统调用和 IOKit 接口；WebKit 类内容（`fwprep drawing` 应已覆盖一批）；需要硬件的功能（相机、定位、蓝牙）逐项决定模拟还是标为不支持。
+- [x] 摸底：`scripts/app-audit.py` 经 `/dev/idroid-open-app` 逐个打开 49 个 App、截图、查崩溃，自动关掉定位弹窗。结果见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md) 的 "Pipsill on the Mac"：41 能用、4 部分、4 需要 Metal 打不开。
+- [ ] 已知问题：电话等 App 的玻璃标签栏有黑色噪点（见 0.0.4）；地图依赖 Metal；时区是 UTC（已修：mac-panel 把 Mac 的时区报给容器，见 tools/mac-panel/README.md）；默认不锁屏（`SBDontLockEver`，见 M3 说明）。
+- [x] 已修：Journal（屏幕色域报 P3，只带 P3 图的 App 不再取不到图）；Passwords（`AppleCredentialManager` 服务，无密码设备可解锁）；Wallet（恢复 `passd`、`financed`，不再被看门狗杀掉）；Files 与预览（恢复 Spotlight 的 `searchd`，"最近项目"能显示）；`fileindexerd` 启动即断言，保持禁用。
+- [x] 不修（需要 GPU，见 M5）：Apple Vision Pro、游戏、天气、测距仪；地图的地图区域。
+- [ ] 余项：缺的系统调用和 IOKit 接口；WebKit 类内容（`fwprep drawing` 应已覆盖一批）；需要硬件的功能（相机、定位、蓝牙）逐项决定模拟还是标为不支持。
 - 验收：表里每个 App 有明确状态，"能用"的比例作为版本指标。
 
 ### 0.0.3 安装 IPA
 
-- [ ] 打通最小路径：`idroid-installd` 已在运行（M2），但还没装过任何 IPA；先装一个自己编译的示例 App。
-- [ ] 入口：`mac-panel` 支持拖入 IPA 安装，网页面板加上传。
-- [ ] 兼容性清单：从开源 App 和自己编译的 App 开始。
+- [x] 打通最小路径（已验证：`guest/hello` 的示例 App 装上并能点）：`idroid-installd` 已在运行（M2），但还没装过任何 IPA；先装一个自己编译的示例 App。
+- [x] 入口：`mac-panel` 拖入、菜单 Install App…、Finder 的"打开方式"；网页面板上传（`POST /api/install`）；`scripts/install-ipa.sh --docker`。
+- [ ] 兼容性清单：从开源 App 和自己编译的 App 开始（0.1.0 后继续，不阻塞发布）。
 - 边界：App Store 的 IPA 带 FairPlay 加密，不解密无法运行；解密工具和绕过手段不进仓库（0.3 节与 `AGENTS.md`）。本版本只面向未加密的 IPA。
 
 ### 0.0.4 墙纸与视觉完整性
 
-- [ ] 墙纸：启动日志里墙纸和小组件的扩展进程被信号 9 杀掉，且它们申请的 `&8f0` 压缩表面被拒绝（`IOSurface create refused`，`0xe00002c7`）。与 Safari 空白页同类（没有 GPU 时压缩表面没人写），先确认是哪一个原因在起作用。
-- [ ] 天气等小组件、模糊与毛玻璃效果、动画流畅度。
+- [x] 墙纸：默认海报 Mercury（celosia）没有 Metal 建不出渲染协调器；CPU 合成时 PosterBoard 改走固件自己的 CollectionsPoster 分支，显示设备默认墙纸。原记录：启动日志里墙纸和小组件的扩展进程被信号 9 杀掉，且它们申请的 `&8f0` 压缩表面被拒绝（`IOSurface create refused`，`0xe00002c7`）。与 Safari 空白页同类（没有 GPU 时压缩表面没人写），先确认是哪一个原因在起作用。
+- [x] 毛玻璃：CPU 渲染器取不到背景，材质改画不透明底色，弹窗有底板（"降低透明度"试过，弹窗仍无底板且栏变红，弃用）。
+- [x] 控制中心：CPU 下背景画成半透明黑，模块底板画成深灰（`_Glass.controlCenter` 与 `CCUIOverlayBackgroundView` 的补丁）。
+- [ ] App 底部玻璃标签栏（电话、时钟、文件等）顶部有黑色噪点。
+- [ ] 天气小组件（需要 Metal）、动画流畅度：留给 GPU（M5）。
 
 ### 0.1.0 第一个公开发布版
 
 0.0.2–0.0.4 完成后发布。
 
-- [ ] README 写明来源与致谢、独立发展、只支持 macOS（已先做，见 README）。
-- [ ] 完成 0.3 节其余的改名与合规项（文档中作为项目名出现的 iDroid）。
+- [x] README 写明来源与致谢、独立发展、只支持 macOS。
+- [x] 完成 0.3 节其余的改名与合规项：介绍本项目的文档用 Pipsill，沿用的 iDroid 文档在开头注明。
 - [ ] 把开发分支合入 `main`，打标签 `v0.1.0`，在 GitHub 上建 Release，写明对应源码。
-- [ ] 一份面向使用者的上手说明：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
+- [x] 一份面向使用者的上手说明（[docs/user-guide.md](docs/user-guide.md)）：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
 - [ ] 注册 GitHub 组织与域名、商标检索：不阻塞 0.1.0。
 
 ### 0.2.0 插件加载（学习用途）

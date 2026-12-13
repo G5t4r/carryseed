@@ -24,8 +24,7 @@ Also known:
 
 - No GPU yet, so no Metal apps or games; frame rate is up to 30 a second.
 - There is no frosted glass (the CPU renderer cannot blur what lies behind): materials draw as
-  plain colours and alerts get an opaque platter. Control Center's background is not dimmed
-  and most of its controls have no platter.
+  plain colours: alerts get an opaque platter and Control Center a dark one.
 - Location Services are off and there is no GPS; apps that ask show the "Turn On Location
   Services" alert.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
