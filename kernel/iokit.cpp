@@ -4,6 +4,7 @@
 #include "iokit.h"
 
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <ctime>
@@ -17,9 +18,11 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -491,6 +494,8 @@ int add_node(const Value& v, int parent) {
   return idx;
 }
 
+constexpr char kACM[] = "AppleCredentialManager";
+
 void add_virtual_services() {
   int platform = -1;
   uint64_t top = 0;
@@ -520,14 +525,23 @@ void add_virtual_services() {
     publish(std::move(disk));
   }
 
-  // Metal looks up the guest driver bundle on an IOAcceleratorES service.
-  if (!gpu::present()) return;
   auto str = [](const char* s) {
     Value v;
     v.t = Value::kString;
     v.s = s;
     return v;
   };
+  // Publish alongside the virtual services even for previously prepared registries.
+  if (!identity::mac()) {
+    Node acm;
+    acm.name = acm.cls = kACM;
+    acm.chain = {kACM, "IOService", "IORegistryEntry", "OSObject"};
+    acm.props.dict = {{"IOClass", str(kACM)}, {"IOProviderClass", str("AppleARMPE")}};
+    publish(std::move(acm));
+  }
+
+  // Metal looks up the guest driver bundle on an IOAcceleratorES service.
+  if (!gpu::present()) return;
   Node n;
   n.name = n.cls = "RgfxAccelerator";
   n.chain = {"RgfxAccelerator", "IOGPU", gpu::kServiceClass, "IOGraphicsAccelerator2",
@@ -1109,6 +1123,15 @@ struct Connection {
 };
 std::vector<Connection> g_conns;
 
+// Empty contexts only. A handle identifies a live context on this connection,
+// never an authorization. The tracking number is for libACM diagnostics.
+struct ACMContext {
+  uint64_t connection;
+  uint32_t tracking;
+};
+std::mutex g_acm_lock;
+std::map<std::string, ACMContext> g_acm_contexts;
+
 // The client of IOHIDLib's FastPath (locationd's device motion): reads the latest event
 // through a mapping of its own instead of the queue.
 constexpr uint32_t kHidFastPathClientType = 2;
@@ -1483,6 +1506,8 @@ void reset_after_fork() {
   new (&g_swaps_changed) std::condition_variable();
   g_swaps.clear();
   g_swaps_pid = 0;
+  new (&g_acm_lock) std::mutex();
+  g_acm_contexts.clear();
 }
 
 namespace {
@@ -2275,6 +2300,118 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
   }
 }
 
+// 24B156 arm64e LocalAuthenticationCore, unslid addresses. The transport at
+// 0x207ad1d54 / 0x207ad09a0 opens type 0 and calls struct selector 0.
+// 0x207ad1ea4 packs LE 0x53435244, command, zero, flags, version 2.
+// Replies have no header. Their exact byte counts matter to the caller.
+int32_t acm_method(uint64_t connection, std::string_view in, std::vector<uint8_t>& out) {
+  if (in.size() < 8 || in.substr(0, 4) != "DRCS") return kIOReturnBadArgument;
+  const uint8_t cmd = in[4];
+  if (in[5] || in[6] || in[7] != 2) return kIOReturnUnsupported;
+  in.remove_prefix(8);
+  auto word = [](const char* p) {
+    uint32_t value;
+    memcpy(&value, p, sizeof value);
+    return value;
+  };
+  // ACMGetEnvironmentVariable (0x207ad1a20): u32 key. Empty device
+  // records, sized by the consumers at 0x207ad0534, 0x207b36734 and
+  // 0x207b39688 respectively. Do not claim arbitrary variables exist.
+  if (cmd == 0x19) {
+    if (in.size() != 4) return kIOReturnBadArgument;
+    uint32_t key = word(in.data());
+    ILOG(kMissing, "ACM environment key %#x", key);
+    size_t size;
+    switch (key) {
+      case 0x45: size = 26; break;
+      case 0x47: size = 8; break;
+      case 0x24: size = 0; break;
+      default: return kIOReturnUnsupported;
+    }
+    if (out.size() < size) return kIOReturnNoSpace;
+    out.resize(size);
+    return 0;
+  }
+
+  std::lock_guard<std::mutex> hold(g_acm_lock);
+  // ACMContextCreateWithFlags (0x207c554c8): 16 opaque bytes, one
+  // status byte (zero), then an unaligned tracking number on newer calls.
+  if (cmd == 1 || cmd == 0x24 || cmd == 0x34) {
+    if (!in.empty()) return kIOReturnBadArgument;
+    size_t size = cmd == 1 ? 17 : 21;
+    if (out.size() < size) return kIOReturnNoSpace;
+    std::string handle(16, 0);
+    if (getrandom(handle.data(), 16, 0) != 16) return kIOReturnNoResources;
+    static uint32_t next = 0;
+    ACMContext context{connection, ++next};
+    if (!g_acm_contexts.emplace(handle, context).second) return kIOReturnNoResources;
+    out.resize(size);
+    memcpy(out.data(), handle.data(), 16);
+    if (size == 21) memcpy(out.data() + 17, &context.tracking, 4);
+    return 0;
+  }
+
+  if (cmd != 2 && cmd != 3 && cmd != 4 && cmd != 0x12 && cmd != 0x25)
+    return kIOReturnUnsupported;
+  if (in.size() < 16) return kIOReturnBadArgument;
+  auto it = g_acm_contexts.find(std::string(in.substr(0, 16)));
+  if (it == g_acm_contexts.end() || it->second.connection != connection) return kIOReturnNotFound;
+  in.remove_prefix(16);
+  switch (cmd) {
+    case 2:  // ACMContextDelete (0x207c44038)
+      if (!in.empty()) return kIOReturnBadArgument;
+      g_acm_contexts.erase(it);
+      out.clear();
+      return 0;
+    case 0x12: case 0x25: {  // ACMContextCreateWithExternalForm (0x207c55698)
+      if (!in.empty()) return kIOReturnBadArgument;
+      size_t size = cmd == 0x12 ? 5 : 9;
+      if (out.size() < size) return kIOReturnNoSpace;
+      out.resize(size);
+      out[0] = 1;  // valid handle, followed by zero status and optional tracking
+      if (size == 9) memcpy(out.data() + 5, &it->second.tracking, 4);
+      return 0;
+    }
+    case 4:  // ContainsCredentialTypeEx (0x207c559b8): two u32s -> false
+      if (in.size() != 8) return kIOReturnBadArgument;
+      if (out.size() < 4) return kIOReturnNoSpace;
+      out.resize(4);
+      return 0;
+    case 3: {  // VerifyPolicyEx (0x207ae6548, 0x207ae6650): name, preflight
+               // byte, u32 options, u32 count, then type/length/value records.
+      size_t len = in.find(char(0));
+      if (len > 128 || in.size() < len + 10) return kIOReturnBadArgument;
+      auto policy = in.substr(0, len);
+      if (in[len + 1] != 1) return kIOReturnUnsupported;
+      uint32_t count = word(in.data() + len + 6);
+      in.remove_prefix(len + 10);
+      if (count > 10) return kIOReturnBadArgument;
+      for (uint32_t i = 0; i < count; ++i) {
+        if (in.size() < 8) return kIOReturnBadArgument;
+        size_t size = word(in.data() + 4);
+        if (size > in.size() - 8) return kIOReturnBadArgument;
+        in.remove_prefix(8 + size);
+      }
+      if (!in.empty()) return kIOReturnBadArgument;
+      // 0x207ae1858 reads a u32 decision, 0x207ae2218 decodes a
+      // requirement. 0x207ae2560 allocates passcode (1) and biometry
+      // (3) with state/priority 1, data lengths 4/221. State 2 is the
+      // satisfied case (0x207b38434). Neither factor is configured.
+      uint32_t type;
+      if (policy == "DeviceOwnerAuthentication") type = 1;
+      else if (policy == "DeviceOwnerAuthenticationWithBiometrics") type = 3;
+      else return kIOReturnUnsupported;
+      const uint32_t reply[] = {0, type, 1, 1, type == 1 ? 4u : 221u};
+      size_t size = sizeof reply + reply[4];
+      if (out.size() < size) return kIOReturnNoSpace;
+      out.resize(size);
+      memcpy(out.data(), reply, sizeof reply);
+      return 0;
+    }
+    default: return kIOReturnUnsupported;
+  }
+}
+
 // User clients: services that accept io_connect_method without doing anything need a
 // class name here; the rest answer kIOReturnUnsupported.
 // Accepting clients answer success with zeroed outputs of the sizes asked for.
@@ -2735,6 +2872,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       }
       if (rq.id == 2816 && kind == Kobj::kIoConnect && rq.kobj_data < g_conns.size()) {
         if (conforms(g_nodes[g_conns[rq.kobj_data].node], gpu::kServiceClass)) gpu::close(g_conns[rq.kobj_data].type);
+        if (g_nodes[g_conns[rq.kobj_data].node].cls == kACM) {
+          std::lock_guard<std::mutex> hold(g_acm_lock);
+          std::erase_if(g_acm_contexts, [&](const auto& entry) { return entry.second.connection == rq.kobj_data; });
+        }
         release_fast_path(g_conns[rq.kobj_data]);
       }
       if (rq.id == 2828 || rq.id == 2821) {
@@ -2769,6 +2910,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (conforms(g_nodes[node], gpu::kServiceClass)) {
         if (int32_t r = gpu::open(type)) { out.ret = r; return true; }
       }
+      if (g_nodes[node].cls == kACM && type != 0) { out.ret = kIOReturnUnsupported; return true; }
       g_conns.push_back({node, type});
       if (conforms(g_nodes[node], "IOHIDEventService") && type == kHidFastPathClientType) {
         const MotionSensor* m = motion_sensor_of(node);
@@ -2862,7 +3004,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       const bool frame_call = !log_on(Log::kTrap) &&
                               ((cls == "IOMobileFramebufferShim" && selector >= 4 && selector <= 6) ||
                                (cls == "IOSurfaceRoot" && selector == 58));
-      if (log_on(Log::kMissing) && !gpu_call && !frame_call) {
+      if (log_on(Log::kMissing) && !gpu_call && !frame_call && cls != kACM) {
         char hex[400] = {};
         uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;
         for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, "%02x ", rq.body[k]);
@@ -2874,7 +3016,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       if (scalar_out > 16) scalar_out = 16;
       std::vector<uint8_t> obytes(inband_out);
       std::vector<uint64_t> oscal(scalar_out);
-      if (cls == "IOHIDResource") {
+      if (cls == kACM) {
+        // Log sizes and command only, never context handles or credential data.
+        out.ret = async || selector || !scalars.empty() || scalar_out || ool_out
+                      ? kIOReturnUnsupported : acm_method(rq.kobj_data, inband, obytes);
+        ILOG(kMissing, "IOConnectCall %s type %u selector %u cmd %#x in %zu out %u -> %#x (%zu bytes)",
+             kACM, cn.type, selector, inband.size() >= 8 ? uint8_t(inband[4]) : 0, inband.size(),
+             inband_out, out.ret, out.ret ? size_t(0) : obytes.size());
+        if (out.ret) return true;
+        inband_out = obytes.size();
+      } else if (cls == "IOHIDResource") {
         out.ret = async ? kIOReturnUnsupported : button_method(g_conns[rq.kobj_data], selector, scalars, inband);
         if (out.ret) return true;
       } else if (cls == "AppleAPFSContainer" && selector == 9 && inband.size() >= 4 && inband_out >= 2) {
