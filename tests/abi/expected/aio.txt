@@ -1,0 +1,7 @@
+write: 0
+suspend: 0
+error: 0
+return: 3
+second return: -1 errno 22
+at offset: 3 aio
+end: reached
