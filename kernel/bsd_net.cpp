@@ -1837,6 +1837,20 @@ void necp_route_event() {
   }
 }
 
+// write() and writev() on a local datagram socket: as a send there, a full receiver is ENOBUFS
+// at once instead of Linux's wait (local_dgram()). A boot task whose descriptor 2 is free gets
+// its syslog socket there, and its messages to stderr go into that socket before logd reads it.
+// False where the descriptor is not such a socket and the caller is to write as usual.
+bool net_dgram_write(int fd, const iovec* iov, int count, long* r) {
+  if (!local_dgram(fd)) return false;
+  msghdr msg{};
+  msg.msg_iov = const_cast<iovec*>(iov);
+  msg.msg_iovlen = static_cast<size_t>(count);
+  *r = sendmsg(fd, &msg, MSG_DONTWAIT);
+  if (*r < 0 && errno == EAGAIN) errno = ENOBUFS;
+  return true;
+}
+
 bool net_ctl_fd(int fd) {
   if (!g_has_nstat.load(std::memory_order_acquire) || fd < 0) return false;
   std::lock_guard<std::mutex> lock(g_ctl_lock);

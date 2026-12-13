@@ -64,6 +64,7 @@ void net_lo_closed(int port);
 bool net_route_fd(int fd);
 Sys net_route_write(int fd, uint64_t buf, size_t len);
 bool net_ctl_fd(int fd);
+bool net_dgram_write(int fd, const iovec* iov, int count, long* r);
 Sys net_ctl_write(int fd, const void* buf, size_t len);
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out);
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
@@ -1302,7 +1303,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         t[m] = 0;
         logf("  write fd %d: %s", static_cast<int>(a[0]), t);
       }
-      long r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
+      long r;
+      iovec one{gp<void>(a[1]), a[2]};
+      if (net_dgram_write(static_cast<int>(a[0]), &one, 1, &r)) return transfer(a[0], true, host(r));
+      r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
       if (r < 0 && net_lo_reconnect(static_cast<int>(a[0]))) r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
       if (r < 0 && errno == EBADF && (a[0] == 1 || a[0] == 2)) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
@@ -1372,7 +1376,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           logf("  writev fd %d: %s", static_cast<int>(a[0]), t);
         }
       }
-      long r = writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));
+      long r;
+      if (net_dgram_write(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]), &r))
+        return transfer(a[0], true, host(r));
+      r = writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));
       if (r < 0 && net_lo_reconnect(static_cast<int>(a[0])))
         r = writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));
       return transfer(a[0], true, host(r));
