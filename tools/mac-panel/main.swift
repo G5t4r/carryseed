@@ -522,7 +522,7 @@ private final class PanelView: NSView {
     private func isMenuShortcut(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
         return flags == .command && [kVK_ANSI_H, kVK_ANSI_L, kVK_UpArrow, kVK_DownArrow,
-                                     kVK_ANSI_Q].contains(Int(event.keyCode))
+                                     kVK_ANSI_Comma, kVK_ANSI_Q].contains(Int(event.keyCode))
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -661,6 +661,112 @@ private final class PanelView: NSView {
 }
 
 @MainActor
+private final class BatterySettings: NSObject {
+    private struct Reading: Decodable {
+        let percent: Int
+        let charging: Bool
+        let connected: Bool
+    }
+
+    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 380, height: 150),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    private let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
+    private let level = NSTextField(labelWithString: "—")
+    private let charging = NSButton(checkboxWithTitle: "Charging", target: nil, action: nil)
+    private let status = NSTextField(wrappingLabelWithString: "")
+    private let webPort = UInt16(ProcessInfo.processInfo.environment["IDROID_WEB_PORT"] ?? "8080") ?? 0
+    private var busy = false
+
+    override init() {
+        super.init()
+        window.title = "Pipsill Settings"
+        window.isReleasedWhenClosed = false
+        slider.isContinuous = false
+        slider.target = self
+        slider.action = #selector(changeLevel)
+        charging.target = self
+        charging.action = #selector(changeCharging)
+        level.alignment = .right
+        level.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        level.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        status.textColor = .secondaryLabelColor
+        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let row = NSStackView(views: [NSTextField(labelWithString: "Battery"), slider, level])
+        row.alignment = .centerY
+        let stack = NSStackView(views: [row, charging, status])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = window.contentView!
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            status.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+        window.center()
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+        request()
+    }
+
+    @objc private func changeLevel() {
+        let percent = Int(slider.doubleValue.rounded())
+        level.stringValue = "\(percent)%"
+        request(["percent": percent])
+    }
+
+    @objc private func changeCharging() {
+        request(["charging": charging.state == .on])
+    }
+
+    private func request(_ changes: [String: Any]? = nil) {
+        guard !busy else { return }
+        slider.isEnabled = false
+        charging.isEnabled = false
+        guard webPort != 0 else {
+            status.stringValue = "Battery control needs a valid web panel port (IDROID_WEB_PORT)."
+            return
+        }
+        let host = "127.0.0.1:\(webPort)"
+        var request = URLRequest(url: URL(string: "http://\(host)/api/battery")!,
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        if let changes {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: changes)
+        }
+        busy = true
+        status.stringValue = changes == nil ? "Connecting to \(host)…" : "Saving…"
+        Task {
+            defer { busy = false }
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let reading = try? JSONDecoder().decode(Reading.self, from: data) else {
+                    status.stringValue = "Web panel at \(host) could not process the battery request."
+                    return
+                }
+                slider.integerValue = reading.percent
+                level.stringValue = "\(reading.percent)%"
+                charging.state = reading.charging ? .on : .off
+                slider.isEnabled = true
+                charging.isEnabled = true
+                status.stringValue = reading.connected ? "Connected to \(host)"
+                    : "Connected to \(host) — waiting for the guest battery link."
+            } catch {
+                status.stringValue = "Web panel not reachable. Battery control needs the container’s web panel at \(host)."
+            }
+        }
+    }
+}
+
+@MainActor
 private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let panel: PanelLink
     private let audio: AudioLink
@@ -675,6 +781,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var fps = 0
     private var fpsStart = ProcessInfo.processInfo.systemUptime
     private var buttonsDown: [Int: UInt64] = [:]
+    private lazy var settings = BatterySettings()
     private var pinchItem: NSMenuItem?
     private var pinchButton: NSButton?
     private let keepConnected = ProcessInfo.processInfo.environment["PIPSILL_KEEP_CONNECTED"] == "1"
@@ -699,7 +806,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if #available(macOS 14, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         updateVisibility()
         scheduleDisplay(hz: 0)
         audio.start()
@@ -814,12 +925,20 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         if firstFrame { window.center() }
     }
 
+    @objc private func showSettings() {
+        view.consumeMenuCommand()
+        settings.show()
+    }
+
     private func installMenus() {
         let bar = NSMenu()
         let appItem = NSMenuItem()
         bar.addItem(appItem)
         let appMenu = NSMenu(title: "Pipsill")
         appItem.submenu = appMenu
+        appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings),
+                        keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Pipsill", action: #selector(NSApplication.terminate(_:)),
                         keyEquivalent: "q")
 

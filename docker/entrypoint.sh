@@ -61,8 +61,11 @@ if [ "$REFRESH_JOBS" = "1" ]; then
   fwprep job -root "$ROOT_DIR" >/dev/null || true
 fi
 
+KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
 if [ "$WEB_PORT" != "0" ]; then
+  KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")
   python3 /opt/idroid/docker/web-panel.py \
+    --battery-socket "$DATA/battery.sock" --battery-state "$DATA/battery.json" \
     --panel-host 127.0.0.1 \
     --panel-port "$PANEL_PORT" \
     --listen-host 0.0.0.0 \
@@ -70,8 +73,8 @@ if [ "$WEB_PORT" != "0" ]; then
 fi
 
 if [ "$#" -gt 0 ]; then
-  exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" "$@"
+  exec ikernel "${KERNEL_ARGS[@]}" "$@"
 fi
 
 # shellcheck disable=SC2086
-exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" ${IDROID_ARGS:-} /sbin/launchd
+exec ikernel "${KERNEL_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd

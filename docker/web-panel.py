@@ -5,12 +5,14 @@
 import argparse
 import io
 import json
+import os
 import socket
 import struct
 import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlparse
 
 from PIL import Image
@@ -21,7 +23,7 @@ HTML_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>iDroid (Docker)</title>
+<title>Pipsill (Docker)</title>
 <style>
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   body {
@@ -42,12 +44,16 @@ HTML_PAGE = """<!doctype html>
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     background: rgba(0,0,0,0.75); font-size: 15px; padding: 24px; text-align: center;
   }
-  .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-  button {
+  .bar { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; }
+  button, #battery {
     background: #222; color: #eee; border: 1px solid #444; border-radius: 8px;
     padding: 8px 14px; font-size: 13px; cursor: pointer;
   }
   button:hover { background: #333; }
+  #battery { display: flex; align-items: center; gap: 8px; padding: 5px 10px; color-scheme: dark; }
+  #battery label { display: flex; align-items: center; gap: 4px; }
+  #level { width: 100px; }
+  #percent { width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
   .meta { font-size: 12px; color: #888; }
 </style>
 </head>
@@ -62,12 +68,52 @@ HTML_PAGE = """<!doctype html>
     <button onclick="sendKey('volup')">Vol +</button>
     <button onclick="sendKey('voldown')">Vol -</button>
     <button onclick="controlCenter()">Control Center</button>
+    <div id="battery">
+      <label>Battery <input id="level" type="range" min="0" max="100" disabled>
+        <output id="percent" for="level">—</output></label>
+      <label><input id="charging" type="checkbox" disabled> Charging</label>
+      <span id="batteryStatus" role="status"></span>
+    </div>
   </div>
   <div class="meta" id="meta">Connecting...</div>
 <script>
 const img = document.getElementById('screen');
 const statusEl = document.getElementById('status');
 const metaEl = document.getElementById('meta');
+const level = document.getElementById('level');
+const percent = document.getElementById('percent');
+const charging = document.getElementById('charging');
+const batteryStatus = document.getElementById('batteryStatus');
+let batteryRevision = 0;
+
+async function batteryRequest(changes) {
+  const revision = ++batteryRevision;
+  if (changes) level.disabled = charging.disabled = true;
+  try {
+    const response = await fetch('/api/battery', changes && {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(changes)
+    });
+    if (!response.ok) throw new Error();
+    const state = await response.json();
+    if (revision !== batteryRevision || level.matches(':active')) return;
+    level.value = state.percent;
+    percent.value = state.percent + '%';
+    charging.checked = state.charging;
+    batteryStatus.textContent = state.connected ? '' : 'Waiting for guest';
+  } catch (_) {
+    if (revision === batteryRevision) batteryStatus.textContent = changes ? 'Save failed' : 'Unavailable';
+  } finally {
+    if (revision === batteryRevision) level.disabled = charging.disabled = false;
+  }
+}
+level.oninput = () => { percent.value = level.value + '%'; };
+level.onchange = () => batteryRequest({percent: level.valueAsNumber});
+charging.onchange = () => batteryRequest({charging: charging.checked});
+batteryRequest();
+// Pick up changes from Pipsill Settings without interrupting a drag or save.
+setInterval(() => {
+  if (!document.hidden && !level.disabled && !level.matches(':active')) batteryRequest();
+}, 3000);
 
 let down = false;
 const sendQueue = [];
@@ -182,6 +228,96 @@ def recv_exact(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
+class Battery:
+    def __init__(self, path: Path | None):
+        self.path = path
+        self.lock = threading.Lock()
+        self.sock = None
+        self.state = {"percent": 100, "charging": True}
+        if path and path.exists():
+            try:
+                saved = json.loads(path.read_text())
+                self.validate(saved)
+                self.state.update(saved)
+            except (OSError, ValueError) as e:
+                print(f"[web-panel] cannot load {path}: {e}", flush=True)
+            return
+
+        try:
+            percent = int(os.getenv("IDROID_BATTERY_PERCENT", "100"))
+            charging = os.getenv("IDROID_BATTERY_CHARGING", "true").strip().lower()
+            if charging not in ("true", "false", "1", "0"):
+                raise ValueError("invalid IDROID_BATTERY_CHARGING")
+            self.update({"percent": percent, "charging": charging in ("true", "1")})
+        except (ValueError, OSError) as e:
+            print(f"[web-panel] cannot initialize battery: {e}", flush=True)
+
+    @staticmethod
+    def validate(data):
+        if not isinstance(data, dict) or not data or data.keys() - {"percent", "charging"}:
+            raise ValueError("expected percent or charging")
+        if "percent" in data and (type(data["percent"]) is not int or not 0 <= data["percent"] <= 100):
+            raise ValueError("percent must be an integer from 0 to 100")
+        if "charging" in data and type(data["charging"]) is not bool:
+            raise ValueError("charging must be a boolean")
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.state, connected=self.sock is not None)
+
+    def update(self, changes):
+        self.validate(changes)
+        with self.lock:
+            state = self.state | changes
+            if self.path:
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(state))
+                tmp.replace(self.path)
+            self.state = state
+            if self.sock:
+                try:
+                    self.sock.sendall(self._record())
+                except OSError:
+                    self.sock = None  # The watcher will reconnect and replay the latest state.
+            return dict(state, connected=self.sock is not None)
+
+    def _record(self):
+        # kernel/hostlink.h and BatteryLink.java: Android status, AC bit, tenths
+        # of a degree C, mV, signed mA. Let ikernel infer mAh from design capacity.
+        percent = self.state["percent"]
+        plugged = self.state["charging"]
+        status = (5 if percent == 100 else 2) if plugged else 3
+        current = {2: 1000, 5: 0, 3: -300}[status]
+        return struct.pack("<4s9i", b"IDBT", percent, status, int(plugged), 1,
+                           250, 3400 + 8 * percent, current, -1, -1)
+
+    def feed(self, address):
+        # ikernel listens and waits only two seconds before starting guest processes.
+        while True:
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(0.25)
+                    sock.connect(address)
+                    with self.lock:
+                        sock.sendall(self._record())
+                        self.sock = sock
+                    # ikernel never writes. EOF signals a restart even with no edits.
+                    while True:
+                        try:
+                            if not sock.recv(1):
+                                break
+                        except TimeoutError:
+                            with self.lock:
+                                if self.sock is None:
+                                    break
+            except OSError:
+                pass
+            finally:
+                with self.lock:
+                    self.sock = None
+            time.sleep(0.05)
+
+
 class PanelBridge:
     def __init__(self, host: str, port: int):
         self.host = host
@@ -293,7 +429,7 @@ def _host_matches(url_header: str, host_header: str) -> bool:
     return parsed.netloc.lower() == host_header.strip().lower()
 
 
-def make_handler(bridge: PanelBridge):
+def make_handler(bridge: PanelBridge, battery: Battery):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -320,6 +456,15 @@ def make_handler(bridge: PanelBridge):
                 return False
             return True
 
+        def _battery_response(self, state):
+            payload = json.dumps(state).encode()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
         def do_GET(self):
             if self.path in ("/", "/index.html"):
                 body = HTML_PAGE.encode("utf-8")
@@ -328,6 +473,8 @@ def make_handler(bridge: PanelBridge):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+            elif self.path == "/api/battery":
+                self._battery_response(battery.snapshot())
             elif self.path == "/api/status":
                 with bridge.lock:
                     payload = json.dumps(
@@ -394,6 +541,17 @@ def make_handler(bridge: PanelBridge):
             except Exception:
                 self.send_error(HTTPStatus.BAD_REQUEST)
                 return
+            if self.path == "/api/battery":
+                try:
+                    state = battery.update(data)
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                    return
+                except OSError:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save battery settings")
+                    return
+                self._battery_response(state)
+                return
             if self.path == "/api/touch":
                 bridge.touch(int(data.get("phase", 0)), float(data.get("x", 0.5)), float(data.get("y", 0.5)))
             elif self.path == "/api/key":
@@ -422,11 +580,16 @@ def main():
     ap.add_argument("--panel-port", type=int, default=27042)
     ap.add_argument("--listen-host", default="0.0.0.0")
     ap.add_argument("--listen-port", type=int, default=8080)
+    ap.add_argument("--battery-socket")
+    ap.add_argument("--battery-state", type=Path)
     args = ap.parse_args()
 
+    battery = Battery(args.battery_state)
+    if args.battery_socket:
+        threading.Thread(target=battery.feed, args=(args.battery_socket,), daemon=True).start()
     bridge = PanelBridge(args.panel_host, args.panel_port)
     bridge.start()
-    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge))
+    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, battery))
     print(f"[web-panel] listening on http://{args.listen_host}:{args.listen_port}", flush=True)
     srv.serve_forever()
 

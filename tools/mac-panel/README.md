@@ -24,6 +24,7 @@ IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
 | --- | --- | --- |
 | `IDROID_PANEL_PORT` | `27042` | Display and input on `127.0.0.1` |
 | `IDROID_AUDIO_PORT` | `27043` | Speaker PCM on `127.0.0.1` |
+| `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for battery settings |
 | `PIPSILL_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 
 Each link retries once a second after disconnecting. The panel pauses while its window is minimized or fully hidden by other windows and reconnects when visible. Audio stays connected independently and may be unavailable while the guest's speaker service starts. Playback buffers about 70 ms of the guest speaker's signed 16-bit PCM before starting or resuming after an underrun.
@@ -40,13 +41,22 @@ Each link retries once a second after disconnecting. The panel pauses while its 
 | Command-L | Power / Lock |
 | Command-Up | Volume Up |
 | Command-Down | Volume Down |
+| Command-comma | Open Settings |
 | Command-Q | Quit |
 
 Power / Lock does not lock or darken a system prepared the default way: `fwprep` sets SpringBoard's
 `SBDontLockEver` (`tools/fwprep/data.go`), and the button only wakes a dark screen. A Data volume
 prepared with `fwprep data -lockscreen` locks on it.
 
-The five Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands and the Two-Finger Drag switch are also in the Device menu and as buttons at the right of the window's title bar.
+The six Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands and the Two-Finger Drag switch are also in the Device menu and as buttons at the right of the window's title bar.
+
+## Battery
+
+Open **Pipsill > Settings…** (Command-comma) to load the container's battery level and charging state.
+Release the slider to set the level from 0–100% or toggle **Charging** to change external power.
+The web panel saves both settings across restarts. If the panel is unreachable, check that its port
+is published, set `IDROID_WEB_PORT` on the Mac to the published port, and reopen Settings.
+Display, keyboard input and audio work independently of the web panel.
 
 ## One listener on the speaker
 
