@@ -8,9 +8,9 @@
 
 ### 0.1 名称与定位
 
-- **名称**：Pipsill，读作 "PIP-sil"。pip 是苹果籽，sill 是窗台：窗台上的一粒苹果籽，对应两个目标平台。
+- **名称**：Pipsill，读作 "PIP-sil"。pip 是苹果籽，sill 是窗台：窗台上的一粒苹果籽。
 - **定位**：基于 iDroid 的衍生项目，沿用其 `ikernel`、`fwprep` 与 Docker 路线，把 iOS 用户态带到桌面电脑上。
-- **目标平台**：Apple Silicon Mac 是当前唯一在做的平台。ARM 版 Windows 是长期计划，手头没有这类设备，短期不开发。没有其他平台计划。
+- **目标平台**：只做 Apple Silicon Mac（2026-12-13 定）。曾考虑过 ARM 版 Windows，已放弃，暂不支持。
 - **对外表述**：名字用 Pipsill，来源写作 "based on iDroid"。不把 iDroid 用作本项目的名字。
 
 名称查重（2026-12-13）：网页搜索无同名产品、公司或项目；GitHub 无同名仓库、用户或组织；PyPI、npm、crates.io 无同名包；`pipsill.com`、`.dev`、`.io` 无解析记录。未做商标检索，域名与 GitHub 组织尚未注册。
@@ -195,11 +195,11 @@ scripts/build-installer.sh
 
 - CPU 路径上限 30 FPS（`kMaxFps`）。iPhone 帧约 11.9 MB（1170×2532×4），实测吞吐见第 4 节；窗口不可见或最小化时断开面板连接（`PIPSILL_KEEP_CONNECTED=1` 可关闭这一行为）。
 - 首启迁移期间不要连接面板，进度条每帧都会走链路并拖慢迁移。
-- 设备按键：标题栏有 Home、电源、音量减、音量加四个按钮，Device 菜单里也有；快捷键 `Cmd+H` Home、`Cmd+L` 电源、`Cmd+↑/↓` 音量。
+- 设备按键：标题栏右侧有一个 Device 菜单按钮（Home、电源、音量、捏合开关、安装 App、设置），菜单栏的 Device 菜单里也有；快捷键 `Cmd+H` Home、`Cmd+L` 电源、`Cmd+↑/↓` 音量。
 - 触控：左键拖动为单指触控；滚轮发 `IDCR`；按住 Option 拖动，或打开 Device > Two-Finger Drag（标题栏也有开关），为双指捏合。
 - 键盘：其余按键作为硬件键盘转发给 iOS。
 - 两个端口都以 1 秒间隔自动重连，等待期间窗口显示状态。
-- 设置窗口（`Cmd+,`）：电池电量和是否充电，见下。
+- 设置窗口（`Cmd+,`）：电池电量和是否充电，见下；底部是网站、问题反馈和上游 iDroid 的链接，Help 菜单里也有。
 
 **电池**：`ikernel` 的 `--battery-socket` 接收 40 字节的 `IDBT` 记录。容器里由 `docker/web-panel.py` 上报，状态存在数据卷的 `battery.json`，默认 100%、充电中，初值可用环境变量 `IDROID_BATTERY_PERCENT`、`IDROID_BATTERY_CHARGING` 设定。运行中经 `GET/POST http://127.0.0.1:8080/api/battery` 读写，网页面板和 `mac-panel` 的设置窗口都走这个接口。只在网页面板启用时有效。
 
@@ -283,12 +283,25 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 ### 5.4 两条路线都要解决的事
 
-- **macOS 上的 GPU 宿主**：仓库里的 `gpu-host` 面向 Android，后端是 Metal 转 Vulkan，显示走 Android 的缓冲区。Mac 上需要一个直接调用 Metal 的宿主。`reims-vgpu` 是"为 macOS guest 做的半虚拟 Metal 设备"，其上游宿主端能否直接在 macOS 上使用，要拉源码（`scripts/gpu-sources.sh`）确认；这决定了是接上就行还是自己写。
+- **macOS 上的 GPU 宿主**：仓库里的 `gpu-host` 面向 Android，后端是 Metal 转 Vulkan，显示走 Android 的缓冲区。
+
+  **已调研**（2026-12-13，`reims-vgpu` 固定提交 `abc5591f`，只读源码，未编译运行）：
+  - **能作为普通 macOS 进程运行**：它的宿主库（C ABI `reims_vgpu.h`）不依赖任何 hypervisor，上游的测试就是在同一个进程里模拟 guest 驱动。
+  - **但 Mac 上的后端是 Vulkan**：经 Mesa 的 KosmicKrisp 再到 Metal（MoltenVK 不满足要求），没有直接的 Metal 后端。
+  - **跨 VM 边界没有现成的传输**：上游假设宿主能直接访问 guest 内存；Mac 上的 region 是私有匿名映射，不像 Linux 那样有可传递的 memfd。
+  - **可复用的部分**：本仓库的 `gpu/host/gpu-host.cpp` 已经是一个不依赖 QEMU 的宿主（代替 guest 内核扩展处理提交、门铃和完成）。要换的是 Android 专属的显示链路，以及从 `/proc/self/fd` 找 memfd 的做法。
+
+  结论：先接上这个宿主库，Pipsill 要写的是内存同步和 Mac 窗口显示这一层；直接的 Metal 后端作为以后的优化。最小验证分三步，每步都能单独判断值不值得继续：
+  1. 在 Mac 上跑上游的 `peer_tests`，确认 KosmicKrisp 能建设备、能算。
+  2. 做一个拷贝版的跨 VM 宿主，单客户端、串行提交，跑 `tests/guest/metaltri.m`。
+  3. 跑 `tests/guest/metalsurf.m`，接上 Mac 窗口，测每帧传输量、同步往返和延迟。
+
+  最大的未知是双向内存一致性，比如 ring 计数器、完成状态轮询和 CPU 回读。
 - **iOS 的 Metal 内容能否直接交给 Mac 的 Metal**：guest 发出的是为 iOS 编译的着色器和指令。预计大体兼容，但像素格式与特性集的差异需要实测。
 
 ### 5.5 调研顺序与取舍
 
-1. 读 `reims-vgpu` 源码，回答 5.4 的第一项。成本最低，且两条路线都依赖它。
+1. ~~读 `reims-vgpu` 源码，回答 5.4 的第一项~~（已完成，结论见 5.4）。
 2. 做一个拷贝版 region 的原型（路线 A 第一种），测出帧率和延迟，得到"最省事方案"的上限。
 3. 做一个 Hypervisor.framework 的最小原型：在裸 VM 里跑一个只发几个系统调用的 arm64 程序，测陷入开销和 PAC 行为。
 4. 依据以上数据在路线 A 与 B 之间选择。
@@ -373,7 +386,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 0.0.2–0.0.4 完成后发布。
 
-- [ ] README 写明来源与致谢、独立发展、Windows 的状态（已先做，见 README）。
+- [ ] README 写明来源与致谢、独立发展、只支持 macOS（已先做，见 README）。
 - [ ] 完成 0.3 节其余的改名与合规项（文档中作为项目名出现的 iDroid）。
 - [ ] 把开发分支合入 `main`，打标签 `v0.1.0`，在 GitHub 上建 Release，写明对应源码。
 - [ ] 一份面向使用者的上手说明：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
@@ -392,12 +405,8 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 - **GPU（M5）**：地图、相机预览、游戏、部分墙纸和动画最终都卡在没有 Metal 上。与 0.0.2 并行调研，它决定 0.0.2 和 0.0.4 有多少项能真正解决。
 - **上游**：独立发展，短期不提 PR（0.2 节）。上游修了与本项目相关的问题时按需挑着合并。
-- **命名**：项目名保持 Pipsill，对外以"based on iDroid"说明来源。名字里不带 Mac，因为长期范围包含 Windows。
+- **命名**：项目名暂为 Pipsill，对外以"based on iDroid"说明来源。想改名 iDroidMac（仓库 `idroidmac`），但上游 `TRADEMARKS.md` 不允许改动过的版本使用 iDroid 的名字或相近的名字，需先征得上游作者同意（在上游开 issue 询问）；得到同意前不改。
 
-### 长期：Windows on ARM
+### 不做的平台
 
-不在以上任何版本里。手头没有 ARM 芯片的 Windows 设备，短期无法开发和验证（2026-12-13 定）。有设备后的做法：
-
-- 放在本仓库，不另开项目。第一阶段走 WSL2 加现有 Docker 路线，只新增客户端 `tools/win-panel/`，与 `tools/mac-panel/` 并列，`kernel/` 和 `docker/` 不出现平台分支。
-- 先做一次与 M1 相同的可行性检查（WSL2 的内核版本、`seccomp`、页大小、端口转发吞吐），再写客户端。
-- 不经 Linux 的原生移植（Windows 没有 `seccomp`，要换拦截方式和宿主层）与 5.3 同级，更远。
+Windows（含 ARM 版）暂不支持，专注 macOS（2026-12-13 定）。

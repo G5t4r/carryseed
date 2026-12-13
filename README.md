@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://everettjf.github.io/pipsill/">Website</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="PLAN.md">Plan and roadmap (Chinese)</a> ·
   <a href="KNOWN-ISSUES.md">Known issues</a> ·
@@ -25,8 +26,8 @@ each commit keeps its author.
 
 ## An independent fork
 
-Pipsill brings iDroid's work from Android phones to desktop computers. It changes the kernel,
-the firmware tools and the Docker setup, and adds desktop clients, so these changes are too
+Pipsill brings iDroid's work from Android phones to the Mac. It changes the kernel, the
+firmware tools and the Docker setup, and adds a Mac client, so these changes are too
 large and too specific to go back upstream. Pipsill therefore develops on its own as an
 independent fork. It picks up upstream fixes when they matter here, and it is not iDroid: please
 report problems with Pipsill here, not to iDroid.
@@ -34,12 +35,11 @@ report problems with Pipsill here, not to iDroid.
 > **Work in progress.** Pipsill contains no Apple software: the container downloads the
 > firmware directly from Apple's servers.
 
-## Platforms
+## Platform
 
-| Platform | Status |
-| --- | --- |
-| **Apple Silicon Mac** | Works. iOS runs in an arm64 Linux VM through Docker (OrbStack, Docker Desktop or Colima), drawn on the CPU, shown by the native `mac-panel` app. |
-| **Windows on ARM** | Planned, not started: there is no ARM Windows device to develop and test on yet. Work will start once one is available. |
+Pipsill focuses on macOS on Apple Silicon; other platforms, Windows included, are not
+supported. iOS runs in an arm64 Linux VM through Docker (OrbStack, Docker Desktop or Colima),
+is drawn on the CPU, and is shown by the native `mac-panel` app.
 
 ## What it can do
 
