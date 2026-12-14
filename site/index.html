@@ -126,32 +126,25 @@
     <section>
       <h2 id="platforms">Platform</h2>
       <p>Carryseed runs on macOS on Apple Silicon today; Windows on ARM and ARM Linux come later. Every
-        host needs an ARM processor. On the Mac, iOS runs in an arm64 Linux VM through Docker (OrbStack, Docker Desktop or Colima), and the native
-        <code>mac-panel</code> app displays the CPU-rendered screen.</p>
+        host needs an ARM processor. On the Mac, the app starts its own small arm64 Linux VM (Apple’s Virtualization framework, Debian
+        inside) where iOS runs, and shows the CPU-rendered screen. Nothing else needs installing.</p>
     </section>
     <section id="getting-started">
       <h2>Getting started</h2>
       <div>
-        <p>You’ll need an Apple Silicon Mac, Xcode or its Command Line Tools, about 40 GB of free disk
-          space and a Docker runtime with at least 8 GB of memory assigned to its VM (12 GB recommended).</p>
-        <p><strong>1. Install the Mac app</strong> with <a href="https://brew.sh/">Homebrew</a>:</p>
+        <p>You’ll need an Apple Silicon Mac with macOS 13 or later (16 GB of memory recommended) and about
+          40 GB of free disk space.</p>
+        <p><strong>1. Install Carryseed</strong> with <a href="https://brew.sh/">Homebrew</a>:</p>
         <pre><code>brew install --cask everettjf/tap/carryseed</code></pre>
         <p>Or download <code>Carryseed-VERSION-macos.zip</code> from the
           <a href="https://github.com/everettjf/carryseed/releases/latest">latest release</a> and move
           Carryseed.app to Applications. The app is signed and notarized by Apple, and tells you when a
           new version is out.</p>
-        <p><strong>2. Start iOS.</strong> Get the source and start the Carryseed service in Docker:</p>
-        <pre><code>git clone https://github.com/everettjf/carryseed.git
-cd carryseed
-docker compose up --build</code></pre>
-        <p>Carryseed includes no Apple software. On first start, the container downloads about 11 GB
-          of firmware directly from Apple into a Docker volume. The download can resume if interrupted.
-          Preparing the firmware and setting up iOS takes a few minutes.</p>
-        <p><strong>3. Open Carryseed</strong> from Applications. It connects to the service and shows
-          iOS as soon as it has booted. The <a href="https://github.com/everettjf/carryseed/blob/main/docs/user-guide.md">user guide</a>
-          covers installing apps and what to do when something goes wrong.</p>
-        <p>Networking, sound and app installation rely on helpers that run inside iOS.
-          Building those helpers requires the iOS SDK.</p>
+        <p><strong>2. Open Carryseed</strong> from Applications. Carryseed includes no Apple software:
+          on first start it downloads about 11 GB of firmware directly from Apple (the download resumes
+          if interrupted) and sets up iOS, which takes a few minutes. Later starts take seconds.</p>
+        <p>The <a href="https://github.com/everettjf/carryseed/blob/main/docs/user-guide.md">user guide</a>
+          covers the controls, installing apps and what to do when something goes wrong.</p>
       </div>
     </section>
     <section id="roadmap">
