@@ -81,12 +81,8 @@ apps and what to do when something goes wrong.
 
 | Version | Goal |
 | --- | --- |
-| 0.0.1 | First complete run on a Mac (done) |
-| 0.0.2 | The built-in apps open and work |
-| 0.0.3 | Install your own `.ipa` apps |
-| 0.0.4 | Wallpaper and the rest of the look |
-| **0.1.0** | **First public release** |
-| 0.2.0 | Loading plugins into apps, for learning how tweaks work |
+| **0.1.x** | **First public release**: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
+| 0.2.x | Loading plugins into apps, for learning how tweaks work |
 
 Details are in section 8 of [PLAN.md](PLAN.md).
 
