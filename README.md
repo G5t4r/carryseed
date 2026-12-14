@@ -52,10 +52,8 @@ is drawn on the CPU, and is shown by the native `mac-panel` app.
 - A native Mac window (`mac-panel`): touch with the mouse, pinch with Option-drag, scroll,
   your Mac's keyboard as a hardware keyboard, Home / power / volume buttons, sound through the
   Mac's speakers, and a settings window for the battery level and charging.
-- Internet access, including Safari pages.
 - Install your own unencrypted `.ipa` apps by dropping them on the window.
 - Most of the 49 built-in apps open and work, and the Home Screen has its wallpaper.
-- A web viewer at `http://127.0.0.1:8080` for a quick look in a browser.
 
 Graphics are drawn on the CPU at up to 30 frames a second; apps that need Metal do not work yet.
 See [PLAN.md](PLAN.md) for measurements and [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not
