@@ -422,6 +422,58 @@ private final class PanelWindow: NSWindow {
     }
 }
 
+@MainActor
+private func appIcon() -> NSImageView {
+    let icon = NSImageView(image: NSApp.applicationIconImage)
+    icon.imageScaling = .scaleProportionallyUpOrDown
+    icon.setAccessibilityLabel("Carryseed")
+    icon.widthAnchor.constraint(equalToConstant: 96).isActive = true
+    icon.heightAnchor.constraint(equalToConstant: 96).isActive = true
+    return icon
+}
+
+@MainActor
+private func column(_ views: [NSView], spacing: CGFloat = 12) -> NSStackView {
+    let stack = NSStackView(views: views)
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = spacing
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    return stack
+}
+
+// Status overlays leave the entire display available for touch and scroll events.
+private final class Banner: NSView {
+    let label = NSTextField(wrappingLabelWithString: "")
+
+    init(_ text: String = "", fillsPanel: Bool = false) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.94).cgColor
+        layer?.cornerRadius = 10
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.alignment = .center
+        label.maximumNumberOfLines = 5
+        label.stringValue = text
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        if !fillsPanel {
+            heightAnchor.constraint(equalTo: label.heightAnchor, constant: 14).isActive = true
+        }
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private final class PanelView: NSView {
     private struct Gesture {
         let session: UInt64
@@ -440,7 +492,15 @@ private final class PanelView: NSView {
         }
     }
     var panelSize: CGSize = .zero
-    let installStatus = NSTextField(wrappingLabelWithString: "")
+    let installStatus = Banner()
+    let confirmation = Banner()
+    let hud = Banner()
+    let host: String
+    private let dropTarget = Banner("Drop to install", fillsPanel: true)
+    private let spinner = NSProgressIndicator()
+    private let message = NSTextField(labelWithString: "")
+    private let waiting: NSStackView
+    var acceptingDrops = true
     var dropIPA: ((URL) -> Bool)?
 
     private func droppedFile(_ sender: NSDraggingInfo) -> URL? {
@@ -454,35 +514,89 @@ private final class PanelView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        droppedFile(sender) == nil ? [] : .copy
+        guard acceptingDrops, droppedFile(sender) != nil else { return [] }
+        dropTarget.isHidden = false
+        return .copy
     }
 
+    override func draggingExited(_ sender: NSDraggingInfo?) { dropTarget.isHidden = true }
+    override func draggingEnded(_ sender: NSDraggingInfo) { dropTarget.isHidden = true }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        dropTarget.isHidden = true
         guard let file = droppedFile(sender) else { return false }
         return dropIPA?(file) == true
     }
 
-    init(link: PanelLink) {
+    init(link: PanelLink, port: UInt16) {
         self.link = link
+        host = "127.0.0.1:\(port)"
+        let address = NSTextField(labelWithString: host)
+        address.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        address.textColor = .secondaryLabelColor
+        let help = NSButton(title: "Help", target: nil, action: #selector(openHelp))
+        help.isBordered = false
+        help.attributedTitle = NSAttributedString(string: "Help", attributes: [
+            .foregroundColor: NSColor.linkColor, .font: NSFont.systemFont(ofSize: 12),
+        ])
+        help.toolTip = projectLinks[0].1
+        help.setAccessibilityLabel("Open Carryseed Help")
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.sizeToFit()
+        spinner.setAccessibilityLabel("Connecting to Carryseed")
+        message.font = .systemFont(ofSize: 14, weight: .semibold)
+        waiting = column([appIcon(), NSStackView(views: [spinner, message]),
+                          NSStackView(views: [address, help])])
         super.init(frame: .zero)
+        help.target = self
+        appearance = NSAppearance(named: .darkAqua)
+        setAccessibilityLabel("iOS display")
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.backgroundColor = NSColor(white: 0.055, alpha: 1).cgColor
         layer?.addSublayer(screenLayer)
         screenLayer.contentsGravity = .resizeAspect
+        screenLayer.cornerCurve = .continuous
+        screenLayer.masksToBounds = true
         registerForDraggedTypes([.fileURL])
-        installStatus.isHidden = true
-        installStatus.textColor = .white
-        installStatus.backgroundColor = NSColor.black.withAlphaComponent(0.85)
-        installStatus.drawsBackground = true
-        installStatus.alignment = .center
-        installStatus.maximumNumberOfLines = 5
-        installStatus.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(installStatus)
+        addSubview(waiting)
+        hud.label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        dropTarget.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.74).cgColor
+        dropTarget.layer?.borderColor = NSColor.controlAccentColor.cgColor
+        dropTarget.layer?.borderWidth = 3
+        dropTarget.layer?.cornerRadius = 22
+        dropTarget.label.font = .systemFont(ofSize: 20, weight: .semibold)
+        for banner in [hud, installStatus, confirmation, dropTarget] {
+            addSubview(banner)
+            banner.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
+            banner.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24).isActive = true
+        }
         NSLayoutConstraint.activate([
-            installStatus.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            installStatus.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            installStatus.topAnchor.constraint(equalTo: topAnchor, constant: 20)
+            waiting.centerXAnchor.constraint(equalTo: centerXAnchor),
+            waiting.centerYAnchor.constraint(equalTo: centerYAnchor),
+            hud.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            installStatus.topAnchor.constraint(equalTo: topAnchor, constant: 48),
+            installStatus.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+            confirmation.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -32),
+            dropTarget.widthAnchor.constraint(equalTo: widthAnchor, constant: -24),
+            dropTarget.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            dropTarget.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
+        showWaiting("Waiting for the Carryseed service…")
+    }
+
+    @objc private func openHelp() {
+        NSWorkspace.shared.open(URL(string: projectLinks[0].1)!)
+    }
+
+    func showWaiting(_ text: String?) {
+        waiting.isHidden = text == nil
+        if let text {
+            message.stringValue = text
+            spinner.startAnimation(nil)
+        } else {
+            spinner.stopAnimation(nil)
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -491,7 +605,9 @@ private final class PanelView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        screenLayer.frame = bounds
+        let rect = panelSize == .zero ? bounds : AVMakeRect(aspectRatio: panelSize, insideRect: bounds)
+        screenLayer.frame = rect
+        screenLayer.cornerRadius = min(rect.width, rect.height) * 0.12
         CATransaction.commit()
     }
 
@@ -555,21 +671,16 @@ private final class PanelView: NSView {
         for code in heldKeys { setKey(code, down: false) }
     }
 
-    private func isMenuShortcut(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection([.command, .shift, .control, .option])
-        return flags == .command && [kVK_ANSI_H, kVK_ANSI_L, kVK_UpArrow, kVK_DownArrow,
-                                     kVK_ANSI_Comma, kVK_ANSI_I, kVK_ANSI_Q].contains(Int(event.keyCode))
-    }
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.modifierFlags.contains(.command), !isMenuShortcut(event),
-              Self.usages[Int(event.keyCode)] != nil else { return false }
+        guard event.modifierFlags.contains(.command) else { return false }
+        if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
+        guard Self.usages[Int(event.keyCode)] != nil else { return false }
         keyDown(with: event)
         return true
     }
 
     override func keyDown(with event: NSEvent) {
-        guard !event.isARepeat, !isMenuShortcut(event) else { return }
+        guard !event.isARepeat else { return }
         if event.modifierFlags.contains(.command) {
             for code in [kVK_Command, kVK_RightCommand] {
                 if modifierDown(code, event) { setKey(code, down: true) }
@@ -583,7 +694,7 @@ private final class PanelView: NSView {
         setKey(Int(event.keyCode), down: false)
     }
 
-    func consumeMenuCommand() {
+    @objc func menuAction(_ notification: Notification) {
         pendingCommands.removeAll()
     }
 
@@ -711,76 +822,127 @@ private let projectLinks: [(String, String)] = [
     ("iDroid (upstream)", "https://github.com/tiann/iDroid"),
 ]
 
-private extension NSBox {
-    static func separator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        return box
+private let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+private let credits = "Based on iDroid. Thanks to its authors."
+
+@MainActor
+private final class SettingsTabs: NSTabViewController {
+    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: tabViewItem)
+        guard let size = tabViewItem?.viewController?.preferredContentSize else { return }
+        preferredContentSize = size
+        if isViewLoaded { view.window?.setContentSize(size) }
     }
 }
 
 @MainActor
-private final class BatterySettings: NSObject {
+private final class Settings: NSObject {
     private struct Reading: Decodable {
         let percent: Int
         let charging: Bool
         let connected: Bool
     }
 
-    private let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 215),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    private let tabs = SettingsTabs()
+    private lazy var window = NSWindow(contentViewController: tabs)
+    let connection = NSTextField(labelWithString: "")
+    let pinch = NSButton(checkboxWithTitle: "Two-Finger Drag", target: nil, action: nil)
     private let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
     private let level = NSTextField(labelWithString: "—")
     private let charging = NSButton(checkboxWithTitle: "Charging", target: nil, action: nil)
     private let status = NSTextField(wrappingLabelWithString: "")
     private var busy = false
 
-    override init() {
+    init(host: String) {
         super.init()
-        window.title = "Carryseed Settings"
-        window.isReleasedWhenClosed = false
+        tabs.tabStyle = .toolbar
+        tabs.transitionOptions = .crossfade
+        let general = grid([
+            [NSTextField(labelWithString: "Status:"), connection],
+            [NSTextField(labelWithString: "Panel host:"), NSTextField(labelWithString: host)],
+        ])
+        addTab("General", symbol: "gearshape", content: general, height: 120)
+
         slider.isContinuous = false
         slider.target = self
         slider.action = #selector(changeLevel)
+        slider.toolTip = "Set the iOS battery level"
+        slider.setAccessibilityLabel("Battery level")
+        slider.widthAnchor.constraint(equalToConstant: 210).isActive = true
         charging.target = self
         charging.action = #selector(changeCharging)
+        charging.toolTip = "Connect iOS to external power"
+        pinch.toolTip = "Mirror every drag around the center of the screen"
         level.alignment = .right
         level.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         level.widthAnchor.constraint(equalToConstant: 48).isActive = true
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let row = NSStackView(views: [NSTextField(labelWithString: "Battery"), slider, level])
+        status.widthAnchor.constraint(equalToConstant: 270).isActive = true
+        let row = NSStackView(views: [slider, level])
         row.alignment = .centerY
-        let links = NSStackView(views: projectLinks.map { title, url in
-            let b = NSButton(title: title, target: self, action: #selector(openLink(_:)))
-            b.isBordered = false
-            b.attributedTitle = NSAttributedString(string: title, attributes: [
-                .foregroundColor: NSColor.linkColor,
-                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
-            ])
-            b.toolTip = url
-            return b
-        })
-        links.spacing = 8
-        let about = NSTextField(labelWithString: "Carryseed is based on iDroid. Thanks to its authors.")
-        about.textColor = .secondaryLabelColor
-        about.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let stack = NSStackView(views: [row, charging, status, NSBox.separator(), about, links])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = window.contentView!
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -20),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            status.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        let device = grid([
+            [NSTextField(labelWithString: "Battery:"), row],
+            [NSGridCell.emptyContentView, charging],
+            [NSGridCell.emptyContentView, status],
+            [NSTextField(labelWithString: "Input:"), pinch],
         ])
+        addTab("Device", symbol: "iphone", content: device, height: 200)
+
+        let name = NSTextField(labelWithString: "Carryseed")
+        name.font = .systemFont(ofSize: 22, weight: .bold)
+        let version = NSTextField(labelWithString: appVersion.map { "Version \($0)" } ?? "")
+        version.textColor = .secondaryLabelColor
+        let links = projectLinks.map { title, url in
+            let button = NSButton(title: title, target: self, action: #selector(openLink(_:)))
+            button.isBordered = false
+            button.attributedTitle = NSAttributedString(string: title, attributes: [
+                .foregroundColor: NSColor.linkColor, .font: NSFont.systemFont(ofSize: 13),
+            ])
+            button.toolTip = url
+            button.setAccessibilityLabel(title)
+            return button
+        }
+        let about = column([appIcon(), name, version, NSTextField(labelWithString: credits),
+                            NSStackView(views: Array(links.prefix(2))),
+                            NSStackView(views: Array(links.dropFirst(2)))], spacing: 8)
+        addTab("About", symbol: "info.circle", content: about, height: 290)
+        tabs.selectedTabViewItemIndex = 0
+        tabs.preferredContentSize = tabs.tabViewItems[0].viewController?.preferredContentSize ?? .zero
+        window.styleMask = [.titled, .closable]
+        window.setContentSize(tabs.preferredContentSize)
+        window.title = "Carryseed Settings"
+        window.isReleasedWhenClosed = false
         window.center()
+    }
+
+    private func grid(_ rows: [[NSView]]) -> NSGridView {
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 12
+        grid.columnSpacing = 10
+        grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 1).xPlacement = .leading
+        grid.yPlacement = .center
+        return grid
+    }
+
+    private func addTab(_ title: String, symbol: String, content: NSView, height: CGFloat) {
+        let controller = NSViewController()
+        let size = CGSize(width: 420, height: height)
+        controller.view = NSView(frame: CGRect(origin: .zero, size: size))
+        controller.preferredContentSize = size
+        controller.view.addSubview(content)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            content.centerXAnchor.constraint(equalTo: controller.view.centerXAnchor),
+            content.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 20),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: controller.view.leadingAnchor, constant: 20),
+        ])
+        controller.title = title  // the window shows the selected tab's name, as System Settings does
+        let item = NSTabViewItem(viewController: controller)
+        item.label = title
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        tabs.addTabViewItem(item)
     }
 
     func show() {
@@ -888,7 +1050,7 @@ private final class TimeZoneSync {
 }
 
 @MainActor
-private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
+private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate {
     private let timeZone = TimeZoneSync()
     private let panel: PanelLink
     private let audio: AudioLink
@@ -905,9 +1067,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var buttonsDown: [Int: UInt64] = [:]
     private var installing = false
     private var hideStatus: Task<Void, Never>?
-    private lazy var settings = BatterySettings()
+    private var hideConfirmation: Task<Void, Never>?
+    private var connection = "Paused"
+    private var showHUD = false
     private var pinchItem: NSMenuItem?
-    private var pinchMenuItem: NSMenuItem?
+    private var settings: Settings?
     private let keepConnected = ["CARRYSEED_KEEP_CONNECTED", "PIPSILL_KEEP_CONNECTED"]  // the latter: the name before 0.2
         .contains { ProcessInfo.processInfo.environment[$0] == "1" }
 
@@ -915,7 +1079,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let panel = PanelLink(port: panelPort)
         self.panel = panel
         audio = AudioLink(port: audioPort)
-        view = PanelView(link: panel)
+        view = PanelView(link: panel, port: panelPort)
         let initialSize = CGSize(width: 320, height: 320 * 2532.0 / 1170)
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -928,9 +1092,23 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         window.contentView = view
         window.delegate = self
-        window.title = "Carryseed — Connecting"
-        installTitlebarMenu()
-        resizeWindow(to: initialSize, firstFrame: true)
+        window.title = "Carryseed"
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        // A phone-shaped window is narrow: the title gives its room to the device buttons.
+        window.titleVisibility = .hidden
+        window.toolbarStyle = .unifiedCompact
+        let toolbar = NSToolbar(identifier: "Device")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.sizeMode = .small
+        window.toolbar = toolbar
+        window.contentAspectRatio = initialSize
+        window.contentMinSize = CGSize(width: 300, height: 300 * initialSize.height / initialSize.width)
+        if !window.setFrameUsingName("CarryseedMain") {
+            resizeWindow(width: 390)
+            window.center()
+        }
+        window.setFrameAutosaveName("CarryseedMain")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1008,9 +1186,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         if let image = snapshot.image {
             let size = CGSize(width: image.width, height: image.height)
             if size != view.panelSize {
-                let firstFrame = view.panelSize == .zero
                 view.panelSize = size
-                resizeWindow(to: size, firstFrame: firstFrame)
+                view.needsLayout = true
+                window.contentAspectRatio = size
+                window.contentMinSize = CGSize(width: 300, height: 300 * size.height / size.width)
+                resizeWindow(width: view.bounds.width)
             }
             latestImage = image
         }
@@ -1028,32 +1208,78 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             presented = 0
             fpsStart = now
         }
-        let title: String
-        if !visible {
-            title = "Carryseed — Paused"
-        } else if snapshot.session == nil {
-            title = "Carryseed — Connecting"
-        } else if let image = latestImage {
-            title = "Carryseed — \(image.width)×\(image.height) — \(fps) fps"
-        } else {
-            title = "Carryseed — Waiting for frame"
+        let state = !visible ? "Paused" : snapshot.session == nil ? "Waiting for the Carryseed service…"
+            : latestImage == nil ? "Starting iOS…" : "Connected"
+        if connection != state {
+            connection = state
+            settings?.connection.stringValue = state
+            view.showWaiting(latestImage == nil && visible ? state : nil)
         }
-        if title != window.title { window.title = title }
+        if showHUD, let image = latestImage {
+            let text = "\(image.width) × \(image.height)   \(fps) fps"
+            if view.hud.label.stringValue != text { view.hud.label.stringValue = text }
+        }
+        let hideHUD = !showHUD || latestImage == nil || wasDark
+        if view.hud.isHidden != hideHUD { view.hud.isHidden = hideHUD }
         if snapshot.refreshHz != refreshHz { scheduleDisplay(hz: snapshot.refreshHz) }
     }
 
-    private func resizeWindow(to size: CGSize, firstFrame: Bool) {
+    private func resizeWindow(width: CGFloat) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
         let screen = window.screen ?? NSScreen.main
-        let visibleSize = screen?.visibleFrame.size ?? CGSize(width: 800, height: 800)
+        let available = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 800, height: 800)
+        let ratio = window.contentAspectRatio
         let chrome = window.frameRect(forContentRect: .zero).height
-        let available = CGSize(width: visibleSize.width * 0.9, height: visibleSize.height * 0.9 - chrome)
-        let previous = view.bounds.size
-        let limits = firstFrame ? available : CGSize(width: min(previous.width, available.width),
-                                                       height: min(previous.height, available.height))
-        let scale = min(1, limits.width / size.width, limits.height / size.height)
-        window.contentAspectRatio = size
-        window.setContentSize(CGSize(width: size.width * scale, height: size.height * scale))
-        if firstFrame { window.center() }
+        let limit = (available.height - chrome) * ratio.width / ratio.height
+        let w = max(window.contentMinSize.width, min(width, limit, available.width))
+        let size = CGSize(width: w, height: w * ratio.height / ratio.width)
+        window.setContentSize(size)
+        window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: true)
+    }
+
+    @objc private func zoomDisplay(_ sender: NSMenuItem) {
+        let actual = view.panelSize == .zero ? 390 : view.panelSize.width / 3
+        resizeWindow(width: sender.tag == 0 ? actual : view.bounds.width * (sender.tag > 0 ? 1.1 : 1/1.1))
+    }
+
+    @objc private func toggleHUD(_ sender: NSMenuItem) {
+        showHUD.toggle()
+        sender.state = showHUD ? .on : .off
+    }
+
+    private func confirm(_ message: String) {
+        hideConfirmation?.cancel()
+        view.confirmation.label.stringValue = message
+        view.confirmation.isHidden = false
+        hideConfirmation = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { view.confirmation.isHidden = true }
+        }
+    }
+
+    @objc private func screenshot() {
+        guard let image = latestImage, !wasDark else {
+            confirm("No frame available")
+            return
+        }
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss.SSS"
+        let name = "Carryseed Screenshot \(date.string(from: Date())).png"
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    let desktop = try FileManager.default.url(for: .desktopDirectory, in: .userDomainMask,
+                                                              appropriateFor: nil, create: false)
+                    guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                    else { throw CocoaError(.fileWriteUnknown) }
+                    try png.write(to: desktop.appendingPathComponent(name), options: .withoutOverwriting)
+                }.value
+                confirm("Screenshot saved to Desktop")
+            } catch {
+                confirm("Couldn’t save screenshot. \(error.localizedDescription)")
+            }
+        }
     }
 
     private struct InstallJob: Decodable {
@@ -1068,7 +1294,6 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func chooseApp() {
-        view.consumeMenuCommand()
         guard !installing else { return }
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [UTType(filenameExtension: "ipa")!]
@@ -1089,19 +1314,21 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func showInstall(_ message: String) {
-        guard view.installStatus.isHidden || view.installStatus.stringValue != message else { return }
+        guard view.installStatus.isHidden || view.installStatus.label.stringValue != message else { return }
         fputs("Install: \(message)\n", stderr)
-        view.installStatus.stringValue = message
+        view.installStatus.label.stringValue = message
         view.installStatus.isHidden = false
     }
 
     private func install(_ file: URL) {
         guard !installing else { return }
         installing = true
+        view.acceptingDrops = false
         hideStatus?.cancel()
         Task {
             defer {
                 installing = false
+                view.acceptingDrops = true
                 hideStatus = Task {
                     try? await Task.sleep(nanoseconds: 8_000_000_000)
                     if !Task.isCancelled { view.installStatus.isHidden = true }
@@ -1148,116 +1375,140 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func showSettings() {
-        view.consumeMenuCommand()
-        settings.show()
+        if settings == nil {
+            let preferences = Settings(host: view.host)
+            preferences.connection.stringValue = connection
+            preferences.pinch.target = self
+            preferences.pinch.action = #selector(togglePinchDrags(_:))
+            preferences.pinch.state = view.pinchDrags ? .on : .off
+            settings = preferences
+        }
+        settings?.show()
+    }
+
+    @objc private func showAbout() {
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [
+            .applicationName: "Carryseed",
+            .applicationIcon: NSApp.applicationIconImage as Any,
+            .credits: NSAttributedString(string: credits, attributes: [.foregroundColor: NSColor.labelColor]),
+        ]
+        if let appVersion { options[.applicationVersion] = appVersion }
+        NSApp.orderFrontStandardAboutPanel(options: options)
+    }
+
+    private struct Command {
+        let title: String
+        let symbol: String
+        let key: String
+        let action: Selector
+        let tag: Int
+        var id: NSToolbarItem.Identifier { .init(symbol) }
+    }
+
+    private lazy var commands = [
+        Command(title: "Home", symbol: "house", key: "H", action: #selector(pressButton(_:)), tag: 0x40),
+        Command(title: "Lock", symbol: "lock", key: "l", action: #selector(pressButton(_:)), tag: 0x30),
+        Command(title: "Volume Down", symbol: "speaker.minus", key: "\u{f701}", action: #selector(pressButton(_:)), tag: 0xea),
+        Command(title: "Volume Up", symbol: "speaker.plus", key: "\u{f700}", action: #selector(pressButton(_:)), tag: 0xe9),
+        Command(title: "Screenshot", symbol: "camera", key: "s", action: #selector(screenshot), tag: 0),
+        Command(title: "Install App…", symbol: "square.and.arrow.down", key: "o", action: #selector(chooseApp), tag: 0),
+    ]
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace] + commands.map(\.id)
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let command = commands.first(where: { $0.id == id }) else { return nil }
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = command.title
+        item.paletteLabel = command.title
+        item.toolTip = command.title
+        item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
+        item.target = self
+        item.action = command.action
+        item.tag = command.tag
+        return item
     }
 
     private func installMenus() {
         let bar = NSMenu()
-        let appItem = NSMenuItem()
-        bar.addItem(appItem)
-        let appMenu = NSMenu(title: "Carryseed")
-        appItem.submenu = appMenu
-        appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings),
-                        keyEquivalent: ",").target = self
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Carryseed", action: #selector(NSApplication.terminate(_:)),
-                        keyEquivalent: "q")
-
-        let deviceItem = NSMenuItem()
-        bar.addItem(deviceItem)
-        let deviceMenu = NSMenu(title: "Device")
-        deviceItem.submenu = deviceMenu
-        deviceMenu.addItem(withTitle: "Install App…", action: #selector(chooseApp),
-                           keyEquivalent: "i").target = self
-        deviceMenu.addItem(.separator())
-        for (title, shortcut, usage) in [
-            ("Home", "h", 0x40), ("Power / Lock", "l", 0x30),
-            ("Volume Up", String(UnicodeScalar(NSUpArrowFunctionKey)!), 0xe9),
-            ("Volume Down", String(UnicodeScalar(NSDownArrowFunctionKey)!), 0xea)
-        ] {
-            let item = deviceMenu.addItem(withTitle: title, action: #selector(pressButton(_:)),
-                                          keyEquivalent: shortcut)
-            item.keyEquivalentModifierMask = .command
-            item.target = self
-            item.tag = usage
+        func menu(_ title: String) -> NSMenu {
+            let item = NSMenuItem()
+            bar.addItem(item)
+            let submenu = NSMenu(title: title)
+            item.submenu = submenu
+            return submenu
         }
-        deviceMenu.addItem(.separator())
-        let pinch = deviceMenu.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
-                                       keyEquivalent: "")
-        pinch.target = self
-        pinchItem = pinch
+        let app = menu("Carryseed")
+        app.addItem(withTitle: "About Carryseed", action: #selector(showAbout), keyEquivalent: "").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide Carryseed", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),
+                    keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Carryseed", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
-        let helpItem = NSMenuItem()
-        bar.addItem(helpItem)
-        let helpMenu = NSMenu(title: "Help")
-        helpItem.submenu = helpMenu
+        let device = menu("Device")
+        for command in commands {
+            let item = device.addItem(withTitle: command.title, action: command.action, keyEquivalent: command.key)
+            item.target = self
+            item.tag = command.tag
+            item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
+        }
+        device.addItem(.separator())
+        pinchItem = device.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
+                                   keyEquivalent: "")
+        pinchItem?.target = self
+
+        let display = menu("View")
+        for (title, key, tag) in [("Actual Size", "0", 0), ("Zoom In", "+", 1), ("Zoom Out", "-", -1)] {
+            let item = display.addItem(withTitle: title, action: #selector(zoomDisplay(_:)), keyEquivalent: key)
+            item.target = self
+            item.tag = tag
+        }
+        display.addItem(.separator())
+        display.addItem(withTitle: "Show Performance HUD", action: #selector(toggleHUD(_:)), keyEquivalent: "").target = self
+        display.addItem(.separator())
+        let full = display.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
+                                   keyEquivalent: "f")
+        full.keyEquivalentModifierMask = [.command, .control]
+        full.target = window
+
+        let windows = menu("Window")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windows.addItem(.separator())
+        windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windows
+
+        let help = menu("Help")
         for (title, url) in projectLinks {
-            let item = helpMenu.addItem(withTitle: title == "Website" ? "Carryseed Website" : title,
-                                        action: #selector(openLink(_:)), keyEquivalent: "")
+            let item = help.addItem(withTitle: title == "Website" ? "Carryseed Website" : title,
+                                    action: #selector(openLink(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = url
         }
-        NSApp.helpMenu = helpMenu
+        NSApp.helpMenu = help
         NSApp.mainMenu = bar
-    }
-
-    // One menu button in the title bar, for a mouse: the device's buttons and the panel's
-    // switches, the same actions as the Device menu. It never takes the keyboard, which
-    // goes on to the guest.
-    private func installTitlebarMenu() {
-        let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "", action: nil, keyEquivalent: ""))  // a pull-down's title slot
-        func add(_ title: String, _ symbol: String, _ action: Selector, tag: Int = 0) -> NSMenuItem {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.tag = tag
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            return item
-        }
-        _ = add("Home", "house", #selector(pressButton(_:)), tag: 0x40)
-        _ = add("Power / Lock", "lock", #selector(pressButton(_:)), tag: 0x30)
-        _ = add("Volume Up", "speaker.plus", #selector(pressButton(_:)), tag: 0xe9)
-        _ = add("Volume Down", "speaker.minus", #selector(pressButton(_:)), tag: 0xea)
-        menu.addItem(.separator())
-        pinchMenuItem = add("Two-Finger Drag", "arrow.up.left.and.arrow.down.right", #selector(togglePinchDrags(_:)))
-        _ = add("Install App…", "square.and.arrow.down", #selector(chooseApp))
-        _ = add("Settings…", "gearshape", #selector(showSettings))
-
-        let button = NSPopUpButton(frame: .zero, pullsDown: true)
-        button.menu = menu
-        button.bezelStyle = .accessoryBarAction
-        button.isBordered = false
-        button.refusesFirstResponder = true
-        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
-        let title = menu.items[0]
-        title.image = NSImage(systemSymbolName: "iphone.gen3", accessibilityDescription: "Device")
-        title.title = ""
-        button.toolTip = "Device: Home, Power, Volume, Install App, Settings"
-        button.setAccessibilityLabel("Device")
-        // Centre the button in the title bar: an accessory view as tall as the bar, with the
-        // button in its middle, and a margin from the window's corner.
-        button.sizeToFit()
-        let barHeight = max(window.frame.height - window.contentLayoutRect.height, 28)
-        let holder = NSView(frame: NSRect(x: 0, y: 0, width: button.frame.width + 20,
-                                          height: barHeight))
-        holder.addSubview(button)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            button.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
-            button.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -12),
-        ])
-        let accessory = NSTitlebarAccessoryViewController()
-        accessory.layoutAttribute = .trailing
-        accessory.view = holder
-        window.addTitlebarAccessoryViewController(accessory)
+        // AppKit can dispatch a key equivalent before it reaches the panel responder.
+        NotificationCenter.default.addObserver(view, selector: #selector(PanelView.menuAction(_:)),
+                                               name: NSMenu.willSendActionNotification, object: nil)
     }
 
     @objc private func togglePinchDrags(_ sender: Any) {
         view.pinchDrags.toggle()
         let state: NSControl.StateValue = view.pinchDrags ? .on : .off
         pinchItem?.state = state
-        pinchMenuItem?.state = state
+        settings?.pinch.state = state
     }
 
     @objc private func openLink(_ sender: NSMenuItem) {
@@ -1265,8 +1516,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func pressButton(_ sender: Any) {
-        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSControl)?.tag ?? 0
-        view.consumeMenuCommand()
+        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0
         if tag == 0x40 {
             view.homeSwipe()
             return

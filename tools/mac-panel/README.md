@@ -37,19 +37,36 @@ Each link retries once a second after disconnecting. The panel pauses while its 
 | Hold Option when starting a drag, or turn on Device > Two-Finger Drag | Two-finger pinch mirrored around the panel center |
 | Scroll wheel or trackpad scroll | Send scroll deltas |
 | Type in the active panel window | Forward physical keys and shortcuts to iOS, including Command-A, Command-C, and Command-V |
-| Command-I | Install App… |
-| Command-H | Home (a swipe up from the bottom edge) |
-| Command-L | Power / Lock |
-| Command-Up | Volume Up |
-| Command-Down | Volume Down |
-| Command-comma | Open Settings |
-| Command-Q | Quit |
+| ⇧⌘H | Home (a swipe up from the bottom edge) |
+| ⌘L | Power / Lock |
+| ⌘↑ / ⌘↓ | Volume Up / Down |
+| ⌘S | Save a full-resolution PNG to the Desktop |
+| ⌘O | Install App… |
+| ⌘0 | Actual Size (three guest pixels per Mac point, limited to the available screen) |
+| ⌘+ / ⌘− | Zoom In / Out |
+| ⌃⌘F | Enter or exit full screen |
+| ⌘, | Open Settings |
+| ⌘M | Minimize |
+| ⌘H / ⌥⌘H | Hide Carryseed / Hide Others |
+| ⌘Q | Quit |
+
+The window remembers its position and size and preserves the display aspect ratio. While connecting,
+it shows the panel address and a Help link. Choose **View > Show Performance HUD** to see the
+resolution and displayed frames per second. The HUD starts off. Screenshots capture the original
+frame without overlays or rounded corners and use the name `Carryseed Screenshot <date>.png`.
 
 Power / Lock does not lock or darken a system prepared the default way: `fwprep` sets SpringBoard's
 `SBDontLockEver` (`tools/fwprep/data.go`), and the button only wakes a dark screen. A Data volume
 prepared with `fwprep data -lockscreen` locks on it.
 
-The seven Command shortcuts above stay in mac-panel. macOS may intercept system shortcuts such as Command-Space before they reach the window. The Home, power, and volume commands and the Two-Finger Drag switch are also in the Device menu, and in the Device menu button at the right of the window's title bar (with Install App… and Settings…). The Help menu and the Settings window link to the project's website, its issues, and the upstream iDroid project.
+Mac menu shortcuts stay local. macOS may intercept system shortcuts such as Command-Space.
+The toolbar and **Device** menu both offer Home, Lock, volume, Screenshot and Install App….
+Narrow windows may move toolbar items into the overflow menu. **Device > Two-Finger Drag**
+and the checkbox in **Settings > Device** control the same gesture mode.
+
+**Settings > General** shows the live display connection status and host. **Settings > About**
+shows the app version and the same links as **Help**, including the website, issue tracker,
+Telegram, Discord and upstream iDroid.
 
 ## Time zone
 
@@ -60,7 +77,7 @@ the container keeps it for the next boot. Until the app has run once, iOS uses
 
 ## Install an app
 
-Drop one unencrypted `.ipa` onto the iOS display, choose **Device > Install App…** (Command-I), or
+Drop one unencrypted `.ipa` onto the highlighted “Drop to install” area, choose **Device > Install App…** (⌘O), or
 open the file with Carryseed (Finder's Open With, or `open -a build/mac-panel/Carryseed.app X.ipa`).
 The panel uploads it to the Docker web panel on `IDROID_WEB_PORT`. The overlay shows installation
 progress and the result, also logged to stderr. If the wait times out after 60 seconds, the app
@@ -71,7 +88,7 @@ drop `build/hello/CarryseedHello.ipa` onto the panel, then open **Carryseed Hell
 
 ## Battery
 
-Open **Carryseed > Settings…** (Command-comma) to load the container's battery level and charging state.
+Open **Carryseed > Settings… > Device** to see the container's battery level and charging state.
 Release the slider to set the level from 0–100% or toggle **Charging** to change external power.
 The web panel saves both settings across restarts. If the panel is unreachable, check that its port
 is published, set `IDROID_WEB_PORT` on the Mac to the published port, and reopen Settings.
