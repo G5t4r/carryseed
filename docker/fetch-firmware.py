@@ -15,6 +15,8 @@ import time
 import urllib.request
 import zlib
 
+from setup_status import publish
+
 CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 DEVICES = {
@@ -185,12 +187,13 @@ def file_crc32(path: str) -> int:
     return crc & 0xFFFFFFFF
 
 
-def fetch_member(url: str, out_dir: str, m: dict) -> None:
+def fetch_member(url: str, out_dir: str, m: dict, report) -> None:
     whole = os.path.join(out_dir, m["basename"])
     part = whole + ".part"
     if os.path.exists(whole):
         if os.path.getsize(whole) == m["usize"]:
             print(f"[fetch] already present: {m['basename']} ({m['usize']:,} bytes)", flush=True)
+            report(m["csize"])
             return
         os.remove(whole)
 
@@ -200,6 +203,7 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
         have = 0
 
     total = m["csize"]
+    report(have)
     retries = 0
     while have < total:
         want_start = m["data"] + have
@@ -229,6 +233,7 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
                             break
                         f.write(buf)
                         have += len(buf)
+                        report(have)
                         now = time.monotonic()
                         if now - last_log >= 5.0:
                             rate = (have - last_bytes) / (now - last_log) / (1024 * 1024)
@@ -279,8 +284,21 @@ def main() -> int:
     os.makedirs(args.out, exist_ok=True)
     print(f"[fetch] planning firmware download for {dev['name']}...", flush=True)
     plan = parse_zip_plan(dev["url"], dev["members"])
+    total = sum(m["csize"] for m in plan)
+    completed = 0
+    next_update = 0.0
+
+    def report(have):
+        nonlocal next_update
+        now = time.monotonic()
+        done = completed + have
+        if now >= next_update or done == total:
+            publish("download", args.device, True, done=done, total=total, detail=m["name"])
+            next_update = now + 0.5
+
     for m in plan:
-        fetch_member(dev["url"], args.out, m)
+        fetch_member(dev["url"], args.out, m, report)
+        completed += m["csize"]
     print("[fetch] all firmware members ready.", flush=True)
     return 0
 

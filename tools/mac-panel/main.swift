@@ -423,12 +423,12 @@ private final class PanelWindow: NSWindow {
 }
 
 @MainActor
-private func appIcon() -> NSImageView {
+private func appIcon(size: CGFloat = 96) -> NSImageView {
     let icon = NSImageView(image: NSApp.applicationIconImage)
     icon.imageScaling = .scaleProportionallyUpOrDown
     icon.setAccessibilityLabel("Carryseed")
-    icon.widthAnchor.constraint(equalToConstant: 96).isActive = true
-    icon.heightAnchor.constraint(equalToConstant: 96).isActive = true
+    icon.widthAnchor.constraint(equalToConstant: size).isActive = true
+    icon.heightAnchor.constraint(equalToConstant: size).isActive = true
     return icon
 }
 
@@ -474,6 +474,291 @@ private final class Banner: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private final class SetupView: NSView {
+    private struct Status: Decodable {
+        let stage: String
+        let firstRun: Bool?
+        let done: Int64?
+        let total: Int64?
+    }
+
+    private struct Device {
+        let name: String
+        let symbol: String
+        var subtitle: String?
+    }
+
+    private let devices = [
+        Device(name: "iPhone", symbol: "iphone", subtitle: "iPhone 14 · iOS 27.2.1"),
+        Device(name: "iPhone Duo", symbol: "rectangle.split.2x1"),
+        Device(name: "iPad", symbol: "ipad"),
+        Device(name: "Apple Watch", symbol: "applewatch"),
+    ]
+    private enum State: Equatable {
+        case starting, setup(Int), offline
+    }
+
+    private let command = "docker compose up -d"
+    private let progress = NSProgressIndicator()
+    private let amount = NSTextField(labelWithString: "")
+    private var state: State?
+    private var polling: Task<Void, Never>?
+    private var content: NSStackView?
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+        progress.isIndeterminate = false
+        progress.controlSize = .small
+        progress.maxValue = 1
+        progress.setAccessibilityLabel("Firmware download")
+        amount.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        amount.textColor = .secondaryLabelColor
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.fill()
+    }
+
+    func show(_ visible: Bool) {
+        let hidden = !visible
+        guard isHidden != hidden else { return }
+        isHidden = hidden
+        polling?.cancel()
+        polling = nil
+        guard visible else {
+            content?.removeFromSuperview()
+            content = nil
+            state = nil
+            return
+        }
+
+        render(.starting)
+        guard let url = webPanelURL?.appendingPathComponent("api/setup") else { return }
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
+        polling = Task { [weak self] in
+            let clock = ContinuousClock()
+            var lastSuccess = clock.now
+            while !Task.isCancelled && self != nil {
+                let next = clock.now + .seconds(1)
+                let result = try? await URLSession.shared.data(for: request)
+                guard !Task.isCancelled else { return }
+                if let (data, response) = result, (response as? HTTPURLResponse)?.statusCode == 200,
+                   let status = try? JSONDecoder().decode(Status.self, from: data) {
+                    lastSuccess = clock.now
+                    self?.update(status)
+                } else if clock.now - lastSuccess > .seconds(5) {
+                    self?.render(.offline)
+                }
+                try? await clock.sleep(until: next)
+            }
+        }
+    }
+
+    private func update(_ status: Status) {
+        let step = ["download", "prepare", "boot"].firstIndex(of: status.stage) ?? 2
+        guard step < 2 || status.firstRun == true else {
+            render(.starting)
+            return
+        }
+        render(.setup(step))
+        guard step == 0 else { return }
+        if let total = status.total, total > 0, let done = status.done {
+            let formatter = ByteCountFormatter()
+            formatter.countStyle = .decimal
+            progress.doubleValue = Double(done) / Double(total)
+            amount.stringValue = "\(formatter.string(fromByteCount: done)) of \(formatter.string(fromByteCount: total))"
+        } else {
+            progress.doubleValue = 0
+            amount.stringValue = "Checking firmware…"
+        }
+    }
+
+    private func render(_ newState: State) {
+        guard state != newState else { return }
+        state = newState
+        content?.removeFromSuperview()
+        let stack = column([appIcon(size: 64)], spacing: 16)
+        content = stack
+        addSubview(stack)
+        let preferred = stack.widthAnchor.constraint(equalTo: widthAnchor, constant: -40)
+        preferred.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
+            preferred,
+        ])
+
+        func add(_ view: NSView) {
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        func title(_ text: String) -> NSTextField {
+            let label = NSTextField(wrappingLabelWithString: text)
+            label.font = .systemFont(ofSize: 20, weight: .bold)
+            label.alignment = .center
+            return label
+        }
+        switch newState {
+        case .starting:
+            stack.addArrangedSubview(NSStackView(views: [spinner(), title("Starting iOS…")]))
+        case .setup(let step):
+            add(title("Setting up Carryseed"))
+            let heading = NSTextField(labelWithString: "Device")
+            heading.font = .systemFont(ofSize: 13, weight: .semibold)
+            let grid = column([heading], spacing: 8)
+            grid.alignment = .leading
+            add(grid)
+            for index in stride(from: 0, to: devices.count, by: 2) {
+                let row = NSStackView(views: devices[index...].prefix(2).map(card))
+                row.distribution = .fillEqually
+                row.spacing = 8
+                grid.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+            }
+            let steps = column([], spacing: 10)
+            steps.alignment = .leading
+            add(steps)
+            let labels = ["Download iOS firmware from Apple", "Prepare iOS", "First boot"]
+            for (index, text) in labels.enumerated() {
+                let done = step > index
+                let icon = symbol(done ? "checkmark.circle.fill" : "circle", size: 15,
+                                  color: done ? .systemGreen : .tertiaryLabelColor)
+                icon.setAccessibilityLabel(done ? "Completed" : "Pending")
+                let mark: NSView = step == index ? spinner() : icon
+                mark.widthAnchor.constraint(equalToConstant: 16).isActive = true
+                let label = NSTextField(wrappingLabelWithString: text)
+                label.font = .systemFont(ofSize: 12, weight: step == index ? .semibold : .regular)
+                label.textColor = step < index ? .secondaryLabelColor : .labelColor
+                let row = NSStackView(views: [mark, label])
+                row.spacing = 8
+                steps.addArrangedSubview(row)
+                row.widthAnchor.constraint(lessThanOrEqualTo: steps.widthAnchor).isActive = true
+                if index == 0 && step == 0 {
+                    let details = column([progress, amount], spacing: 4)
+                    details.alignment = .leading
+                    details.edgeInsets.left = 24
+                    steps.addArrangedSubview(details)
+                    details.widthAnchor.constraint(equalTo: steps.widthAnchor).isActive = true
+                    progress.widthAnchor.constraint(equalTo: details.widthAnchor, constant: -24).isActive = true
+                }
+            }
+            let note = NSTextField(wrappingLabelWithString:
+                "The first setup downloads about 11 GB and takes a while. Later starts take seconds.")
+            note.font = .systemFont(ofSize: 12)
+            note.textColor = .secondaryLabelColor
+            add(note)
+        case .offline:
+            add(title("Carryseed service isn't running"))
+            let explanation = NSTextField(wrappingLabelWithString:
+                "Start Docker, then run this command in Terminal from the Carryseed folder. We’ll reconnect automatically.")
+            explanation.alignment = .center
+            explanation.textColor = .secondaryLabelColor
+            add(explanation)
+            let field = NSTextField(labelWithString: command)
+            field.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            field.isSelectable = true
+            let copy = NSButton(title: "Copy", target: self, action: #selector(copyCommand))
+            let box = NSBox()
+            box.boxType = .custom
+            box.cornerRadius = 8
+            box.borderColor = .separatorColor
+            box.fillColor = .controlBackgroundColor
+            box.titlePosition = .noTitle
+            box.contentViewMargins = .zero
+            let row = NSStackView(views: [field, copy])
+            row.translatesAutoresizingMaskIntoConstraints = false
+            box.contentView?.addSubview(row)
+            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10).isActive = true
+            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10).isActive = true
+            row.centerYAnchor.constraint(equalTo: box.centerYAnchor).isActive = true
+            box.heightAnchor.constraint(equalToConstant: 46).isActive = true
+            add(box)
+            let guide = NSButton(title: "Setup Guide", target: self, action: #selector(openGuide))
+            guide.isBordered = false
+            guide.contentTintColor = .linkColor
+            stack.addArrangedSubview(guide)
+        }
+    }
+
+    private func spinner() -> NSProgressIndicator {
+        let indicator = NSProgressIndicator()
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.sizeToFit()
+        indicator.setAccessibilityLabel("In progress")
+        indicator.startAnimation(nil)
+        return indicator
+    }
+
+    private func symbol(_ name: String, size: CGFloat, color: NSColor) -> NSImageView {
+        let view = NSImageView()
+        view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        view.symbolConfiguration = .init(pointSize: size, weight: .regular)
+        view.contentTintColor = color
+        return view
+    }
+
+    private func card(_ device: Device) -> NSView {
+        let selected = device.subtitle != nil
+        let box = NSBox()
+        box.boxType = .custom
+        box.cornerRadius = 10
+        box.borderWidth = selected ? 2 : 1
+        box.borderColor = selected ? .controlAccentColor : .separatorColor
+        box.fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
+        box.toolTip = device.subtitle.map { "Selected device · \($0)" }
+            ?? "\(device.name) support is coming soon."
+        let image = symbol(device.symbol, size: 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
+        image.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let name = NSTextField(labelWithString: device.name)
+        name.font = .systemFont(ofSize: 12, weight: .semibold)
+        name.textColor = selected ? .labelColor : .secondaryLabelColor
+        let detail = NSTextField(labelWithString: device.subtitle ?? "  Coming soon  ")
+        detail.font = .systemFont(ofSize: 10, weight: .medium)
+        detail.textColor = .secondaryLabelColor
+        if !selected {
+            detail.drawsBackground = true
+            detail.backgroundColor = .quaternaryLabelColor
+            detail.wantsLayer = true
+            detail.layer?.cornerRadius = 7
+            detail.layer?.masksToBounds = true
+        }
+        let body = column([image, name, detail], spacing: 4)
+        box.contentViewMargins = .zero
+        box.titlePosition = .noTitle
+        box.contentView?.addSubview(body)
+        body.centerXAnchor.constraint(equalTo: box.centerXAnchor).isActive = true
+        body.centerYAnchor.constraint(equalTo: box.centerYAnchor).isActive = true
+        box.heightAnchor.constraint(equalToConstant: 86).isActive = true
+        if selected {
+            let check = symbol("checkmark.circle.fill", size: 13, color: .controlAccentColor)
+            check.setAccessibilityLabel("Selected")
+            check.translatesAutoresizingMaskIntoConstraints = false
+            box.contentView?.addSubview(check)
+            check.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -7).isActive = true
+            check.topAnchor.constraint(equalTo: box.topAnchor, constant: 7).isActive = true
+        }
+        return box
+    }
+
+    @objc private func copyCommand(_ sender: NSButton) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(command, forType: .string)
+        sender.title = "Copied"
+    }
+
+    @objc private func openGuide() {
+        NSWorkspace.shared.open(URL(string: "https://carryseed.com/#getting-started")!)
+    }
+}
+
 private final class PanelView: NSView {
     private struct Gesture {
         let session: UInt64
@@ -497,9 +782,7 @@ private final class PanelView: NSView {
     let hud = Banner()
     let host: String
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
-    private let spinner = NSProgressIndicator()
-    private let message = NSTextField(labelWithString: "")
-    private let waiting: NSStackView
+    private let setup = SetupView()
     var acceptingDrops = true
     var dropIPA: ((URL) -> Bool)?
 
@@ -531,26 +814,7 @@ private final class PanelView: NSView {
     init(link: PanelLink, port: UInt16) {
         self.link = link
         host = "127.0.0.1:\(port)"
-        let address = NSTextField(labelWithString: host)
-        address.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        address.textColor = .secondaryLabelColor
-        let help = NSButton(title: "Help", target: nil, action: #selector(openHelp))
-        help.isBordered = false
-        help.attributedTitle = NSAttributedString(string: "Help", attributes: [
-            .foregroundColor: NSColor.linkColor, .font: NSFont.systemFont(ofSize: 12),
-        ])
-        help.toolTip = projectLinks[0].1
-        help.setAccessibilityLabel("Open Carryseed Help")
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.sizeToFit()
-        spinner.setAccessibilityLabel("Connecting to Carryseed")
-        message.font = .systemFont(ofSize: 14, weight: .semibold)
-        waiting = column([appIcon(), NSStackView(views: [spinner, message]),
-                          NSStackView(views: [address, help])])
         super.init(frame: .zero)
-        help.target = self
-        appearance = NSAppearance(named: .darkAqua)
         setAccessibilityLabel("iOS display")
         wantsLayer = true
         layer?.backgroundColor = NSColor(white: 0.055, alpha: 1).cgColor
@@ -559,7 +823,7 @@ private final class PanelView: NSView {
         screenLayer.cornerCurve = .continuous
         screenLayer.masksToBounds = true
         registerForDraggedTypes([.fileURL])
-        addSubview(waiting)
+        addSubview(setup)
         hud.label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         dropTarget.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.74).cgColor
         dropTarget.layer?.borderColor = NSColor.controlAccentColor.cgColor
@@ -572,8 +836,10 @@ private final class PanelView: NSView {
             banner.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24).isActive = true
         }
         NSLayoutConstraint.activate([
-            waiting.centerXAnchor.constraint(equalTo: centerXAnchor),
-            waiting.centerYAnchor.constraint(equalTo: centerYAnchor),
+            setup.leadingAnchor.constraint(equalTo: leadingAnchor),
+            setup.trailingAnchor.constraint(equalTo: trailingAnchor),
+            setup.topAnchor.constraint(equalTo: topAnchor),
+            setup.bottomAnchor.constraint(equalTo: bottomAnchor),
             hud.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             installStatus.topAnchor.constraint(equalTo: topAnchor, constant: 48),
             installStatus.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
@@ -582,21 +848,11 @@ private final class PanelView: NSView {
             dropTarget.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             dropTarget.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
-        showWaiting("Waiting for the Carryseed service…")
     }
 
-    @objc private func openHelp() {
-        NSWorkspace.shared.open(URL(string: projectLinks[0].1)!)
-    }
-
-    func showWaiting(_ text: String?) {
-        waiting.isHidden = text == nil
-        if let text {
-            message.stringValue = text
-            spinner.startAnimation(nil)
-        } else {
-            spinner.stopAnimation(nil)
-        }
+    func showSetup(_ visible: Bool) {
+        if !visible && !setup.isHidden { window?.makeFirstResponder(self) }
+        setup.show(visible)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -674,7 +930,7 @@ private final class PanelView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command) else { return false }
         if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
-        guard Self.usages[Int(event.keyCode)] != nil else { return false }
+        guard setup.isHidden, Self.usages[Int(event.keyCode)] != nil else { return false }
         keyDown(with: event)
         return true
     }
@@ -1321,7 +1577,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         if connection != state {
             connection = state
             settings?.connection.stringValue = state
-            view.showWaiting(latestImage == nil && visible ? state : nil)
+            view.showSetup(latestImage == nil && visible)
         }
         if showHUD, let image = latestImage {
             let text = "\(image.width) × \(image.height)   \(fps) fps"

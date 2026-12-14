@@ -24,8 +24,12 @@ IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
 | --- | --- | --- |
 | `IDROID_PANEL_PORT` | `27042` | Display and input on `127.0.0.1` |
 | `IDROID_AUDIO_PORT` | `27043` | Speaker PCM on `127.0.0.1` |
-| `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for battery settings and IPA installation |
+| `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for setup progress, battery settings and IPA installation |
 | `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
+
+While waiting for the first frame, Carryseed polls `/api/setup` once a second. On first run it shows
+the iPhone firmware download, preparation and first boot. If the service is unreachable for over
+five seconds, the app offers a startup command and a link to the setup guide, then keeps retrying.
 
 Each link retries once a second after disconnecting. The panel pauses while its window is minimized or fully hidden by other windows and reconnects when visible. Audio stays connected independently and may be unavailable while the guest's speaker service starts. Playback buffers about 70 ms of the guest speaker's signed 16-bit PCM before starting or resuming after an underrun.
 

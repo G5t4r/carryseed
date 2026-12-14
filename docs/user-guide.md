@@ -42,8 +42,8 @@ Run these from the repository root.
    ```
 
    The first start downloads the firmware (about 11 GB; an interrupted download resumes), prepares
-   it, and sets up iOS. The setup migrates the 49 system apps and takes several minutes. Follow it
-   with `docker compose logs -f`. Later starts take about a minute.
+   it, and sets up iOS. The setup migrates the 49 system apps and takes several minutes. You can
+   open the Mac app right away to follow progress or use `docker compose logs -f`.
 
 3. Build and open the Mac app:
 
@@ -55,8 +55,13 @@ Run these from the repository root.
    open build/mac-panel/Carryseed.app
    ```
 
-   The window shows the iPhone's screen once iOS has started. A browser at
-   <http://127.0.0.1:8080> shows the same screen, with battery settings and app installation.
+   The app shows download progress, preparation and first boot, then switches to the iPhone
+   screen automatically. Only iPhone is available today. Later starts skip setup. If the service
+   is offline, copy the command from the app and run it from the repository root. Carryseed
+   reconnects automatically.
+
+   A browser at <http://127.0.0.1:8080> shows the same screen, with battery settings and app
+   installation.
 
 ## Use it
 

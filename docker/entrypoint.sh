@@ -10,9 +10,32 @@ PANEL_PORT="${IDROID_PANEL_PORT:-27042}"
 WEB_PORT="${IDROID_WEB_PORT:-8080}"
 REFRESH="${IDROID_REFRESH:-60}"
 
+export IDROID_SETUP_STATUS="${IDROID_SETUP_STATUS:-$DATA/setup.json}"
 mkdir -p "$FW_DIR"
 
+setup_stage() {
+  python3 /opt/idroid/docker/setup_status.py "$1" "$DEVICE" "$FIRST_RUN"
+}
+
+FIRST_RUN=false
+
 if [ ! -f "$ROOT_DIR/.system-volume" ] || [ ! -f "$ROOT_DIR/private/var/.data-volume" ]; then
+  FIRST_RUN=true
+  setup_stage download
+else
+  setup_stage boot
+fi
+
+if [ "$WEB_PORT" != "0" ]; then
+  python3 /opt/idroid/docker/web-panel.py \
+    --battery-socket "$DATA/battery.sock" --battery-state "$DATA/battery.json" \
+    --panel-host 127.0.0.1 \
+    --panel-port "$PANEL_PORT" \
+    --listen-host 0.0.0.0 \
+    --listen-port "$WEB_PORT" &
+fi
+
+if [ "$FIRST_RUN" = true ]; then
   echo "[idroid] rootfs not initialized in $ROOT_DIR (device=$DEVICE)"
   LOCAL_IPSW="$(find "$FW_DIR" -maxdepth 1 -name '*.ipsw' | head -n 1 || true)"
   KEEP_FLAG=()
@@ -21,10 +44,12 @@ if [ ! -f "$ROOT_DIR/.system-volume" ] || [ ! -f "$ROOT_DIR/private/var/.data-vo
   fi
   if [ -n "$LOCAL_IPSW" ]; then
     echo "[idroid] installing from local IPSW: $LOCAL_IPSW"
+    setup_stage prepare
     fwprep install -local-ipsw -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}" < "$LOCAL_IPSW"
   else
     python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR"
     echo "[idroid] preparing iOS rootfs with fwprep install..."
+    setup_stage prepare
     fwprep install -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}"
   fi
 fi
@@ -80,13 +105,9 @@ KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
 BOOT_ARGS=(--guest-env CA_DISABLE_ASYNCHRONOUS=1)
 if [ "$WEB_PORT" != "0" ]; then
   KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")
-  python3 /opt/idroid/docker/web-panel.py \
-    --battery-socket "$DATA/battery.sock" --battery-state "$DATA/battery.json" \
-    --panel-host 127.0.0.1 \
-    --panel-port "$PANEL_PORT" \
-    --listen-host 0.0.0.0 \
-    --listen-port "$WEB_PORT" &
 fi
+
+setup_stage boot
 
 if [ "$#" -gt 0 ]; then
   exec ikernel "${KERNEL_ARGS[@]}" "$@"

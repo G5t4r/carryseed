@@ -391,6 +391,8 @@ class PanelBridge:
                 s.settimeout(None)
                 with self.lock:
                     self.sock = s
+                    self.frames = 0
+                    self.jpeg = None
                     self.connected = True
                 while True:
                     magic, a, b, c = struct.unpack("<4I", recv_exact(s, 16))
@@ -685,6 +687,15 @@ def make_handler(bridge: PanelBridge, battery: Battery):
                     self._json({"error": "Cannot read receipt"}, HTTPStatus.INTERNAL_SERVER_ERROR)
             elif self.path == "/api/battery":
                 self._json(battery.snapshot())
+            elif self.path == "/api/setup":
+                path = Path(os.environ.get("IDROID_SETUP_STATUS", "/data/setup.json"))
+                try:
+                    status = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    status = {"stage": "boot"}
+                with bridge.lock:
+                    ready = bridge.connected and bridge.frames > 0
+                self._json(dict(status, ready=ready))
             elif self.path == "/api/status":
                 with bridge.lock:
                     payload = json.dumps(
@@ -803,6 +814,10 @@ def make_handler(bridge: PanelBridge, battery: Battery):
                 self._json(state)
                 return
             if self.path == "/api/timezone":
+                # A 400 stops the Mac client's retries. Zone data arrives during setup.
+                if not (DATA / "root/private/var/.data-volume").is_file():
+                    self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "waiting for iOS")
+                    return
                 try:
                     changed = set_time_zone(data.get("zone"))
                 except ValueError as e:

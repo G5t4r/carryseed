@@ -1,14 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import importlib.util
 import io
+import json
 import os
 import plistlib
 import stat
+import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from setup_status import publish
 
 spec = importlib.util.spec_from_file_location("web_panel", Path(__file__).with_name("web-panel.py"))
 panel = importlib.util.module_from_spec(spec)
@@ -24,6 +29,67 @@ def ipa(files):
             archive.writestr(info, value)
     data.seek(0)
     return data
+
+
+class SetupTests(unittest.TestCase):
+    def test_download_progress(self):
+        spec = importlib.util.spec_from_file_location("fetch", Path(__file__).with_name("fetch-firmware.py"))
+        fetch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fetch)
+        plan = [
+            dict(name="Firmware/tree", basename="tree", usize=8, csize=4),
+            dict(name="system", basename="system", usize=6, csize=6, method=0,
+                 data=100, crc=zlib.crc32(b"abcdef")),
+        ]
+        response = io.BytesIO(b"cdef")
+        response.status = 206
+        response.headers = {"Content-Range": "bytes 102-105/200"}
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "tree").write_bytes(b"expanded")
+            Path(tmp, "system.part").write_bytes(b"ab")
+            with (
+                patch.object(sys, "argv", ["fetch", "--out", tmp]),
+                patch.object(fetch, "parse_zip_plan", return_value=plan),
+                patch.object(fetch.urllib.request, "urlopen", return_value=response) as request,
+                patch.object(fetch.time, "monotonic", return_value=1.0),
+                patch.object(fetch, "publish") as report,
+                patch("builtins.print"),
+            ):
+                self.assertEqual(fetch.main(), 0)
+            self.assertEqual(request.call_args.args[0].get_header("Range"), "bytes=102-105")
+            self.assertEqual(Path(tmp, "system").read_bytes(), b"abcdef")
+            self.assertEqual([call.kwargs for call in report.call_args_list], [
+                dict(done=4, total=10, detail="Firmware/tree"),
+                dict(done=10, total=10, detail="system"),
+            ])
+
+    def test_setup(self):
+        bridge = panel.PanelBridge("127.0.0.1", 27042)
+        handler = panel.make_handler(bridge, None)
+
+        def get():
+            sock = Mock()
+            sock.makefile.return_value = io.BytesIO(b"GET /api/setup HTTP/1.0\r\n\r\n")
+            handler(sock, ("127.0.0.1", 1234), None)
+            response = b"".join(call.args[0] for call in sock.sendall.call_args_list)
+            self.assertTrue(response.startswith(b"HTTP/1.1 200"))
+            return json.loads(response.split(b"\r\n\r\n", 1)[1])
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            os.environ, IDROID_SETUP_STATUS=str(Path(tmp) / "setup.json")
+        ):
+            self.assertEqual(get(), {"stage": "boot", "ready": False})
+            progress = dict(done=5_000_000_000, total=10_000_000_000, detail="system")
+            publish("download", "iPhone14,7", True, **progress)
+            self.assertEqual(get(), dict(progress, stage="download", device="iPhone14,7",
+                                         firstRun=True, ready=False))
+            publish("boot", "iPhone14,7", False)
+            bridge.connected = True
+            self.assertFalse(get()["ready"])
+            bridge.frames = 1
+            self.assertEqual(get(), dict(stage="boot", device="iPhone14,7", firstRun=False, ready=True))
+            bridge.connected = False
+            self.assertFalse(get()["ready"])
 
 
 class InstallTests(unittest.TestCase):
