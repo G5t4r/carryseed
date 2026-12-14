@@ -64,7 +64,7 @@ func cbz64(from uint64, n uint32, to uint64) uint32 {
 // what must be there otherwise, and so is what sum is of: the way to check the firmware's
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
-var codePatches = []codePatch{
+var codePatches = append([]codePatch{
 	// 24B156 CADisplayMode.colorGamut feeds FrontBoard's display mode and UIKit's
 	// asset selection. CAEnableDeepFramebuffer=false (data.go) also clears
 	// supportsExtendedColors. Keep that rendering constraint, but report the
@@ -248,7 +248,7 @@ var codePatches = []codePatch{
 		words: []uint32{0x949AE3BA}}, // bl internalSWContextWithOptions:
 	{addr: 0x1A59AD100, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
 		words: []uint32{0xD503201F}}, // tbz -> nop
-}
+}, weatherSkyPatches()...)
 
 var le = binary.LittleEndian
 
@@ -560,6 +560,85 @@ func installName(b []byte, cmds [][3]uint64) string {
 		return string(name)
 	}
 	return ""
+}
+
+// rendererWord is QuartzCore's AccelServer::renderer() entry, patched above: its word has
+// bit 31 clear while the CPU renderer is in, and set where ikernel has put the GPU path back.
+const rendererWord = 0x184301BB4
+
+// adrp is `adrp xN, to` at from (the page of to).
+func adrp(from uint64, n uint32, to uint64) uint32 {
+	pages := uint32(((to &^ 0xFFF) - (from &^ 0xFFF)) >> 12)
+	return 0x90000000 | (pages&3)<<29 | (pages>>2&0x7FFFF)<<5 | n&0x1F
+}
+
+// cpuOnly makes the function at fn run body instead when the CPU renderer is in: its first
+// instructions test rendererWord (adrp/ldr w9; tbz w9,31) and, on GPU, branch to the
+// function's own first ones (prologue, which must not be PC-relative), moved to tramp, and
+// back. prologue is what the firmware has there (len(body)+4 words; sum is of them); tramp
+// is zero padding.
+func cpuOnly(fn uint64, sum string, tramp uint64, prologue []uint32, body ...uint32) []codePatch {
+	if len(prologue) != len(body)+4 {
+		panic("cpuOnly: the prologue must be as long as the words that replace it")
+	}
+	n := uint64(len(prologue))
+	moved := append(append([]uint32{}, prologue...), branch(tramp+4*n, fn+4*n))
+	zeros := sha256.Sum256(make([]byte, 4*len(moved)))
+	return []codePatch{
+		{addr: fn, sum: sum, words: append([]uint32{adrp(fn, 9, rendererWord), 0xB94BB529, // ldr w9,[x9,#0xBB4]
+			0x36F80049, branch(fn+12, tramp)}, body...)}, // tbz w9,31,+8; b tramp
+		{addr: tramp, sum: hex.EncodeToString(zeros[:]), words: moved},
+	}
+}
+
+// weatherPause is pause(_:completion:) on CPU: call the completion, if any (a Swift thick
+// closure: x1 the function, x2 its context, passed in x20).
+var weatherPause = []uint32{
+	0xB40000A1, 0xA9BF7BF4, 0xAA0203F4, // cbz x1, ret; stp x20,lr,[sp,-16]!; mov x20,x2
+	0xD63F0020, 0xA8C17BF4, 0xD65F03C0, // blr x1; ldp x20,lr,[sp],16; ret
+}
+
+// 24B156 WeatherUI: WeatherConditionBackgroundManager (exported methods) keeps Weather's
+// animated sky, a VFX.VFXScene made on its first use, whose engine faults on the nil Metal
+// device: Weather crashed at launch, when its list opened and when it loaded a city. On CPU
+// the methods that make or drive the scene do nothing (pause still calls its completion), so
+// the scene is never made and Weather keeps its plain sky gradient. The moved prologues go
+// in the zero padding after WeatherUI's __TEXT (0x2053FAA88-0x2053FB000).
+func weatherSkyPatches() []codePatch {
+	var p []codePatch
+	for _, c := range [][]codePatch{
+		// play(_:)
+		cpuOnly(0x2051E8F9C, "4bf13bc4d51f12d1c4351d9e0d7e01696acdb37aef92110c849a104ec2fba350", 0x2053FAA90,
+			[]uint32{0xD503237F, 0xA9BD57F6, 0xA9014FF4, 0xA9027BFD, 0x910083FD}, // pacibsp; stp x22, x21, [sp, #-48]!; stp x20, x19, [sp, #16]; stp x29, x30, [sp, #32]; add x29, sp, #32
+			0xD65F03C0),
+		// pause(_:completion:)
+		cpuOnly(0x2051E8FF4, "8ff5da268eb1827b600c4eae905c0ee234c1cc7dc265f120cf71830321671771", 0x2053FAAA8,
+			[]uint32{0xD503237F, 0xA9BC5FF8, 0xA90157F6, 0xA9024FF4, 0xA9037BFD, 0x9100C3FD, 0xAA0203F3, 0xAA0103F5, 0xAA0003F6, 0xA942E297}, // pacibsp; stp x24, x23, [sp, #-64]!; stp x22, x21, [sp, #16]; stp x20, x19, [sp, #32]; stp x29, x30, [sp, #48]; add x29, sp, #48; mov x19, x2; mov x21, x1; mov x22, x0; ldp x23, x24, [x20, #40]
+			weatherPause...),
+		// executeRequests(forcePrepare:)
+		cpuOnly(0x204EB86C4, "69ba95913d79ffbee013c76198e8d9d10fadafc6e3fd8b5a5aaee00d175045ba", 0x2053FAAD4,
+			[]uint32{0xD503237F, 0x6DB923E9, 0xA9016FFC, 0xA90267FA, 0xA9035FF8}, // pacibsp; stp d9, d8, [sp, #-112]!; stp x28, x27, [sp, #16]; stp x26, x25, [sp, #32]; stp x24, x23, [sp, #48]
+			0xD65F03C0),
+		// sceneWillEnterForeground()
+		cpuOnly(0x204E94494, "28eb5335ecf1fffdcde931acd3cc67797b022b6f7e0afa721a7d203066450f11", 0x2053FAAEC,
+			[]uint32{0xD503237F, 0xA9BB67FA, 0xA9015FF8, 0xA90257F6, 0xA9034FF4}, // pacibsp; stp x26, x25, [sp, #-80]!; stp x24, x23, [sp, #16]; stp x22, x21, [sp, #32]; stp x20, x19, [sp, #48]
+			0xD65F03C0),
+		// sceneDidEnterBackground()
+		cpuOnly(0x2051E6E90, "28eb5335ecf1fffdcde931acd3cc67797b022b6f7e0afa721a7d203066450f11", 0x2053FAB04,
+			[]uint32{0xD503237F, 0xA9BB67FA, 0xA9015FF8, 0xA90257F6, 0xA9034FF4}, // pacibsp; stp x26, x25, [sp, #-80]!; stp x24, x23, [sp, #16]; stp x22, x21, [sp, #32]; stp x20, x19, [sp, #48]
+			0xD65F03C0),
+		// setSceneFrozen(_:)
+		cpuOnly(0x2051E6AD4, "c29e59e30cc71bd9dad5f181efee5ef24cb6591160715a1ef5c3e63e79fe71d9", 0x2053FAB1C,
+			[]uint32{0xD503237F, 0xD100C3FF, 0xA9014FF4, 0xA9027BFD, 0x910083FD}, // pacibsp; sub sp, sp, #48; stp x20, x19, [sp, #16]; stp x29, x30, [sp, #32]; add x29, sp, #32
+			0xD65F03C0),
+		// executeOverrides(for:)
+		cpuOnly(0x2051E6D68, "6478a3609ed69d9915c828cfe931897da6ed4e2fd6f461b897c2683dc1e71500", 0x2053FAB34,
+			[]uint32{0xD503237F, 0xD10103FF, 0xA90157F6, 0xA9024FF4, 0xA9037BFD}, // pacibsp; sub sp, sp, #64; stp x22, x21, [sp, #16]; stp x20, x19, [sp, #32]; stp x29, x30, [sp, #48]
+			0xD65F03C0),
+	} {
+		p = append(p, c...)
+	}
+	return p
 }
 
 // The same two patches for the QuartzCore of watchOS 27.2 (24S118, Watch7,1). The words this

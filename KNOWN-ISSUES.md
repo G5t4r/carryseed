@@ -18,9 +18,11 @@ iTunes Store.
 Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
-**Do not start, need Metal or ARKit**: Apple Vision Pro, Games, Weather (and its widget), Measure.
-Weather opens, asks for Location Services and then closes: its animated sky (VFX.framework) needs
-a Metal device.
+Weather opens and shows its cities over a plain sky gradient: the animated sky
+(VFX.framework) needs a Metal device, so without a GPU it is left out. Its widget says "Weather
+Unavailable".
+
+**Do not start, need Metal or ARKit**: Apple Vision Pro, Games, Measure.
 
 Also known:
 

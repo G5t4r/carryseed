@@ -509,3 +509,23 @@ func TestMacCodePatchesAppliedAndNotRestored(t *testing.T) {
 		t.Fatal("saveAppsRestore wrote apps restore file for non-GPU-restorable macOS cache")
 	}
 }
+
+func TestAdrpMatchesHandEncoded(t *testing.T) {
+	// The hand-encoded renderer tests above: adrp x9 at 0x1BBD22E30 and 0x222D74AF8.
+	for _, c := range []struct {
+		at   uint64
+		want uint32
+	}{{0x1BBD22E30, 0xF0E42EE9}, {0x222D74AF8, 0xB0B0AC69}, {0x2051E8F9C, 0xB0BF88C9}} {
+		if got := adrp(c.at, 9, rendererWord); got != c.want {
+			t.Errorf("adrp at %#x = %#x, want %#x", c.at, got, c.want)
+		}
+	}
+}
+
+func TestWeatherSkyPatchesFitPadding(t *testing.T) {
+	for _, p := range weatherSkyPatches() {
+		if p.addr >= 0x2053FAA88 && p.addr+4*uint64(len(p.words)) > 0x2053FB000 {
+			t.Errorf("patch at %#x runs past WeatherUI's padding", p.addr)
+		}
+	}
+}
