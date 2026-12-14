@@ -706,6 +706,8 @@ private var webPanelURL: URL? {
 private let projectLinks: [(String, String)] = [
     ("Website", "https://carryseed.com/"),
     ("Report an Issue", "https://github.com/everettjf/carryseed/issues"),
+    ("Telegram", "https://t.me/carryseed"),
+    ("Discord", "https://discord.gg/qBrwsf8aF3"),
     ("iDroid (upstream)", "https://github.com/tiann/iDroid"),
 ]
 

@@ -10,7 +10,9 @@
   <a href="#getting-started">Getting started</a> ·
   <a href="PLAN.md">Plan and roadmap (Chinese)</a> ·
   <a href="KNOWN-ISSUES.md">Known issues</a> ·
-  <a href="tools/mac-panel/README.md">mac-panel</a>
+  <a href="tools/mac-panel/README.md">mac-panel</a> ·
+  <a href="https://t.me/carryseed">Telegram</a> ·
+  <a href="https://discord.gg/qBrwsf8aF3">Discord</a>
 </p>
 
 ---
