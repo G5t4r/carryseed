@@ -403,7 +403,20 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 - [ ] 用 `ikernel` 的 `--guest-env` 给指定进程注入动态库（`DYLD_INSERT_LIBRARIES`），临时签名即可。
 - [ ] 最小加载器：按 App 标识符过滤，从固定目录加载插件，约定一个简单的 hook 写法。
+- [x] 验证原理（2026-12-13）：`ikernel` 已替 AMFI 回答 dyld"全部允许"（`kernel/bsd.cpp` 的 `__mac_syscall` AMFI 90），`--only Calculator --guest-env DYLD_INSERT_LIBRARIES=...` 把一个临时签名的测试库注入了系统计算器，构造函数成功执行。
 - [ ] 两三个教学示例：改状态栏文字、拦截一个方法并打日志、给某个 App 加一个按钮。
+- [ ] 默认关闭，用户明确打开才注入（参数或开关文件）；只对被注入的进程放宽 `csops` 报的签名状态，其他进程不变。
+- [ ] 安全模式：SpringBoard 带着插件连续崩溃时自动停用注入，并告诉用户是哪个插件。
+- [ ] 安装入口：插件也能拖进 mac-panel 窗口安装，复用 IPA 的安装通道；装完不必重启 iOS。
+- 参考：上游 [tiann/iDroid#1381](https://github.com/tiann/iDroid/pull/1381)（未合并）把整套越狱生态搬进 iDroid：Procursus rootless bootstrap（`/var/jb`，dpkg/apt）、Sileo 包管理器、ElleKit 注入，Sileo 的特权操作经套接字交给 `idroid-installd` 代办（`LOCAL_PEERPID` 验证调用者），内核支持 `#!` 脚本，连续崩溃进安全模式。原理与本节相同，规模大得多；上面"默认关闭""只放宽被注入进程""安全模式"三点借鉴自它。
+
+### 0.3.0（待定）越狱生态兼容
+
+在 0.2.0 的加载器之上，评估是否兼容现有越狱生态，让已有的 rootless tweak 和 .deb 包能直接用。
+
+- [ ] 许可证审查：Procursus 各包、Sileo、ElleKit 的许可证是否与 GPL-3.0 兼容；只在构建或首次运行时下载，二进制不进仓库。
+- [ ] 跟进上游 #1381 的进展；若上游合并，按需挑选与 Mac 相关的部分（内核的 `LOCAL_PEERPID`、`#!` 脚本执行、`/var/jb` 的文件归属），Android 专用部分不取。
+- [ ] 默认软件源只放开源源，不预置商业 tweak 源。
 - 边界：只在本环境内使用；不收录针对真机的漏洞利用；不搬运现成的越狱工具，除非其许可证与 GPL-3.0 兼容并注明来源。
 
 ### 贯穿各版本
