@@ -704,7 +704,7 @@ private var webPanelURL: URL? {
 
 // The project's pages, in Settings and the Help menu.
 private let projectLinks: [(String, String)] = [
-    ("Website", "https://everettjf.github.io/carryseed/"),
+    ("Website", "https://carryseed.com/"),
     ("Report an Issue", "https://github.com/everettjf/carryseed/issues"),
     ("iDroid (upstream)", "https://github.com/tiann/iDroid"),
 ]

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://everettjf.github.io/carryseed/">Website</a> ·
+  <a href="https://carryseed.com/">Website</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="PLAN.md">Plan and roadmap (Chinese)</a> ·
   <a href="KNOWN-ISSUES.md">Known issues</a> ·
