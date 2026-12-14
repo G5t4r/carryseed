@@ -99,6 +99,17 @@ m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 m.set_time_zone(sys.argv[1])' "$ZONE" || echo "time zone $ZONE not applied" >&2
 fi
 
+# The lock screen, as the phone has it: iOS starts at it, the side button (the Mac app's Lock)
+# locks and turns the screen off, and Auto-Lock does after a while. iDroid leaves none
+# (fwprep data: SpringBoard's SBDontLockEver as a managed preference); IDROID_LOCKSCREEN=0
+# keeps it that way. Removed at every boot, for a Data volume made before.
+if [ "${IDROID_LOCKSCREEN:-1}" != 0 ]; then
+  rm -f "$ROOT_DIR/private/var/Managed Preferences/mobile/com.apple.springboard.plist"
+fi
+
+# iOS's volume, for the Mac app: ikernel's volume link (beside the root) on TCP 27045.
+python3 -I /opt/idroid/docker/volume-relay.py "$DATA/volume.sock" 27045 &
+
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
 # Core Animation's asynchronous layer path races the CPU renderer and SpringBoard
 # restarts now and then; the Android app passes the same (app/.../Kernel.java).

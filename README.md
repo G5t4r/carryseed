@@ -63,7 +63,9 @@ work.
 ## Getting started
 
 You need an Apple Silicon Mac with macOS 13 or later (16 GB of memory recommended) and about 40 GB
-of free disk.
+of free disk. **No need to turn off SIP** (System Integrity Protection), no kernel extensions and no
+administrator password: Carryseed is an ordinary app, running iOS in a virtual machine through
+Apple's own Virtualization framework.
 
 **1. Install Carryseed** with [Homebrew](https://brew.sh/), or download it from the
 [latest release](https://github.com/everettjf/carryseed/releases/latest) and move it to

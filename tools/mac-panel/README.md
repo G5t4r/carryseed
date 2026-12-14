@@ -39,6 +39,7 @@ IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
 | --- | --- | --- |
 | `IDROID_PANEL_PORT` | `27042` | Display and input on `127.0.0.1` |
 | `IDROID_AUDIO_PORT` | `27043` | Speaker PCM on `127.0.0.1` |
+| `IDROID_VOLUME_PORT` | `27045` | iOS's volume level (the speaker sound is sent at full scale) on `127.0.0.1` |
 | `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for setup progress, battery settings and IPA installation |
 | `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 

@@ -31,13 +31,15 @@ the phone screen automatically. Later starts reuse the prepared system.
 | Scroll | Scroll |
 | Typing | The keyboard, including Command-C/V/A |
 | Shift-Command-H | Home |
-| Command-L | Side button |
-| Command-Up / Command-Down | Volume |
+| Command-L | Side button: lock, and turn the screen off |
+| Click on a screen that is off | Wake it, as the side button does |
+| Command-Up / Command-Down | Volume (the level shows at the left edge) |
 | Command-O | Install an app |
 | Command-comma | Settings (battery level and charging) |
 
-The Device button at the right of the title bar has the same commands. The screen does not lock
-by default. iOS takes the Mac's time zone from the Mac app.
+The toolbar has the same commands. iOS starts at its Lock Screen: swipe up from the bottom to
+open it (there is no passcode). The volume is iOS's own: the buttons and Control Center set the
+level of the sound you hear. iOS takes the Mac's time zone from the Mac app.
 
 ## Install an app
 

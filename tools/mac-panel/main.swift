@@ -16,6 +16,7 @@ private let touchMagic: UInt32 = 0x43544449   // IDTC
 private let wheelMagic: UInt32 = 0x52434449   // IDCR
 private let keyMagic: UInt32 = 0x594b4449     // IDKY
 private let audioMagic: UInt32 = 0x55414449   // IDAU
+private let volumeMagic: UInt32 = 0x4C564449  // IDVL
 
 private func port(_ name: String, default fallback: UInt16) -> UInt16 {
     guard let value = ProcessInfo.processInfo.environment[name] else { return fallback }
@@ -326,16 +327,56 @@ private final class AudioBuffer {
     }
 }
 
-private final class AudioLink {
+private final class AudioLink: @unchecked Sendable {
     private let port: UInt16
+    private let volumePort: UInt16
     private let queue = DispatchQueue(label: "mac-panel.audio", qos: .userInitiated)
+    private let volumeQueue = DispatchQueue(label: "mac-panel.volume", qos: .userInitiated)
+    // iOS's volume (0..1) and the engine playing now, which it sets the level of.
+    private let lock = NSLock()
+    private var volume: Float = 1
+    private var engine: AVAudioEngine?
+    // Each change of iOS's volume after the first record of a connection (which says what it is).
+    var changed: (@Sendable (Float) -> Void)?
 
-    init(port: UInt16) {
+    init(port: UInt16, volumePort: UInt16) {
         self.port = port
+        self.volumePort = volumePort
     }
 
     func start() {
         queue.async { self.run() }
+        volumeQueue.async { self.followVolume() }
+    }
+
+    // ikernel's volume link: 8-byte records, u32 'IDVL' and f32 0..1, the latest one first and
+    // one each time iOS's volume changes (its buttons, Control Center). iOS's speaker sends its
+    // sound at full scale, as a phone's does to its amplifier; the level is applied here.
+    private func followVolume() {
+        if let fd = connectLoopback(volumePort) {
+            var record = [UInt8](repeating: 0, count: 8)
+            var first = true
+            while readExactly(fd, into: &record, count: 8) {
+                let magic = UInt32(record[0]) | UInt32(record[1]) << 8 | UInt32(record[2]) << 16 | UInt32(record[3]) << 24
+                let bits = UInt32(record[4]) | UInt32(record[5]) << 8 | UInt32(record[6]) << 16 | UInt32(record[7]) << 24
+                let level = Float(bitPattern: bits)
+                guard magic == volumeMagic, level.isFinite else { break }
+                let clamped = min(max(level, 0), 1)
+                setVolume(clamped)
+                if !first { changed?(clamped) }
+                first = false
+            }
+            close(fd)
+        }
+        volumeQueue.asyncAfter(deadline: .now() + 1) { self.followVolume() }
+    }
+
+    private func setVolume(_ level: Float) {
+        lock.lock()
+        volume = level
+        let engine = self.engine
+        lock.unlock()
+        engine?.mainMixerNode.outputVolume = level
     }
 
     private func run() {
@@ -390,7 +431,16 @@ private final class AudioLink {
             fputs("Audio output could not start: \(error)\n", stderr)
             return
         }
-        defer { engine.stop() }
+        lock.lock()
+        self.engine = engine
+        engine.mainMixerNode.outputVolume = volume
+        lock.unlock()
+        defer {
+            lock.lock()
+            self.engine = nil
+            lock.unlock()
+            engine.stop()
+        }
 
         let samples = UnsafeMutablePointer<Int16>.allocate(capacity: buffer.samplesPerChunk)
         defer { samples.deallocate() }
@@ -440,6 +490,70 @@ private func column(_ views: [NSView], spacing: CGFloat = 12) -> NSStackView {
 }
 
 // Status overlays leave the entire display available for touch and scroll events.
+// iOS's volume as its buttons or Control Center change it, beside the volume buttons. iOS's
+// own indicator is drawn with effects the CPU renderer does not have, so it does not show.
+private final class VolumeIndicator: NSView {
+    private let fill = CALayer()
+    private let track = CALayer()
+    private let icon = NSImageView()
+    private var hideWork: DispatchWorkItem?
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0.08, alpha: 0.82).cgColor
+        layer?.cornerRadius = 17
+        layer?.cornerCurve = .continuous
+        track.backgroundColor = NSColor(white: 1, alpha: 0.22).cgColor
+        track.cornerRadius = 4
+        fill.backgroundColor = NSColor.white.cgColor
+        fill.cornerRadius = 4
+        layer?.addSublayer(track)
+        track.addSublayer(fill)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.contentTintColor = .white
+        addSubview(icon)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 34),
+            heightAnchor.constraint(equalToConstant: 150),
+            icon.centerXAnchor.constraint(equalTo: centerXAnchor),
+            icon.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+        ])
+        alphaValue = 0
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ level: Float) {
+        let symbol = level == 0 ? "speaker.slash.fill" : level < 0.34 ? "speaker.wave.1.fill"
+            : level < 0.67 ? "speaker.wave.2.fill" : "speaker.wave.3.fill"
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Volume")?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        setAccessibilityValue("\(Int((level * 100).rounded())) %")
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.12)
+        let bar = CGRect(x: 13, y: 34, width: 8, height: bounds.height - 46)
+        track.frame = bar
+        fill.frame = CGRect(x: 0, y: 0, width: bar.width, height: bar.height * CGFloat(level))
+        CATransaction.commit()
+        isHidden = false
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; animator().alphaValue = 1 }
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; self.animator().alphaValue = 0 },
+                                                completionHandler: { [weak self] in
+                                                    if self?.alphaValue == 0 { self?.isHidden = true }
+                                                })
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+    }
+}
+
 private final class Banner: NSView {
     let label = NSTextField(wrappingLabelWithString: "")
 
@@ -776,6 +890,7 @@ private final class SetupView: NSView {
 }
 
 private final class PanelView: NSView {
+    var wake: (() -> Bool)?  // true: the click woke a screen that was off, and is spent
     private struct Gesture {
         let session: UInt64
         let pinch: Bool
@@ -796,6 +911,7 @@ private final class PanelView: NSView {
     let installStatus = Banner()
     let confirmation = Banner()
     let hud = Banner()
+    let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
     private let setup = SetupView()
     var acceptingDrops = true
@@ -844,6 +960,13 @@ private final class PanelView: NSView {
         dropTarget.layer?.borderWidth = 3
         dropTarget.layer?.cornerRadius = 22
         dropTarget.label.font = .systemFont(ofSize: 20, weight: .semibold)
+        addSubview(volume)
+        NSLayoutConstraint.activate([
+            volume.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            // Beside the volume buttons, about a third of the way down the phone's side.
+            NSLayoutConstraint(item: volume, attribute: .centerY, relatedBy: .equal, toItem: self,
+                               attribute: .bottom, multiplier: 0.36, constant: 0),
+        ])
         for banner in [hud, installStatus, confirmation, dropTarget] {
             addSubview(banner)
             banner.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
@@ -1001,6 +1124,8 @@ private final class PanelView: NSView {
     var pinchDrags = false
 
     override func mouseDown(with event: NSEvent) {
+        // A click on a screen that is off wakes it, as the side button does.
+        if wake?() == true { return }
         guard let session, let point = position(event, clamp: false) else { return }
         // Option as the event has it, or as this window's own key events left it.
         let pinch = pinchDrags || event.modifierFlags.contains(.option)
@@ -1081,7 +1206,8 @@ private final class PanelView: NSView {
 private var webPanelURL: URL? {
     let guest = GuestVM.shared
     if guest.enabled {
-        guard guest.running, let port = guest.ports.last else { return nil }
+        guard guest.running, guest.ports.count == 4 else { return nil }
+        let port = guest.ports[2]
         return URL(string: "http://127.0.0.1:\(port)")
     }
     guard let port = UInt16(ProcessInfo.processInfo.environment["IDROID_WEB_PORT"] ?? "8080"),
@@ -1587,6 +1713,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
+        view.wake = { [weak self] in
+            guard let self, self.wasDark, self.view.session != nil else { return false }
+            self.press(0x30)
+            return true
+        }
         updateVisibility()
         scheduleDisplay(hz: 0)
         if vm.enabled {
@@ -1594,15 +1725,19 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             vm.start()
         } else {
             connect(panelPort: port("IDROID_PANEL_PORT", default: 27042),
-                    audioPort: port("IDROID_AUDIO_PORT", default: 27043))
+                    audioPort: port("IDROID_AUDIO_PORT", default: 27043),
+                    volumePort: port("IDROID_VOLUME_PORT", default: 27045))
         }
         updates.checkAtLaunch()
     }
 
-    private func connect(panelPort: UInt16, audioPort: UInt16) {
+    private func connect(panelPort: UInt16, audioPort: UInt16, volumePort: UInt16) {
         if audio == nil {
             panel.port = panelPort
-            audio = AudioLink(port: audioPort)
+            audio = AudioLink(port: audioPort, volumePort: volumePort)
+            audio?.changed = { [weak self] level in
+                DispatchQueue.main.async { self?.view.volume.show(level) }
+            }
             audio?.start()
             timeZone.start()
         } else {
@@ -1613,8 +1748,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func vmChanged() {
         view.showSetup(false)
-        if vm.running, vm.ports.count == 3 {
-            connect(panelPort: vm.ports[0], audioPort: vm.ports[1])
+        if vm.running, vm.ports.count == 4 {
+            connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3])
         } else {
             panel.setVisible(false)
         }
@@ -2037,7 +2172,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func pressButton(_ sender: Any) {
-        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0
+        press((sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0)
+    }
+
+    private func press(_ tag: Int) {
         if tag == 0x40 {
             view.homeSwipe()
             return

@@ -55,7 +55,7 @@ tools/mac-panel/build.sh
 
 Linux boots directly from the read-only ext4 root on vda. A sparse 64 GiB vdb
 holds /data. The app binds ephemeral IPv4 loopback ports for the display, audio
-and web links. VSOCK connects them to guest ports 27042, 27043 and 8080, where
+and web links. VSOCK connects them to guest ports 27042, 27043, 8080 and 27045 (iOS's volume), where
 `vm/vsock-relay` connects each to the service. Both relays copy each direction on its own
 thread, so the display stream never delays touches and keys. (The app does not dial the
 VM's NAT address: macOS Local Network privacy refuses that without a prompt.)

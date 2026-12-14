@@ -218,7 +218,7 @@ final class GuestVM: NSObject, @MainActor VZVirtualMachineDelegate {
                             throw CocoaError(.featureUnsupported)
                         }
                         if bridges.isEmpty {
-                            bridges = try [27042, 27043, 8080].map { try PortBridge(guestPort: $0) }
+                            bridges = try [27042, 27043, 8080, 27045].map { try PortBridge(guestPort: $0) }
                         }
                         for bridge in bridges { bridge.device = device }
                         report("Running")
