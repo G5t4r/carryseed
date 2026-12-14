@@ -62,18 +62,34 @@ work.
 ## Getting started
 
 You need an Apple Silicon Mac with Xcode, a Docker runtime with at least 8 GB of memory given to
-its VM (12 GB recommended), and about 40 GB of free disk. In short:
+its VM (12 GB recommended), and about 40 GB of free disk.
+
+**1. Install the Mac app** with [Homebrew](https://brew.sh/), or download it from the
+[latest release](https://github.com/everettjf/carryseed/releases/latest). It is signed and notarized,
+and tells you when a new version is out.
 
 ```sh
+brew install --cask everettjf/tap/carryseed
+```
+
+**2. Start iOS** in Docker from a clone of this repository:
+
+```sh
+git clone https://github.com/everettjf/carryseed.git && cd carryseed
 scripts/build-dns.sh && scripts/build-audio.sh && scripts/build-installer.sh
 cp docker/compose.guest.yml docker-compose.override.yml
 docker compose up --build -d
-tools/mac-panel/build.sh && open build/mac-panel/Carryseed.app
 ```
+
+**3. Open Carryseed** from Applications.
 
 The first start downloads the firmware (~11 GB) from Apple's servers and sets up iOS, which takes
 several minutes. The [user guide](docs/user-guide.md) explains each step, the controls, installing
-apps and what to do when something goes wrong.
+apps and what to do when something goes wrong. To build the Mac app yourself:
+`tools/mac-panel/build.sh && open build/mac-panel/Carryseed.app`.
+
+If Carryseed is useful to you, please ⭐ [star it on GitHub](https://github.com/everettjf/carryseed):
+it helps others find the project.
 
 ## Roadmap
 

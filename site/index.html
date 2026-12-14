@@ -46,6 +46,8 @@
       font: bold clamp(4rem, 13vw, 8rem)/1 Georgia, serif;
       letter-spacing: -.065em;
     }
+    a.star { display: inline-block; padding: .35em .9em; border-radius: 999px; background: var(--accent); color: var(--paper); text-decoration: none; }
+    a.star:hover { filter: brightness(1.1); }
     h1 img { width: .8em; height: .8em; }
     header p { font-size: clamp(1.25rem, 2.8vw, 1.65rem); line-height: 1.4; max-width: 34em; }
     nav { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; font-weight: 600; }
@@ -90,7 +92,7 @@
     <nav aria-label="Quick links">
       <a href="#getting-started">Getting started</a>
       <a href="#roadmap">Roadmap</a>
-      <a href="https://github.com/everettjf/carryseed">GitHub</a>
+      <a class="star" href="https://github.com/everettjf/carryseed">★ Star on GitHub</a>
       <a href="https://t.me/carryseed">Telegram</a>
       <a href="https://discord.gg/qBrwsf8aF3">Discord</a>
     </nav>
@@ -132,14 +134,22 @@
       <div>
         <p>You’ll need an Apple Silicon Mac, Xcode or its Command Line Tools, about 40 GB of free disk
           space and a Docker runtime with at least 8 GB of memory assigned to its VM (12 GB recommended).</p>
-        <p><strong>1. Build and start iOS.</strong> From the repository root, run</p>
-        <pre><code>docker compose up --build</code></pre>
+        <p><strong>1. Install the Mac app</strong> with <a href="https://brew.sh/">Homebrew</a>:</p>
+        <pre><code>brew install --cask everettjf/tap/carryseed</code></pre>
+        <p>Or download <code>Carryseed-VERSION-macos.zip</code> from the
+          <a href="https://github.com/everettjf/carryseed/releases/latest">latest release</a> and move
+          Carryseed.app to Applications. The app is signed and notarized by Apple, and tells you when a
+          new version is out.</p>
+        <p><strong>2. Start iOS.</strong> Get the source and start the Carryseed service in Docker:</p>
+        <pre><code>git clone https://github.com/everettjf/carryseed.git
+cd carryseed
+docker compose up --build</code></pre>
         <p>Carryseed includes no Apple software. On first start, the container downloads about 11 GB
           of firmware directly from Apple into a Docker volume. The download can resume if interrupted.
           Preparing the firmware and setting up iOS takes a few minutes.</p>
-        <p><strong>2. Build and open the Mac app.</strong> In another terminal at the repository root, run</p>
-        <pre><code>tools/mac-panel/build.sh
-open build/mac-panel/Carryseed.app</code></pre>
+        <p><strong>3. Open Carryseed</strong> from Applications. It connects to the service and shows
+          iOS as soon as it has booted. The <a href="https://github.com/everettjf/carryseed/blob/main/docs/user-guide.md">user guide</a>
+          covers installing apps and what to do when something goes wrong.</p>
         <p>Networking, sound and app installation rely on helpers that run inside iOS.
           Building those helpers requires the iOS SDK.</p>
       </div>
@@ -153,6 +163,16 @@ open build/mac-panel/Carryseed.app</code></pre>
           <tr><th scope="row">0.2.x</th><td>Load plugins into apps to learn how tweaks work</td></tr>
         </tbody>
       </table>
+    </section>
+    <section id="star">
+      <h2>Support Carryseed</h2>
+      <div>
+        <p>If Carryseed is useful or interesting to you, please give it a star on GitHub. Stars help
+          others find the project and keep it going.</p>
+        <p><a class="star" href="https://github.com/everettjf/carryseed">★ Star Carryseed on GitHub</a></p>
+        <p>Questions and ideas are welcome on <a href="https://t.me/carryseed">Telegram</a> and
+          <a href="https://discord.gg/qBrwsf8aF3">Discord</a>.</p>
+      </div>
     </section>
     <section>
       <h2>Links</h2>

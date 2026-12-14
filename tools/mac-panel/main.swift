@@ -1008,6 +1008,110 @@ private final class Settings: NSObject {
 // Tells the container the Mac's time zone (POST /api/timezone), so iOS's clock is the Mac's:
 // at launch, again when the Mac's zone changes, and every 10 s until the web panel answers
 // (the container may start after the app). The container keeps it for the next boot.
+// Looks for a newer release on GitHub: at launch (at most once a day, quietly) and from the
+// app menu's Check for Updates… (always, with an answer either way). A newer version offers its
+// release page; Homebrew users update with `brew upgrade --cask carryseed`.
+@MainActor
+private final class UpdateChecker {
+    private struct Release: Decodable {
+        let tagName: String
+        let htmlURL: String
+        let draft: Bool
+        let prerelease: Bool
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name", htmlURL = "html_url", draft, prerelease
+        }
+    }
+
+    private let latestURL = URL(string: "https://api.github.com/repos/everettjf/carryseed/releases/latest")!
+    private let lastCheckKey = "UpdateLastCheck"
+    private let skippedKey = "UpdateSkippedVersion"
+    private var checking = false
+
+    static var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    /// Numeric comparison of dotted versions, ignoring a leading "v": 0.10.0 > 0.9.1.
+    static func isNewer(_ candidate: String, than current: String) -> Bool {
+        func parts(_ v: String) -> [Int] {
+            let trimmed = v.hasPrefix("v") ? String(v.dropFirst()) : v
+            return trimmed.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
+        }
+        let a = parts(candidate), b = parts(current)
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return false
+    }
+
+    func checkAtLaunch() {
+        let defaults = UserDefaults.standard
+        if let last = defaults.object(forKey: lastCheckKey) as? Date, Date().timeIntervalSince(last) < 86_400 {
+            return
+        }
+        check(userInitiated: false)
+    }
+
+    func check(userInitiated: Bool) {
+        guard !checking else { return }
+        checking = true
+        var request = URLRequest(url: latestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Carryseed/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let release = (response as? HTTPURLResponse)?.statusCode == 200
+                ? data.flatMap { try? JSONDecoder().decode(Release.self, from: $0) } : nil
+            DispatchQueue.main.async { self.finish(release, userInitiated: userInitiated) }
+        }.resume()
+    }
+
+    private func finish(_ release: Release?, userInitiated: Bool) {
+        checking = false
+        let defaults = UserDefaults.standard
+        guard let release, !release.draft, !release.prerelease else {
+            if userInitiated { inform("Couldn’t check for updates",
+                                      "GitHub could not be reached. Try again later.") }
+            return
+        }
+        defaults.set(Date(), forKey: lastCheckKey)
+        let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
+        let current = Self.currentVersion
+        guard Self.isNewer(version, than: current) else {
+            if userInitiated { inform("Carryseed is up to date",
+                                      "Version \(current) is the newest version available.") }
+            return
+        }
+        if !userInitiated, defaults.string(forKey: skippedKey) == version { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Carryseed \(version) is available"
+        alert.informativeText = "You have version \(current). Download the new version from its release page, "
+            + "or if you installed with Homebrew, run:\n\nbrew upgrade --cask carryseed"
+        alert.icon = NSApp.applicationIconImage
+        alert.addButton(withTitle: "Download")
+        alert.addButton(withTitle: "Later")
+        if !userInitiated { alert.addButton(withTitle: "Skip This Version") }
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            if let url = URL(string: release.htmlURL) { NSWorkspace.shared.open(url) }
+        case .alertThirdButtonReturn:
+            defaults.set(version, forKey: skippedKey)
+        default:
+            break
+        }
+    }
+
+    private func inform(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.icon = NSApp.applicationIconImage
+        alert.runModal()
+    }
+}
+
 @MainActor
 private final class TimeZoneSync {
     private var sent: String?
@@ -1052,6 +1156,7 @@ private final class TimeZoneSync {
 @MainActor
 private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate {
     private let timeZone = TimeZoneSync()
+    private let updates = UpdateChecker()
     private let panel: PanelLink
     private let audio: AudioLink
     private let view: PanelView
@@ -1123,7 +1228,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         scheduleDisplay(hz: 0)
         audio.start()
         timeZone.start()
+        updates.checkAtLaunch()
     }
+
+    @objc private func checkForUpdates() { updates.check(userInitiated: true) }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -1447,6 +1555,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let app = menu("Carryseed")
         app.addItem(withTitle: "About Carryseed", action: #selector(showAbout), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
