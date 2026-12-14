@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+FROM carryseed-guest
+RUN apt-get update -qq && apt-get install -y --no-install-recommends \
+      busybox procps diffutils socat e2fsprogs iproute2 util-linux mount \
+    && rm -rf /var/lib/apt/lists/* \
+    && busybox --list | grep -qx udhcpc \
+    && busybox --list | grep -qx poweroff \
+    && socat -hh | grep -i vsock-listen
+COPY vm/init /sbin/carryseed-init
+COPY vm/udhcpc /sbin/carryseed-dhcp
+COPY vm/vsock-relay /sbin/carryseed-vsock-relay
+RUN chmod 755 /sbin/carryseed-init /sbin/carryseed-dhcp /sbin/carryseed-vsock-relay

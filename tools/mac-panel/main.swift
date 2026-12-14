@@ -102,7 +102,8 @@ private final class PanelLink {
         var refreshHz: UInt32 = 0
     }
 
-    private let port: UInt16
+    // Assigned once before the first setVisible(true).
+    var port: UInt16 = 0
     private let queue = DispatchQueue(label: "mac-panel.display", qos: .userInitiated)
     private let lock = NSLock()
     private var visible = false
@@ -111,10 +112,6 @@ private final class PanelLink {
     private var socket: Int32?
     private var snapshot = Snapshot()
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-
-    init(port: UInt16) {
-        self.port = port
-    }
 
     func setVisible(_ value: Bool) {
         lock.lock()
@@ -495,7 +492,7 @@ private final class SetupView: NSView {
         Device(name: "Apple Watch", symbol: "applewatch"),
     ]
     private enum State: Equatable {
-        case starting, setup(Int), offline
+        case starting, setup(Int), offline, unresponsive
     }
 
     private let command = "docker compose up -d"
@@ -537,7 +534,8 @@ private final class SetupView: NSView {
             return
         }
 
-        render(.starting)
+        let vm = GuestVM.shared
+        render(vm.enabled ? .setup(vm.state == "Pending" ? -2 : -1) : .starting)
         guard let url = webPanelURL?.appendingPathComponent("api/setup") else { return }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
         polling = Task { [weak self] in
@@ -552,7 +550,9 @@ private final class SetupView: NSView {
                     lastSuccess = clock.now
                     self?.update(status)
                 } else if clock.now - lastSuccess > .seconds(5) {
-                    self?.render(.offline)
+                    if !vm.enabled { self?.render(.offline) }
+                    else if clock.now - lastSuccess > .seconds(45) { self?.render(.unresponsive) }
+                    else { self?.render(.setup(-1)) }
                 }
                 try? await clock.sleep(until: next)
             }
@@ -608,8 +608,11 @@ private final class SetupView: NSView {
         switch newState {
         case .starting:
             stack.addArrangedSubview(NSStackView(views: [spinner(), title("Starting iOS…")]))
-        case .setup(let step):
-            add(title("Setting up Carryseed"))
+        case .setup, .unresponsive:
+            let step: Int
+            if case .setup(let current) = newState { step = current } else { step = -1 }
+            let error = newState == .unresponsive ? "Linux hasn’t answered for 45 seconds. Carryseed will keep trying." : GuestVM.shared.failure
+            add(title(error == nil ? "Setting up Carryseed" : "Linux unavailable"))
             let heading = NSTextField(labelWithString: "Device")
             heading.font = .systemFont(ofSize: 13, weight: .semibold)
             let grid = column([heading], spacing: 8)
@@ -625,13 +628,18 @@ private final class SetupView: NSView {
             let steps = column([], spacing: 10)
             steps.alignment = .leading
             add(steps)
-            let labels = ["Download iOS firmware from Apple", "Prepare iOS", "First boot"]
-            for (index, text) in labels.enumerated() {
+            let vm = GuestVM.shared
+            let labels = (vm.enabled ? ["Start Linux"] : []) + ["Download iOS firmware from Apple", "Prepare iOS", "First boot"]
+            for (offset, text) in labels.enumerated() {
+                let index = offset - (vm.enabled ? 1 : 0)
+                let failed = index == -1 && error != nil
                 let done = step > index
                 let icon = symbol(done ? "checkmark.circle.fill" : "circle", size: 15,
                                   color: done ? .systemGreen : .tertiaryLabelColor)
                 icon.setAccessibilityLabel(done ? "Completed" : "Pending")
-                let mark: NSView = step == index ? spinner() : icon
+                let mark: NSView = failed ? symbol("xmark.circle.fill", size: 15, color: .systemRed)
+                    : step == index ? spinner() : icon
+                if failed { mark.setAccessibilityLabel("Failed") }
                 mark.widthAnchor.constraint(equalToConstant: 16).isActive = true
                 let label = NSTextField(wrappingLabelWithString: text)
                 label.font = .systemFont(ofSize: 12, weight: step == index ? .semibold : .regular)
@@ -648,6 +656,14 @@ private final class SetupView: NSView {
                     details.widthAnchor.constraint(equalTo: steps.widthAnchor).isActive = true
                     progress.widthAnchor.constraint(equalTo: details.widthAnchor, constant: -24).isActive = true
                 }
+            }
+            if let error {
+                add(NSTextField(wrappingLabelWithString: error))
+                stack.addArrangedSubview(NSStackView(views: [
+                    NSButton(title: "Restart", target: vm, action: #selector(GuestVM.restart)),
+                    NSButton(title: "Show Log", target: vm, action: #selector(GuestVM.showLog)),
+                ]))
+                return
             }
             let note = NSTextField(wrappingLabelWithString:
                 "The first setup downloads about 11 GB and takes a while. Later starts take seconds.")
@@ -780,7 +796,6 @@ private final class PanelView: NSView {
     let installStatus = Banner()
     let confirmation = Banner()
     let hud = Banner()
-    let host: String
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
     private let setup = SetupView()
     var acceptingDrops = true
@@ -811,9 +826,8 @@ private final class PanelView: NSView {
         return dropIPA?(file) == true
     }
 
-    init(link: PanelLink, port: UInt16) {
+    init(link: PanelLink) {
         self.link = link
-        host = "127.0.0.1:\(port)"
         super.init(frame: .zero)
         setAccessibilityLabel("iOS display")
         wantsLayer = true
@@ -1063,7 +1077,13 @@ private final class PanelView: NSView {
     }
 }
 
+@MainActor
 private var webPanelURL: URL? {
+    let guest = GuestVM.shared
+    if guest.enabled {
+        guard guest.running, let port = guest.ports.last else { return nil }
+        return URL(string: "http://127.0.0.1:\(port)")
+    }
     guard let port = UInt16(ProcessInfo.processInfo.environment["IDROID_WEB_PORT"] ?? "8080"),
           port != 0 else { return nil }
     return URL(string: "http://127.0.0.1:\(port)")
@@ -1109,15 +1129,45 @@ private final class Settings: NSObject {
     private let status = NSTextField(wrappingLabelWithString: "")
     private var busy = false
 
-    init(host: String) {
+    private let vm = GuestVM.shared
+    private let vmStatus = NSTextField(labelWithString: "")
+    private let host = NSTextField(labelWithString: "")
+    private let diskSize = NSTextField(labelWithString: "")
+    private let reset = NSButton(title: "Reset iOS…", target: nil, action: nil)
+
+    override init() {
         super.init()
         tabs.tabStyle = .toolbar
         tabs.transitionOptions = .crossfade
-        let general = grid([
+        let external = NSButton(checkboxWithTitle: "Use an external Carryseed service (Docker)",
+                                target: self, action: #selector(changeMode))
+        external.state = vm.enabled ? .off : .on
+        external.isEnabled = vm.bundled && !vm.forcedExternal
+        var rows: [[NSView]] = [
+            [NSTextField(labelWithString: "Mode:"), NSTextField(labelWithString:
+                vm.enabled ? "Built-in Linux" : "External service")],
+            [NSGridCell.emptyContentView, external],
             [NSTextField(labelWithString: "Status:"), connection],
-            [NSTextField(labelWithString: "Panel host:"), NSTextField(labelWithString: host)],
-        ])
-        addTab("General", symbol: "gearshape", content: general, height: 120)
+            [NSTextField(labelWithString: "Panel host:"), host],
+        ]
+        if vm.bundled {
+            let path = NSTextField(wrappingLabelWithString: (vm.disk.path as NSString).abbreviatingWithTildeInPath)
+            path.isSelectable = true
+            path.widthAnchor.constraint(equalToConstant: 295).isActive = true
+            reset.target = self
+            reset.action = #selector(resetIOS)
+            let reveal = NSButton(title: "Show in Finder", target: self, action: #selector(showDisk))
+            rows += [
+                [NSTextField(labelWithString: "Linux:"), vmStatus],
+                [NSTextField(labelWithString: "CPUs:"), resource("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange)],
+                [NSTextField(labelWithString: "Memory (MiB):"), resource("vmMemory", GuestVM.defaultMemory, GuestVM.memoryRange)],
+                [NSGridCell.emptyContentView, NSTextField(labelWithString: "Changes apply on the next start.")],
+                [NSTextField(labelWithString: "Data disk:"), path],
+                [NSGridCell.emptyContentView, diskSize],
+                [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
+            ]
+        }
+        addTab("General", symbol: "gearshape", content: grid(rows), height: vm.bundled ? 430 : 160)
 
         slider.isContinuous = false
         slider.target = self
@@ -1201,7 +1251,58 @@ private final class Settings: NSObject {
         tabs.addTabViewItem(item)
     }
 
+    private func resource(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> NSTextField {
+        let field = NSTextField(string: String(GuestVM.setting(key, fallback, range)))
+        field.identifier = .init(key)
+        field.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        field.target = self
+        field.action = #selector(changeResource)
+        (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
+        return field
+    }
+
+    @objc private func changeResource(_ sender: NSTextField) {
+        guard let key = sender.identifier?.rawValue else { return }
+        let cpu = key == "vmCPU"
+        UserDefaults.standard.set(sender.integerValue, forKey: key)
+        let value = GuestVM.setting(key, cpu ? GuestVM.defaultCPU : GuestVM.defaultMemory,
+                                    cpu ? GuestVM.cpuRange : GuestVM.memoryRange)
+        sender.integerValue = value
+    }
+
+    @objc private func changeMode(_ sender: NSButton) {
+        UserDefaults.standard.set(sender.state == .on, forKey: "externalService")
+    }
+
+    @objc private func showDisk() {
+        NSWorkspace.shared.activateFileViewerSelecting([vm.disk])
+    }
+
+    @objc private func resetIOS() {
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Permanently delete all iOS data?"
+        alert.informativeText = "Carryseed will stop Linux, delete data.img including all apps, files and settings, then restart and download iOS again. This cannot be undone."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Delete All iOS Data").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        vm.stop { [vm] stopped in if stopped { vm.start(reset: true) } }
+    }
+
+    func refreshVM() {
+        let number = vm.enabled ? vm.ports.first : port("IDROID_PANEL_PORT", default: 27042)
+        host.stringValue = number.map { "127.0.0.1:\($0)" } ?? "—"
+        guard vm.bundled else { return }
+        vmStatus.stringValue = vm.enabled ? "\(vm.state) · \(vm.cpu) CPUs · \(vm.memory) MiB" : "Off"
+        var info = stat()
+        let exists = stat(vm.disk.path, &info) == 0
+        diskSize.stringValue = exists ? ByteCountFormatter.string(fromByteCount: info.st_blocks * 512,
+                                                                   countStyle: .file) + " on disk" : "Not created"
+        reset.isEnabled = vm.enabled && exists && vm.state != "Stopping"
+    }
+
     func show() {
+        refreshVM()
         window.makeKeyAndOrderFront(nil)
         request()
     }
@@ -1225,7 +1326,8 @@ private final class Settings: NSObject {
         slider.isEnabled = false
         charging.isEnabled = false
         guard let base = webPanelURL else {
-            status.stringValue = "Battery control needs a valid web panel port (IDROID_WEB_PORT)."
+            status.stringValue = vm.enabled ? "Battery controls are available once Linux starts."
+                : "Battery control needs a valid web panel port (IDROID_WEB_PORT)."
             return
         }
         let host = base.absoluteString
@@ -1255,7 +1357,7 @@ private final class Settings: NSObject {
                 status.stringValue = reading.connected ? "Connected to \(host)"
                     : "Connected to \(host) — waiting for the guest battery link."
             } catch {
-                status.stringValue = "Web panel not reachable. Battery control needs the container’s web panel at \(host)."
+                status.stringValue = "Web panel not reachable. Battery control needs the web panel at \(host)."
             }
         }
     }
@@ -1381,6 +1483,11 @@ private final class TimeZoneSync {
         send()
     }
 
+    func resend() {
+        sent = nil
+        send()
+    }
+
     private func send() {
         retry?.invalidate()
         retry = nil
@@ -1414,7 +1521,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private let timeZone = TimeZoneSync()
     private let updates = UpdateChecker()
     private let panel: PanelLink
-    private let audio: AudioLink
+    private let vm = GuestVM.shared
+    private var audio: AudioLink?
     private let view: PanelView
     private let window: NSWindow
     private var timer: Timer?
@@ -1436,11 +1544,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private let keepConnected = ["CARRYSEED_KEEP_CONNECTED", "PIPSILL_KEEP_CONNECTED"]  // the latter: the name before 0.2
         .contains { ProcessInfo.processInfo.environment[$0] == "1" }
 
-    init(panelPort: UInt16, audioPort: UInt16) {
-        let panel = PanelLink(port: panelPort)
+    override init() {
+        let panel = PanelLink()
         self.panel = panel
-        audio = AudioLink(port: audioPort)
-        view = PanelView(link: panel, port: panelPort)
+        view = PanelView(link: panel)
         let initialSize = CGSize(width: 320, height: 320 * 2532.0 / 1170)
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -1482,9 +1589,44 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         updateVisibility()
         scheduleDisplay(hz: 0)
-        audio.start()
-        timeZone.start()
+        if vm.enabled {
+            vm.changed = { [weak self] in self?.vmChanged() }
+            vm.start()
+        } else {
+            connect(panelPort: port("IDROID_PANEL_PORT", default: 27042),
+                    audioPort: port("IDROID_AUDIO_PORT", default: 27043))
+        }
         updates.checkAtLaunch()
+    }
+
+    private func connect(panelPort: UInt16, audioPort: UInt16) {
+        if audio == nil {
+            panel.port = panelPort
+            audio = AudioLink(port: audioPort)
+            audio?.start()
+            timeZone.start()
+        } else {
+            timeZone.resend()
+        }
+        panel.setVisible(visible)
+    }
+
+    private func vmChanged() {
+        view.showSetup(false)
+        if vm.running, vm.ports.count == 3 {
+            connect(panelPort: vm.ports[0], audioPort: vm.ports[1])
+        } else {
+            panel.setVisible(false)
+        }
+        settings?.refreshVM()
+        present()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard vm.active else { return .terminateNow }
+        view.releaseKeys()
+        vm.stop { stopped in sender.reply(toApplicationShouldTerminate: stopped) }
+        return .terminateLater
     }
 
     @objc private func checkForUpdates() { updates.check(userInitiated: true) }
@@ -1520,7 +1662,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             view.cancelTouch()
         }
         visible = value
-        panel.setVisible(value)
+        panel.setVisible(value && audio != nil && (!vm.enabled || vm.running))
         present()
     }
 
@@ -1577,8 +1719,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         if connection != state {
             connection = state
             settings?.connection.stringValue = state
-            view.showSetup(latestImage == nil && visible)
         }
+        view.showSetup(latestImage == nil && visible)
         if showHUD, let image = latestImage {
             let text = "\(image.width) × \(image.height)   \(fps) fps"
             if view.hud.label.stringValue != text { view.hud.label.stringValue = text }
@@ -1698,8 +1840,22 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                     if !Task.isCancelled { view.installStatus.isHidden = true }
                 }
             }
+            // Finder can deliver a document before applicationDidFinishLaunching.
+            if vm.enabled {
+                let deadline = ProcessInfo.processInfo.systemUptime + 60
+                showInstall("Waiting for Linux…")
+                while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
+                    if let base = webPanelURL {
+                        let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
+                                               cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
+                        if let (_, response) = try? await URLSession.shared.data(for: probe),
+                           (response as? HTTPURLResponse)?.statusCode == 200 { break }
+                    }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
             guard let base = webPanelURL else {
-                showInstall("Set IDROID_WEB_PORT to a valid port.")
+                showInstall(vm.enabled ? "Linux is unavailable." : "Set IDROID_WEB_PORT to a valid port.")
                 return
             }
             let url = base.appendingPathComponent("api/install")
@@ -1740,7 +1896,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func showSettings() {
         if settings == nil {
-            let preferences = Settings(host: view.host)
+            let preferences = Settings()
             preferences.connection.stringValue = connection
             preferences.pinch.target = self
             preferences.pinch.action = #selector(togglePinchDrags(_:))
@@ -1902,8 +2058,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 private func runApplication() {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
-    let delegate = Application(panelPort: port("IDROID_PANEL_PORT", default: 27042),
-                               audioPort: port("IDROID_AUDIO_PORT", default: 27043))
+    let delegate = Application()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
 }

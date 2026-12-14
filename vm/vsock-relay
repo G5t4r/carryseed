@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Relays vsock connections from the host (Carryseed.app) to the service's TCP ports in this VM.
+
+vsock-relay PORT...   listens on vsock PORT for each PORT and connects each connection to
+127.0.0.1:PORT. Every connection gets two threads, one a direction, so a busy direction (the
+screen's frames) never holds up the other (touches and keys)."""
+import socket
+import sys
+import threading
+
+
+def pump(src, dst):
+    try:
+        while True:
+            data = src.recv(1 << 16)
+            if not data:
+                break
+            dst.sendall(data)
+    except OSError:
+        pass
+    for s, how in ((dst, socket.SHUT_WR), (src, socket.SHUT_RD)):
+        try:
+            s.shutdown(how)
+        except OSError:
+            pass
+
+
+def serve(host_side):
+    port = host_side.getsockname()[1]
+    try:
+        guest_side = socket.create_connection(("127.0.0.1", port))
+    except OSError:
+        host_side.close()  # the service isn't up yet: the app tries again
+        return
+    guest_side.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    threads = [threading.Thread(target=pump, args=pair, daemon=True)
+               for pair in ((host_side, guest_side), (guest_side, host_side))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    host_side.close()
+    guest_side.close()
+
+
+def listen(port):
+    ls = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind((socket.VMADDR_CID_ANY, port))
+    ls.listen(16)
+    while True:
+        conn, _ = ls.accept()
+        threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    for p in sys.argv[1:]:
+        threading.Thread(target=listen, args=(int(p),), daemon=True).start()
+    threading.Event().wait()

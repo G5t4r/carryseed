@@ -8,7 +8,8 @@ output_dir="$repo_dir/build/mac-panel"
 mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
-swiftc -O -module-cache-path "$module_cache" "$source_dir/main.swift" -o "$output_dir/mac-panel"
+swiftc -O -target arm64-apple-macos13 -framework Virtualization -module-cache-path "$module_cache" \
+    "$source_dir/GuestVM.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"
 
 # The same binary as an application bundle, so that macOS gives it a name, a Dock icon
 # and an identity that accessibility tools can address: open build/mac-panel/Carryseed.app
@@ -21,4 +22,30 @@ iconset="$module_cache/Carryseed.iconset"
 mkdir -p "$iconset" "$app/Resources"
 swift -module-cache-path "$module_cache" "$source_dir/render-icon.swift" "$source_dir/icon.svg" "$iconset"
 iconutil -c icns -o "$app/Resources/Carryseed.icns" "$iconset"
-codesign -f -s - "$output_dir/Carryseed.app" 2>/dev/null
+
+vm="$repo_dir/build/vm"
+resources="$app/Resources/vm"
+rm -rf "$resources"
+if [ -f "$vm/Image" ] && [ -f "$vm/rootfs.img" ]; then
+    mkdir -p "$resources"
+    cp "$vm/Image" "$vm/rootfs.img" "$resources/"
+    version=$(cat "$vm/kernel-version.txt")
+    fragment="$vm/kernel.fragment"
+    [ -f "$fragment" ] || fragment="$repo_dir/vm/kernel.config"
+    cp "$fragment" "$resources/kernel.fragment"
+    if [ -f "$vm/kernel.config" ]; then cp "$vm/kernel.config" "$resources/"; fi
+    if [ -f "$vm/COPYING.linux" ]; then
+        cp "$vm/COPYING.linux" "$resources/"
+    elif [ -f "$vm/src/linux-$version.tar.xz" ]; then
+        tar -xOf "$vm/src/linux-$version.tar.xz" "linux-$version/LICENSES/preferred/GPL-2.0" > "$resources/COPYING.linux"
+    fi
+    cat > "$resources/SOURCES.txt" <<SOURCES
+Linux $version (GPL-2.0-only), unmodified source:
+https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$version.tar.xz
+See kernel.config for the full configuration and kernel.fragment for the overrides.
+Build instructions and scripts: docs/vm.md and vm/build-kernel.sh in Carryseed.
+SOURCES
+else
+    echo "Missing build/vm/Image or rootfs.img. Building for external service only." >&2
+fi
+codesign -f -s - --entitlements "$source_dir/Carryseed.entitlements" "$output_dir/Carryseed.app"

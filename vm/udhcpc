@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+: "${interface:?missing DHCP interface}"
+case "$1" in
+    deconfig) ip -4 addr flush dev "$interface" ;;
+    bound|renew)
+        ip addr replace "${ip:?}/${mask:?}" dev "$interface"
+        for gateway in ${router:-}; do
+            ip route replace default via "$gateway" dev "$interface"
+            break
+        done
+        : > /run/resolv.conf
+        for server in ${dns:-}; do
+            echo "nameserver $server" >> /run/resolv.conf
+        done
+        ;;
+esac

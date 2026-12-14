@@ -25,7 +25,7 @@ fi
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 zip="$output_dir/Carryseed-$version-macos.zip"
 
-codesign --force --options runtime --timestamp --sign "$identity" "$app"
+codesign --force --options runtime --entitlements "$source_dir/Carryseed.entitlements" --timestamp --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
 
 rm -f "$zip"

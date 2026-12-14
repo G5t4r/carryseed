@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+[ "$$" = 1 ] || { echo "Run only as guest PID 1" >&2; exit 1; }
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root PYTHONDONTWRITEBYTECODE=1
+export IDROID_DATA=/data IDROID_DEVICE=iPhone14,7 IDROID_PANEL_BIND=0.0.0.0
+export IDROID_PANEL_PORT=27042 IDROID_WEB_PORT=8080 IDROID_REFRESH=60
+
+power_signal=30 # SIGPWR on Linux arm64, including shells without a PWR name
+log() { echo "[carryseed-vm] $*"; }
+# shellcheck disable=SC2329 # invoked by trap
+shutdown() {
+    trap - EXIT
+    trap '' TERM INT "$power_signal"
+    set +e
+    log "Stopping guest processes"
+    kill -TERM -1
+    sleep 2
+    kill -KILL -1
+    wait
+    sync
+    if mountpoint -q /data; then umount /data; fi
+    log "Powering off"
+    busybox poweroff -f
+    while :; do sleep 60; done
+}
+# EXIT also covers failures during early boot.
+trap shutdown EXIT TERM INT "$power_signal"
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+exec >/dev/hvc0 2>&1
+log "Mounting writable directories"
+for dir in /run /tmp /var/tmp /var/log /root; do
+    mount -t tmpfs tmpfs "$dir"
+done
+chmod 755 /run /var/log
+chmod 700 /root
+mkdir -p /dev/shm /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+mount -t devpts devpts /dev/pts
+busybox hostname carryseed
+# A direct host shutdown signal also works without an ACPI event daemon.
+socat VSOCK-LISTEN:27044,reuseaddr EXEC:'/bin/kill -TERM 1' &
+log "Configuring networking"
+ip link set lo up
+ip link set eth0 up
+busybox udhcpc -i eth0 -q -n -s /sbin/carryseed-dhcp
+log "Checking data disk"
+test -b /dev/vdb
+if ! dumpe2fs -h /dev/vdb >/dev/null 2>&1; then
+    # A failed probe alone could also mean a damaged filesystem or I/O error.
+    cmp -n 1048576 /dev/vdb /dev/zero || { log "Unrecognized nonempty disk, refusing to format"; exit 1; }
+    log "Formatting new data disk"
+    mkfs.ext4 -F -L carryseed-data /dev/vdb
+fi
+mount -t ext4 /dev/vdb /data
+log "Starting vsock relay"
+/usr/bin/python3 -I /sbin/carryseed-vsock-relay 27042 27043 8080 &
+log "Starting Carryseed"
+/usr/bin/tini -s -g -- /opt/idroid/docker/entrypoint.sh &
+service=$!
+result=0
+wait "$service" || result=$?
+log "Service exited ($result)"
+exit "$result"

@@ -1,18 +1,33 @@
-# mac-panel
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Carryseed Mac panel
 
-A native macOS client for Carryseed's panel and speaker links (`kernel/hostlink.h`). It uses AppKit and AVAudioEngine and has no third-party dependencies.
+Carryseed.app runs its own Debian 12 VM on Apple silicon using Virtualization.framework.
+Open the app to start Linux and iOS. Quit to shut both down. The AppKit and
+AVAudioEngine client reaches the guest through ephemeral loopback ports and VSOCK.
+See the [build guide](../../docs/vm.md) for the guest and signed app build.
 
-## Build and run
+**Settings > General** shows mode, CPU, memory and the allocated size of the
+sparse data disk. Changes take effect on next launch. **Reset iOS…** permanently
+deletes the built-in system and user data after confirmation. Linux output is in
+`~/Library/Logs/Carryseed/vm.log`.
 
-On an Apple Silicon Mac with Xcode or its Command Line Tools installed, run these commands from the repository root:
+## External development
+
+For Docker development, run these commands from the repository root. Build the
+three helpers first as described in the build guide if you want networking,
+sound and installation. Skip the copy if you already have an override.
 
 ```sh
+cp docker/compose.guest.yml docker-compose.override.yml
+docker compose up -d --build
 tools/mac-panel/build.sh
-./build/mac-panel/mac-panel
+open --env CARRYSEED_EXTERNAL_SERVICE=1 build/mac-panel/Carryseed.app
 ```
 
-The script also assembles `build/mac-panel/Carryseed.app` (ad hoc signed), which can be opened from
-Finder or with `open build/mac-panel/Carryseed.app` (`open --env NAME=VALUE` passes the variables below).
+Alternatively, select **Use an external Carryseed service (Docker)** in General
+and relaunch. Builds without the images and the standalone executable use this
+mode automatically. The Docker volume is independent of the built-in data disk.
+Use `docker compose logs -f` and `docker compose stop` for the external service.
 
 The container's panel and speaker ports must be published on macOS loopback (`docker-compose.yml` does that). To use different local ports:
 
@@ -28,7 +43,7 @@ IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
 | `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 
 While waiting for the first frame, Carryseed polls `/api/setup` once a second. On first run it shows
-the iPhone firmware download, preparation and first boot. If the service is unreachable for over
+the iPhone firmware download, preparation and first boot. In external mode, if the service is unreachable for over
 five seconds, the app offers a startup command and a link to the setup guide, then keeps retrying.
 
 Each link retries once a second after disconnecting. The panel pauses while its window is minimized or fully hidden by other windows and reconnects when visible. Audio stays connected independently and may be unavailable while the guest's speaker service starts. Playback buffers about 70 ms of the guest speaker's signed 16-bit PCM before starting or resuming after an underrun.
@@ -55,7 +70,7 @@ Each link retries once a second after disconnecting. The panel pauses while its 
 | ⌘Q | Quit |
 
 The window remembers its position and size and preserves the display aspect ratio. While connecting,
-it shows the panel address and a Help link. Choose **View > Show Performance HUD** to see the
+it shows setup progress. Choose **View > Show Performance HUD** to see the
 resolution and displayed frames per second. The HUD starts off. Screenshots capture the original
 frame without overlays or rounded corners and use the name `Carryseed Screenshot <date>.png`.
 
@@ -75,15 +90,15 @@ Telegram, Discord and upstream iDroid.
 ## Time zone
 
 At launch, and when the Mac's time zone changes, mac-panel sends it to the web panel
-(`POST /api/timezone`). The container points iOS's zone at it, iOS's clock follows at once, and
-the container keeps it for the next boot. Until the app has run once, iOS uses
+(`POST /api/timezone`). The service points iOS's zone at it, iOS's clock follows at once, and
+the service keeps it for the next boot. Until the app has run once, iOS uses
 `IDROID_TIMEZONE` from `docker-compose.yml`, else UTC.
 
 ## Install an app
 
 Drop one unencrypted `.ipa` onto the highlighted “Drop to install” area, choose **Device > Install App…** (⌘O), or
 open the file with Carryseed (Finder's Open With, or `open -a build/mac-panel/Carryseed.app X.ipa`).
-The panel uploads it to the Docker web panel on `IDROID_WEB_PORT`. The overlay shows installation
+The panel uploads it to the web panel. The overlay shows installation
 progress and the result, also logged to stderr. If the wait times out after 60 seconds, the app
 may still install when the guest starts. Encrypted App Store downloads are unsupported.
 
@@ -92,9 +107,9 @@ drop `build/hello/CarryseedHello.ipa` onto the panel, then open **Carryseed Hell
 
 ## Battery
 
-Open **Carryseed > Settings… > Device** to see the container's battery level and charging state.
+Open **Carryseed > Settings… > Device** to see the guest’s battery level and charging state.
 Release the slider to set the level from 0–100% or toggle **Charging** to change external power.
-The web panel saves both settings across restarts. If the panel is unreachable, check that its port
+The web panel saves both settings across restarts. In external mode, if the panel is unreachable, check that its port
 is published, set `IDROID_WEB_PORT` on the Mac to the published port, and reopen Settings.
 Display, keyboard input and audio work independently of the web panel.
 

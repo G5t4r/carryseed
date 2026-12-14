@@ -1,5 +1,7 @@
 # Building & Staging
 
+For Carryseed.app on Apple silicon, follow [Build the bundled Linux VM](vm.md).
+
 > Carryseed note: this document comes from [iDroid](https://github.com/tiann/iDroid) and describes
 > its Android design, which Carryseed inherits. How Carryseed runs on the Mac is in
 > [PLAN.md](../PLAN.md); setting it up is in the [user guide](user-guide.md).
