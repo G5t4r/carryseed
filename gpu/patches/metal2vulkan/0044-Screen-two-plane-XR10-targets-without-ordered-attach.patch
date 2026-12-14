@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 14 Dec 2026 15:56:52 -0800
+Subject: [PATCH] Screen two-plane XR10 targets without ordered attachment
+ reads
+
+backboardd composites into an RGB10A8_2P_XR10 target with Core Animation's
+screen blend (One, OneMinusSourceColor, Add) in its fixed_frag_lph_cph
+pipeline. Without rasterization-order color attachment access (KosmicKrisp
+on the Mac) this was refused as TwoPlaneBlend, backboardd aborted with
+"Metal failed to build render pipeline" and took SpringBoard down with it,
+for instance when the Weather app opened.
+
+Metal's screen in codes is s (1 - B) / A + (1 - s) d, for the XR10 code
+scale A and black B. Write the source clamped to [0, 1] in the color lanes
+and the constant (1 - B) / A = 894 / 1023 in the color plane's spare alpha
+lane, and blend with SRC_ALPHA and ONE_MINUS_SRC_COLOR, as the fixed-function
+two-plane multiply does. The alpha plane keeps Metal's alpha equation and the
+ordered shader path stays as it was. Sources beyond [0, 1] are clamped and
+noted (ExtendedRangeBlendWindow). Bump SEMANTICS_VERSION for the newly
+accepted pipeline.
+
+Checked on an Apple M-series Mac through KosmicKrisp: backboardd builds the
+pipeline and Weather opens without the Home Screen restarting.
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ .../lower/stage_io/extended_unorm_color.rs    | 18 ++++++++--
+ .../src/pipeline/extended_blend.rs            | 33 +++++++++++++++++--
+ .../tests/engine_extended_range/targets.rs    | 15 +++++----
+ docs/API.md                                   |  7 ++--
+ 5 files changed, 60 insertions(+), 15 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 9a7914d7a72cb535c1def0239ad380a1b80d175c..5dc6062fb52282b3385d6a45d54ae0652eae86d7 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2435;
++pub const SEMANTICS_VERSION: u32 = 2436;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index b6ed3e4ef276bb09a6a985dcc2e00f5c72fb8bef..f92da0cab0bfd33f30a17b6edb90e87cada9569a 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -9,7 +9,8 @@
+ //! as Metal writes them, and its alpha lane, which holds the clamped source alpha where Vulkan
+ //! blends there, read by the blend's `SRC_ALPHA` factors (`pipeline::extended_blend`) with the
+ //! bits blended to zeros. Fixed-function multiply uses the alpha lane for XR black instead
+-//! (`pipeline::extended_blend::fixed_plane_multiply`). Its alpha plane, a color attachment of its own
++//! (`pipeline::extended_blend::fixed_plane_multiply`), and fixed-function screen for the constant
++//! its source term is scaled by (`pipeline::extended_blend::fixed_plane_screen`). Its alpha plane, a color attachment of its own
+ //! (`ExtendedUnormColor::plane`), takes an output of its own beside it ([`plane_value`]): the
+ //! alpha's byte (the output rounded to `half`, clamped to `[0, 1]`, a NaN 0, `RoundHalfEven(a *
+ //! 255)`) over 255, or under a blend of the alpha other than one and zero, added, the clamped
+@@ -45,7 +46,8 @@ use crate::metal::format::{extended_unorm_field, ExtendedRange};
+ use crate::metal::{BlendFactor, BlendOperation, PixelFormat};
+ use crate::pipeline::artifact::PrecisionNote;
+ use crate::pipeline::extended_blend::{
+-    covered, fixed_plane_multiply, notes, plane_multiply, shader_blend_needs_dst_alpha,
++    covered, fixed_plane_multiply, fixed_plane_screen, notes, plane_multiply, plane_screen,
++    shader_blend_needs_dst_alpha,
+     shader_blend_supported,
+ };
+ use crate::pipeline::facts::RuntimeFact;
+@@ -100,7 +102,10 @@ pub(super) fn plan(
+         return Err(Unsupported::not_implemented(Feature::Format).into());
+     }
+     if let Some(b) = e.blend {
+-        if covered(e.pixel_format, &b) || fixed_plane_multiply(e.pixel_format, &b, cx.profile) {
++        if covered(e.pixel_format, &b)
++            || fixed_plane_multiply(e.pixel_format, &b, cx.profile)
++            || fixed_plane_screen(e.pixel_format, &b, cx.profile)
++        {
+             cx.precision.extend(notes(e.pixel_format, &b));
+         } else if shader_blend_supported(e.pixel_format, &b) {
+             plan_shader_blend(cx, color, e, &b)?;
+@@ -255,6 +260,13 @@ pub(super) fn encode(
+         let black = per_lane_f(fb, [(384.0 / m) as f32; 4])?;
+         return fb.vector_shuffle(inv, black, &[0, 1, 2, 7]);
+     }
++    if e.blend.is_some_and(|b| plane_screen(e.pixel_format, &b)) {
++        let zero = per_lane_f(fb, [0.0; 4])?;
++        let one = per_lane_f(fb, [1.0; 4])?;
++        let s = fb.glsl(GlslOp::NClamp, &[v, zero, one])?;
++        let scale = per_lane_f(fb, [(894.0 / m) as f32; 4])?;
++        return fb.vector_shuffle(s, scale, &[0, 1, 2, 7]);
++    }
+     let blended = e.blend.is_some_and(|b| !b.stores_source(e.pixel_format));
+     let fractions = match e.blend {
+         Some(b) if blended => {
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+index 3b13c0a4ddb0fc9e03ad18aeef47e8cd69a5fb8f..7184fe68b7be49d0cc571b994683fa3d33e5eeeb 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+@@ -40,7 +40,9 @@
+ //! Metal's alpha factors (the destination alpha as `DST_COLOR`, the blend color's alpha as
+ //! `CONSTANT_ALPHA`). It is a blend of 8-bit UNORM codes, as any `RGBA8Unorm` attachment's, so it
+ //! carries no note of its own. Without ordered reads, [`plane_multiply`] also covers a source
+-//! factor of destination color with a zero destination term on the two-plane format.
++//! factor of destination color with a zero destination term on the two-plane format, and
++//! [`plane_screen`] a source factor of one with a destination factor of one minus the source
++//! color (Core Animation's screen, which backboardd composites into this format).
+ //!
+ //! Metal's blend (measured on an Apple M3 Max under macOS 27.0.1) clamps its source and
+ //! destination, each color channel to the values of codes 0 and 1022 and alpha to `[0, 1]`, blends
+@@ -334,6 +336,33 @@ pub(crate) fn fixed_plane_multiply(
+             .contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
+ }
+ 
++/// Two-plane RGB screen: one and one minus the source color, added. The separate alpha plane keeps
++/// Metal's alpha equation.
++pub(crate) fn plane_screen(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
++    pf == PixelFormat::RGB10A82PXR10
++        && b.rgb_operation == BlendOperation::Add
++        && b.source_rgb == BlendFactor::One
++        && b.destination_rgb == BlendFactor::OneMinusSourceColor
++}
++
++/// Without ordered reads, screen with fixed-function blending. Metal's `v_s + (1 - v_s) v_d`, for
++/// a destination code `d` (normalized), encodes as `v_s (1 - B) / A + (1 - v_s) d`: the function
++/// writes `v_s` in the color lanes, read by `ONE_MINUS_SRC_COLOR`, and the constant
++/// `(1 - B) / A` (894 / 1023) in the color plane's spare alpha lane, read by `SRC_ALPHA`. UNORM
++/// clamps a source beyond `[0, 1]` (see `ExtendedRangeBlendWindow`).
++pub(crate) fn fixed_plane_screen(
++    pf: PixelFormat,
++    b: &ExtendedUnormBlend,
++    p: &DeviceProfile,
++) -> bool {
++    plane_screen(pf, b)
++        && !p
++            .fields()
++            .enabled
++            .features
++            .contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
++}
++
+ /// Whether `f` is a blend factor shader-emulated extended-range blending evaluates in the
+ /// fragment shader (every factor reading only source or destination channels, no blend-constant
+ /// push field or second dual-source output).
+@@ -524,7 +553,7 @@ pub(crate) fn extended_blend_for(
+         return Err(refused());
+     }
+     let b = ExtendedUnormBlend::of(a);
+-    if fixed_plane_multiply(pf, &b, p) {
++    if fixed_plane_multiply(pf, &b, p) || fixed_plane_screen(pf, &b, p) {
+         return Ok(Some(ExtendedBlend {
+             state: BlendState {
+                 src_color: V::SRC_ALPHA,
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index 4c3d760566589816ec460ac0d5d5ab83e2d2fac9..dba9a5ec9c7e3cf32d8da02df5584d14bdc5efe0 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -889,7 +889,7 @@ fn two_plane_targets_render_their_alpha_planes_past_the_last_attachment() {
+ /// Paths without that ordering guarantee — dynamic rendering / feedback-loop paths with empty
+ /// `input_attachments`, devices lacking `RasterizationOrderColorAttachmentAccess`, arrayed
+ /// fetches, or alpha planes past `IN_PLACE_COLORS` — refuse shader blending. Devices lacking
+-/// the feature can still multiply a two-plane target using fixed-function blending.
++/// the feature can still multiply or screen a two-plane target using fixed-function blending.
+ #[test]
+ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+     use crate::device::requirements::VkFeature;
+@@ -1128,7 +1128,7 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+             .contains(&VkFeature::RasterizationOrderColorAttachmentAccess),
+         "moltenvk-m3 lacks RasterizationOrderColorAttachmentAccess"
+     );
+-    for (name, src, dst, op, _, _) in cases {
++    for (name, src, dst, op, _, plane) in cases {
+         let mut r = pipeline_of(PixelFormat::RGB10A82PXR10, ColorWriteMask::ALL, true);
+         let c = r.color_attachments[0].as_mut().unwrap();
+         c.source_rgb_blend_factor = src;
+@@ -1143,16 +1143,16 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+             false,
+             &unordered,
+         );
+-        if name == "multiply" {
++        if name == "multiply" || name == "screen" {
+             inputs.input_attachments.clear();
+             let v = compile(&bc, "rt6_fill_vertex", &unordered).expect("vertex");
+             let f = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &inputs)
+-                .expect("fixed-function multiply");
++                .unwrap_or_else(|e| panic!("fixed-function {name}: {e:?}"));
+             assert!(f.interface.in_place_colors.is_empty());
+             assert!(f
+                 .precision
+                 .contains(&PrecisionNote::ExtendedRangeBlendWindow));
+-            let l = link(&[&v, &f], &render(&r), &unordered).expect("multiply link");
++            let l = link(&[&v, &f], &render(&r), &unordered).expect("fixed-function link");
+             let states = &l.graphics.as_ref().unwrap().color_attachments;
+             let rgb = states[0].unwrap().blend.unwrap();
+             assert_eq!(
+@@ -1161,9 +1161,10 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+             );
+             assert_eq!((rgb.src_alpha, rgb.dst_alpha), (V::ZERO, V::ZERO));
+             let alpha = states[1].unwrap().blend.unwrap();
+-            assert_eq!((alpha.src_color, alpha.dst_color), (V::DST_COLOR, V::ZERO));
++            assert_eq!((alpha.src_color, alpha.dst_color), (plane.0, plane.1));
+             let w = relocate(&f, &l.table).expect("relocate");
+-            check_words_valid(&w, &f.requirements, &unordered).expect("multiply L3");
++            check_words_valid(&w, &f.requirements, &unordered)
++                .unwrap_or_else(|e| panic!("{name} L3: {e}"));
+             continue;
+         }
+         let e = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &inputs)
+diff --git a/docs/API.md b/docs/API.md
+index b8684b3b9de4cdc812ca1c49a29c8891d4dbbf0f..6629a67ee877a876007399f35277ea6a9a48c0d8 100644
+--- a/docs/API.md
++++ b/docs/API.md
+@@ -1103,14 +1103,17 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
+   a clear stores the clear alpha's byte. For RGB multiply (`DestinationColor`, `Zero`, `Add`)
+   without rasterization-order color attachment access, the first output's alpha lane carries
+   XR black (`384 / 1023`). Vulkan blends the color plane using the complement of the source
+-  mask and applies the alpha equation separately. A blend that needs the source's alpha reads it from
++  mask and applies the alpha equation separately. For RGB screen (`One`, `OneMinusSourceColor`,
++  `Add`) without that access, the first output carries the source clamped to `[0, 1]` and, in its
++  alpha lane, the code scale `894 / 1023`, so `SRC_ALPHA` and `ONE_MINUS_SRC_COLOR` give Metal's
++  `s + (1 - s) d` in codes. A blend that needs the source's alpha reads it from
+   the first output's alpha lane (`SRC_ALPHA`: Vulkan takes no dual-source factor past color
+   attachment 0) and blends the two top bits to zeros, with the notes above; the alpha plane blends
+   Metal's alpha equation natively in red, a factor of the source's or the destination's colour
+   reading its alpha and the blend colour's its alpha (`CONSTANT_ALPHA`), its byte rounded at every
+   draw (`PrecisionNote::ExtendedRangeBlend`). Refused at the attachment: a blend whose color terms
+   read the destination alpha (a factor of it, or the saturated source alpha), the source's colour
+-  as a destination factor, the destination colour outside that multiply, the blend colour,
++  as a destination factor outside that screen, the destination colour outside that multiply, the blend colour,
+   a second output, or reverse subtraction (`Unsupported{Format}` naming
+   `FormatCause::TwoPlaneBlend`); a pipeline of more than one raster sample
+   (`FormatCause::TwoPlaneSamples`); and a plane past the device's

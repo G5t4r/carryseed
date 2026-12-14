@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # A Metal device for iOS on the Mac
 
-**Status (0.2.1):** the only way Carryseed runs. The app starts the Linux VM with libkrun
+**Status (0.2.2):** the only way Carryseed runs. The app starts the Linux VM with libkrun
 (`spikes/mac-gpu/krun-vm.c`), gpu-host runs reims-vgpu and metal2vulkan on the Mac's GPU through
 KosmicKrisp (Mesa's Vulkan on Metal), the region and the surface RAM live in the guest's RAM, and
 the screen goes straight from gpu-host's layer into the window. There is no CPU renderer and no
 boot without the GPU any more: `docker/entrypoint.sh` stops when the VM names no GPU host. The
 Virtualization.framework VM, the lavapipe Metal for the camera (option A below) and the QEMU
-spike were removed in 0.2.1; the sections below keep how we got here.
+spike were removed in 0.2.1; the sections below keep how we got here. 0.2.2 adds a fixed-function
+screen blend into `RGB10A8_2P_XR10` (metal2vulkan patch 0044), which backboardd needs when Weather
+opens: KosmicKrisp has no rasterization-order attachment access for the shader blend.
 
 Before, iOS ran in a Virtualization.framework VM and got no GPU: `MTLCreateSystemDefaultDevice()`
 returned nil. That one gap was why the Camera showed no picture

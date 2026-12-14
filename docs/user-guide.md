@@ -100,8 +100,8 @@ setup again. Back up anything you need first.
 ## What works
 
 iOS draws with Metal on your Mac's GPU, and the screen goes straight into the window
-([details](mac-gpu.md)). Most system apps open and work, Maps included. Opening Weather makes the
-Home Screen restart for a moment. There is no Apple Account sign-in, so the App Store, iCloud and
+([details](mac-gpu.md)). Most system apps open and work, Maps included; Weather opens but shows
+no forecasts. There is no Apple Account sign-in, so the App Store, iCloud and
 FaceTime do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ## If something goes wrong

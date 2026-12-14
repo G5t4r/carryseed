@@ -13,16 +13,16 @@ Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an
 sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Journal, Magnifier (no camera), Mail (add an account),
 Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
 Wi-Fi), Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
-iTunes Store.
+Weather (no forecasts; see below), iTunes Store.
 
 **Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
-**Breaks the Home Screen: Weather.** Opening it makes iOS's display server (backboardd) fail to
-build a render pipeline (blending into a two-plane YUV surface, which the Metal translation does
-not do yet): the screen goes black and the Home Screen restarts, a few times, then recovers. The
-widget says "Weather Unavailable" in any case: every request to Apple's weather service is signed
-with FairPlay ("Mescal"), which needs the phone's own hardware, and Carryseed does not imitate it.
+**Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
+"Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
+which needs the phone's own hardware, and Carryseed does not imitate it. (Before 0.2.2, opening it
+restarted the Home Screen: iOS's display server could not build its screen blend into a wide-color
+two-plane surface.)
 
 Not checked with the GPU yet: Measure and Apple Vision Pro (they need ARKit).
 
