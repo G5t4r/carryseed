@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Runs unmodified iOS (arm64e) natively on an arm64 Linux Docker host via ikernel
-# (including Apple Silicon Macs via OrbStack, Docker Desktop, or Colima).
-# Contains no Apple firmware: on first start, entrypoint.sh downloads the required
-# IPSW members into /data (or uses a local *.ipsw placed in /data/firmware).
-#
-# Build locally:
-#   docker build -t idroid .
-#   # or: docker compose up --build
-#
-# Run (requires arm64 Linux >= 5.13 or Apple Silicon Docker VM, >= 8 GB RAM allocated to Docker, ~40 GB disk):
-#   docker run --rm -it --platform linux/arm64 --security-opt seccomp=unconfined \
-#     -p 127.0.0.1:8080:8080 -v idroid-data:/data ghcr.io/tiann/idroid:latest
-# Then open http://127.0.0.1:8080 (set -p 127.0.0.1:27042:27042 for tools/panel.py).
-#
-# Optional macOS/Xcode-built guest components (mounted read-only under /opt/idroid/guest/):
-#   -v ./build/guest-dns/idroid-dns:/opt/idroid/guest/idroid-dns:ro               (Network.framework DNS)
-#   -v ./build/guest-audio/iDroidAudio.driver:/opt/idroid/guest/iDroidAudio.driver:ro  (PCM audio on :27043)
-#   -v ./build/guest-installer/idroid-installd:/opt/idroid/guest/idroid-installd:ro    (.ipa installer)
-#   -v ./build/camera/ISP.mediacapture:/opt/idroid/guest/ISP.mediacapture:ro  (camera on :27046)
+# The base of Carryseed's Linux VM (vm/build-rootfs.sh builds vm/Dockerfile.vm on top): ikernel,
+# fwprep and the service (docker/entrypoint.sh, started by vm/init). Contains no Apple firmware: on
+# first start entrypoint.sh downloads the required IPSW members into /data.
 
 FROM gcc:14 AS ikernel-builder
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake ninja-build && rm -rf /var/lib/apt/lists/*
@@ -55,12 +39,6 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       python3 \
       python3-pil \
       tini \
-    && rm -rf /var/lib/apt/lists/*
-# Vulkan on the CPU (lavapipe), for the GPU host build/gpu-linux brings (scripts/build-gpu-linux.sh):
-# Debian 12's Mesa is too old for metal2vulkan, its backports' is not.
-RUN echo 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/backports.list \
-    && apt-get update -qq && apt-get install -y -qq --no-install-recommends -t bookworm-backports \
-      libvulkan1 mesa-vulkan-drivers \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ikernel-builder /build/ikernel /usr/local/bin/ikernel

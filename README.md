@@ -25,14 +25,14 @@ you take it to. It was called Pipsill until its 0.1.0 release.
 Carryseed exists because of [iDroid](https://github.com/tiann/iDroid) by
 [tiann](https://github.com/tiann) and its contributors. Everything that makes iOS run here comes
 from it: `ikernel`, which stands in for Apple's XNU kernel and answers every system call iOS
-makes; `fwprep`, which prepares the firmware; and the Docker setup Carryseed runs on. Thank you for
+makes; `fwprep`, which prepares the firmware; and the Linux service Carryseed runs on. Thank you for
 building it and publishing it under the GPL. Their full history is kept in this repository, and
 each commit keeps its author.
 
 ## An independent fork
 
 Carryseed brings iDroid's work from Android phones to the Mac. It changes the kernel, the
-firmware tools and the Docker setup, and adds a Mac client, so these changes are too
+firmware tools and the Linux service, and adds a Mac app and the Mac's GPU, so these changes are too
 large and too specific to go back upstream. Carryseed therefore develops on its own as an
 independent fork. It picks up upstream fixes when they matter here, and it is not iDroid: please
 report problems with Carryseed here, not to iDroid.
@@ -42,10 +42,10 @@ report problems with Carryseed here, not to iDroid.
 
 ## Platform
 
-Carryseed runs on macOS on Apple Silicon today. Windows on ARM and ARM Linux come later; every
-host needs an ARM processor, since an x86 computer would need CPU emulation. On the Mac, the app starts its own small arm64 Linux VM
-(Apple's Virtualization framework, Debian inside) where iOS runs; nothing else needs installing.
-iOS is drawn on the CPU and shown in the native app.
+Carryseed runs on macOS on Apple Silicon, and only there. The app starts its own small arm64
+Linux VM (libkrun on Apple's Hypervisor framework, Debian inside) where iOS runs; nothing else
+needs installing. iOS draws with Metal on the Mac's GPU, and the picture goes straight into the
+app's window.
 
 ## What it can do
 
@@ -56,9 +56,8 @@ iOS is drawn on the CPU and shown in the native app.
 - Install your own unencrypted `.ipa` apps by dropping them on the window.
 - Most of the 49 built-in apps open and work, and the Home Screen has its wallpaper.
 
-Graphics are drawn on the CPU at up to 30 frames a second; apps that need Metal do not work yet.
-See [PLAN.md](PLAN.md) for measurements and [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not
-work.
+Graphics, video playback and recording go through the Mac's GPU and media engines. See
+[KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
 
 ## How it differs from the Xcode Simulator
 
@@ -71,27 +70,26 @@ kernel layer in place of XNU. So:
 - It behaves like a phone, not a development sandbox.
 - It needs no Xcode and no SIP changes.
 
-The trade-offs: there is no GPU yet, and App Store apps are encrypted, so they don't run. For
-day-to-day app development, the Simulator is still the better tool.
+The trade-off: App Store apps are encrypted, so they don't run. For day-to-day app development,
+the Simulator is still the better tool.
 
 ## How it differs from vphone-cli
 
 [vphone-cli](https://github.com/Lakr233/vphone-cli) virtualizes a whole iPhone: it boots Apple's
 own iOS kernel through Virtualization.framework's private research-VM support, so you have to
 loosen SIP and AMFI to run it. Carryseed doesn't run the iOS kernel. It runs iOS's user space
-with a clean-room kernel layer, inside a Linux VM started through the public Virtualization.framework
-API. So it is a signed, notarized app that keeps your Mac's protections on, and the same approach
-can move to other arm64 systems.
+with a clean-room kernel layer, inside a Linux VM started through the public Hypervisor framework
+API. So it is a signed, notarized app that keeps your Mac's protections on.
 
 The trade-off: vphone-cli has Apple's real kernel, while Carryseed re-implements that layer, so
-what it doesn't cover yet, such as the GPU, is missing.
+what it doesn't cover yet is missing.
 
 ## Getting started
 
-You need an Apple Silicon Mac with macOS 13 or later (16 GB of memory recommended) and about 40 GB
+You need an Apple Silicon Mac with macOS 27 or later (16 GB of memory recommended) and about 40 GB
 of free disk. **No need to turn off SIP** (System Integrity Protection), no kernel extensions and no
 administrator password: Carryseed is an ordinary app, running iOS in a virtual machine through
-Apple's own Virtualization framework.
+Apple's own Hypervisor framework.
 
 **1. Install Carryseed** with [Homebrew](https://brew.sh/), or download it from the
 [latest release](https://github.com/everettjf/carryseed/releases/latest) and move it to
@@ -152,8 +150,8 @@ For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Ca
 | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off and clean-room policy |
 
-The Android app (`app/`) and the GPU path (`gpu/`) are iDroid's and are kept as they are; Carryseed
-does not build or ship them.
+Carryseed is for the Mac only: iDroid's Android app is not part of it. The GPU path (`gpu/`) is
+iDroid's, carried over to the Mac's GPU ([docs/mac-gpu.md](docs/mac-gpu.md)).
 
 ## Legal
 

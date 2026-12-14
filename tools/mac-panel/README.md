@@ -1,52 +1,26 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Carryseed Mac panel
 
-Carryseed.app runs its own Debian 12 VM on Apple silicon using Virtualization.framework.
+Carryseed.app runs its own Debian 12 VM on Apple silicon with libkrun (Hypervisor.framework), and
+iOS draws with Metal on the Mac's GPU through gpu-host ([docs/mac-gpu.md](../../docs/mac-gpu.md)).
 Open the app to start Linux and iOS. Quit to shut both down. The AppKit and
-AVAudioEngine client reaches the guest through ephemeral loopback ports and VSOCK.
+AVAudioEngine client reaches the guest through ephemeral loopback ports and vsock; the screen
+comes straight from gpu-host's layer into the window.
 See the [build guide](../../docs/vm.md) for the guest and signed app build.
 
-**Settings > General** shows mode, CPU, memory and the allocated size of the
+**Settings > General** shows the VM's state, CPU, memory and the allocated size of the
 sparse data disk. Changes take effect on next launch. **Reset iOS…** permanently
 deletes the built-in system and user data after confirmation. Linux output is in
 `~/Library/Logs/Carryseed/vm.log`.
 
-## External development
-
-For Docker development, run these commands from the repository root. Build the
-four helpers first as described in the build guide if you want networking,
-sound, camera and installation. If you already have an override, add any missing mounts.
-
-```sh
-cp docker/compose.guest.yml docker-compose.override.yml
-docker compose up -d --build
-tools/mac-panel/build.sh
-open --env CARRYSEED_EXTERNAL_SERVICE=1 build/mac-panel/Carryseed.app
-```
-
-Alternatively, select **Use an external Carryseed service (Docker)** in General
-and relaunch. Builds without the images and the standalone executable use this
-mode automatically. The Docker volume is independent of the built-in data disk.
-Use `docker compose logs -f` and `docker compose stop` for the external service.
-
-The container's panel and speaker ports must be published on macOS loopback (`docker-compose.yml` does that). To use different local ports:
-
-```sh
-IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
-```
+## Development
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
-| `IDROID_PANEL_PORT` | `27042` | Display and input on `127.0.0.1` |
-| `IDROID_AUDIO_PORT` | `27043` | Speaker PCM on `127.0.0.1` |
-| `IDROID_VOLUME_PORT` | `27045` | iOS's volume level (the speaker sound is sent at full scale) on `127.0.0.1` |
-| `IDROID_CAMERA_PORT` | `27046` | Camera on `127.0.0.1`. Use the same value for Compose and the Mac app. |
-| `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for setup progress, battery settings and IPA installation |
 | `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 
 While waiting for the first frame, Carryseed polls `/api/setup` once a second. On first run it shows
-the iPhone firmware download, preparation and first boot. In external mode, if the service is unreachable for over
-five seconds, the app offers a startup command and a link to the setup guide, then keeps retrying.
+the iPhone firmware download, preparation and first boot.
 
 Each link retries once a second after disconnecting. The panel pauses while its window is minimized or fully hidden by other windows and reconnects when visible. Audio stays connected independently and may be unavailable while the guest's speaker service starts. Playback buffers about 70 ms of the guest speaker's signed 16-bit PCM before starting or resuming after an underrun.
 
@@ -93,8 +67,7 @@ Telegram, Discord and upstream iDroid.
 
 At launch, and when the Mac's time zone changes, mac-panel sends it to the web panel
 (`POST /api/timezone`). The service points iOS's zone at it, iOS's clock follows at once, and
-the service keeps it for the next boot. Until the app has run once, iOS uses
-`IDROID_TIMEZONE` from `docker-compose.yml`, else UTC.
+the service keeps it for the next boot. Until the app has run once, iOS uses UTC.
 
 ## Install an app
 
@@ -111,8 +84,7 @@ drop `build/hello/CarryseedHello.ipa` onto the panel, then open **Carryseed Hell
 
 Open **Carryseed > Settings… > Device** to see the guest’s battery level and charging state.
 Release the slider to set the level from 0–100% or toggle **Charging** to change external power.
-The web panel saves both settings across restarts. In external mode, if the panel is unreachable, check that its port
-is published, set `IDROID_WEB_PORT` on the Mac to the published port, and reopen Settings.
+The web panel saves both settings across restarts.
 Display, keyboard input and audio work independently of the web panel.
 
 ## One listener on the speaker

@@ -1,18 +1,19 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # A Metal device for iOS on the Mac
 
-On the Mac, iOS runs in a Linux VM (Virtualization.framework) and gets no GPU:
-`MTLCreateSystemDefaultDevice()` returns nil. That one gap is why the Camera shows no picture
-(`FigCapturePreviewSinkPipeline` asks `+[FigMetalContext metalDevice]` first and builds nothing
-without one; Photo mode then aborts with "Output can't be nil"), why Maps' map is grey, and why
-Games, Measure and Apple Vision Pro do not start.
+**Status (0.2.1):** the only way Carryseed runs. The app starts the Linux VM with libkrun
+(`spikes/mac-gpu/krun-vm.c`), gpu-host runs reims-vgpu and metal2vulkan on the Mac's GPU through
+KosmicKrisp (Mesa's Vulkan on Metal), the region and the surface RAM live in the guest's RAM, and
+the screen goes straight from gpu-host's layer into the window. There is no CPU renderer and no
+boot without the GPU any more: `docker/entrypoint.sh` stops when the VM names no GPU host. The
+Virtualization.framework VM, the lavapipe Metal for the camera (option A below) and the QEMU
+spike were removed in 0.2.1; the sections below keep how we got here.
 
-**Status (0.1.6):** option A below is in. `scripts/build-gpu-linux.sh` builds the host for
-Linux into `build/gpu-linux`; the runtime image has lavapipe (Mesa 25.0 from Debian 12's
-backports); `docker/entrypoint.sh` starts the host and boots with `--gpu-only cameracaptured`.
-`metaltri` passes on it, and the Camera shows its preview and takes photos. The host holds about
-1.4 GiB once cameracaptured has compiled its kernels, and does next to no work while the preview
-runs.
+Before, iOS ran in a Virtualization.framework VM and got no GPU: `MTLCreateSystemDefaultDevice()`
+returned nil. That one gap was why the Camera showed no picture
+(`FigCapturePreviewSinkPipeline` asks `+[FigMetalContext metalDevice]` first and builds nothing
+without one; Photo mode then aborts with "Output can't be nil"), why Maps' map was grey, and why
+Games, Measure and Apple Vision Pro did not start.
 
 ## What exists
 
@@ -128,14 +129,14 @@ network device.
 | Network (gvproxy) | DHCP lease 192.168.127.2 from 192.168.127.1; iOS reaches Apple's servers (QUIC on 443) |
 | Shutdown (27044) | guest powers off, `krun-vm` exits 0, gpu-host and gvproxy end |
 
-**In the app.** Settings → General → "Use the Mac's GPU (experimental)" (`vmGPU`) runs `krun-vm`
+**In the app.** The app always runs `krun-vm`
 from the app bundle (`GuestVM.swift`'s `GPUBoot`): `tools/mac-panel/bundle-gpu.sh` copies in
 `krun-vm` (signed with `hypervisor.entitlements`), `libkrun.dylib`, gpu-host and their Homebrew
 libraries (~53 MB), the service's ports go through the same loopback bridges to `krun-vm`'s
 sockets, the console to `vm.log`, gpu-host to `gpu-host.log`, shutdown through 27044 then
 SIGTERM. `vm/init` reads `carryseed.gpu=` from the kernel command line and the entrypoint gives
-every process the device. The QEMU layout stays in `spikes/mac-gpu/qemu.sh` (it reaches the
-host by `tcp:` and QEMU's user network).
+every process the device. (The QEMU layout, which reached the host by `tcp:` and QEMU's user
+network, was removed in 0.2.1; it is in the history.)
 
 **What it took beyond the link.** KosmicKrisp has no fragment shader interlock and no
 `VK_EXT_rasterization_order_attachment_access`, so the device now answers raster order groups

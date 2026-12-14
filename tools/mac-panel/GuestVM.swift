@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
-import Virtualization
 
 private func systemError() -> NSError {
     NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
 }
 
 // The service's TCP ports in the VM (panel, audio, web, volume, camera) reach the app as local
-// TCP ports on 127.0.0.1. Each connection opens a vsock connection to the same port in the guest:
-// Virtualization.framework's, or libkrun's (the Mac GPU mode), which krun-vm offers as a Unix
-// socket for each port. In the guest vm/vsock-relay connects it on to the service.
+// TCP ports on 127.0.0.1. Each connection opens a vsock connection to the same port in the guest,
+// which krun-vm offers as a Unix socket for each port. In the guest vm/vsock-relay connects it on
+// to the service.
 // Each direction copies on its own thread so screen traffic never holds up touches and keys.
 private func blocking(_ fd: Int32) {
     let flags = fcntl(fd, F_GETFL)
@@ -53,8 +52,8 @@ private func loopbackListener() throws -> (Int32, UInt16) {
     return (listener, UInt16(bigEndian: address.sin_port))
 }
 
-// The socket gpu-host shows the screen through in the GPU mode (gpu/host/display_out_mac.mm),
-// while the VM runs; nil otherwise.
+// The socket gpu-host shows the screen through (gpu/host/display_out_mac.mm), while the VM runs;
+// nil otherwise.
 final class HostDisplaySocket: @unchecked Sendable {
     static let shared = HostDisplaySocket()
     private let lock = NSLock()
@@ -88,13 +87,7 @@ final class PortBridge: @unchecked Sendable {
     let guestPort: UInt32
     private(set) var port: UInt16 = 0
     private let listener: Int32
-    private let lock = NSLock()
-    @MainActor var forward: String?  // the libkrun VM's socket for this port
-    private var _device: VZVirtioSocketDevice?
-    @MainActor var device: VZVirtioSocketDevice? {
-        get { lock.withLock { _device } }
-        set { lock.withLock { _device = newValue } }
-    }
+    @MainActor var forward: String?  // the VM's socket for this port
 
     init(guestPort: UInt32) throws {
         self.guestPort = guestPort
@@ -123,19 +116,9 @@ final class PortBridge: @unchecked Sendable {
             _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             _ = setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
             DispatchQueue.main.async { [self] in
-                if let forward {
-                    DispatchQueue.global().async {
-                        guard let guest = connectUnix(forward) else { close(client); return }
-                        Self.relay(client, guest)
-                    }
-                    return
-                }
-                guard let device else { close(client); return }
-                device.connect(toPort: guestPort) { result in
-                    guard case .success(let connection) = result else { close(client); return }
-                    let guest = dup(connection.fileDescriptor)
-                    connection.close()
-                    guard guest >= 0 else { close(client); return }
+                guard let forward else { close(client); return }
+                DispatchQueue.global().async {
+                    guard let guest = connectUnix(forward) else { close(client); return }
                     Self.relay(client, guest)
                 }
             }
@@ -144,30 +127,24 @@ final class PortBridge: @unchecked Sendable {
 }
 
 @MainActor
-final class GuestVM: NSObject, @MainActor VZVirtualMachineDelegate {
+final class GuestVM: NSObject {
     static let shared = GuestVM()
     private let files = FileManager.default
     private let resources = Bundle.main.resourceURL?.appendingPathComponent("vm")
     let disk = URL.applicationSupportDirectory.appendingPathComponent("Carryseed/data.img")
     let log = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed/vm.log")
-    let forcedExternal = ProcessInfo.processInfo.environment["CARRYSEED_EXTERNAL_SERVICE"] == "1"
-    var bundled: Bool {
-        guard let resources else { return false }
+    private let gpuBin = Bundle.main.resourceURL?.appendingPathComponent("gpu/bin")
+    // Linux (vm/) and the VM with the Mac's GPU (gpu/, bundle-gpu.sh) are both in the bundle.
+    private var complete: Bool {
+        guard let resources, let gpuBin else { return false }
+        let lib = gpuBin.deletingLastPathComponent().appendingPathComponent("lib/libkrun.dylib")
         return ["Image", "rootfs.img"].allSatisfy {
             files.fileExists(atPath: resources.appendingPathComponent($0).path)
-        }
-    }
-    lazy var enabled = bundled && !forcedExternal && !UserDefaults.standard.bool(forKey: "externalService")
-    private let gpuBin = Bundle.main.resourceURL?.appendingPathComponent("gpu/bin")
-    var gpuAvailable: Bool {
-        guard let gpuBin else { return false }
-        let lib = gpuBin.deletingLastPathComponent().appendingPathComponent("lib/libkrun.dylib")
-        return files.fileExists(atPath: lib.path) && ["gpu-host", "krun-vm"].allSatisfy {
+        } && files.fileExists(atPath: lib.path) && ["gpu-host", "krun-vm", "gvproxy"].allSatisfy {
             files.isExecutableFile(atPath: gpuBin.appendingPathComponent($0).path)
         }
     }
     private var gpu: GPUBoot?
-    private var machine: VZVirtualMachine?
     private var bridges = [PortBridge]()
     private var diskLock: FileHandle?
     private var stopping: ((Bool) -> Void)?
@@ -176,16 +153,16 @@ final class GuestVM: NSObject, @MainActor VZVirtualMachineDelegate {
     private(set) var failure: String?
     var running: Bool {
         guard stopping == nil && failure == nil else { return false }
-        return gpu != nil ? state == "Running" : machine?.state == .running
+        return gpu != nil && state == "Running"
     }
     var ports: [UInt16] { bridges.map(\.port) }
-    var active: Bool { machine != nil || gpu != nil }
+    var active: Bool { gpu != nil }
     static let mib: UInt64 = 1 << 20
-    static let cpuRange = VZVirtualMachineConfiguration.minimumAllowedCPUCount...VZVirtualMachineConfiguration.maximumAllowedCPUCount
+    static let cpuRange = 1...ProcessInfo.processInfo.activeProcessorCount
+    // In GiB steps (start()); the GPU's 2 GiB come on top.
     static let memoryRange: ClosedRange<Int> = {
-        let lower = Int((VZVirtualMachineConfiguration.minimumAllowedMemorySize + mib - 1) / mib)
-        let upper = Int(VZVirtualMachineConfiguration.maximumAllowedMemorySize / mib)
-        return min(upper, max(4096, lower))...upper
+        let total = Int(ProcessInfo.processInfo.physicalMemory / mib)
+        return 4096...max(4096, (total - 4096) / 1024 * 1024)
     }()
     static var defaultCPU: Int { min(max(2, ProcessInfo.processInfo.activeProcessorCount - 2), 8) }
     static var defaultMemory: Int { min(8192, max(4096, Int(ProcessInfo.processInfo.physicalMemory / mib / 2))) }
@@ -224,33 +201,6 @@ final class GuestVM: NSObject, @MainActor VZVirtualMachineDelegate {
         }
     }
 
-    private func configuration() throws -> VZVirtualMachineConfiguration {
-        guard let resources else { throw CocoaError(.fileNoSuchFile) }
-        let config = VZVirtualMachineConfiguration()
-        let boot = VZLinuxBootLoader(kernelURL: resources.appendingPathComponent("Image"))
-        boot.commandLine = "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet"
-        config.bootLoader = boot
-        config.platform = VZGenericPlatformConfiguration()
-        config.cpuCount = cpu
-        config.memorySize = UInt64(memory) * Self.mib
-        let root = try VZDiskImageStorageDeviceAttachment(url: resources.appendingPathComponent("rootfs.img"), readOnly: true)
-        let data = try VZDiskImageStorageDeviceAttachment(url: disk, readOnly: false,
-                                                         cachingMode: .automatic, synchronizationMode: .full)
-        config.storageDevices = [root, data].map { VZVirtioBlockDeviceConfiguration(attachment: $0) }
-        let network = VZVirtioNetworkDeviceConfiguration()
-        network.attachment = VZNATNetworkDeviceAttachment()
-        config.networkDevices = [network]
-        config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
-        config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
-        config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
-        try rotateLog()
-        let console = VZVirtioConsoleDeviceSerialPortConfiguration()
-        console.attachment = try VZFileSerialPortAttachment(url: log, append: false)
-        config.serialPorts = [console]
-        try config.validate()
-        return config
-    }
-
     private func rotateLog() throws {
         let directory = log.deletingLastPathComponent()
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -268,101 +218,39 @@ final class GuestVM: NSObject, @MainActor VZVirtualMachineDelegate {
     }
 
     func start(reset: Bool = false) {
-        guard enabled, !active else { return }
+        guard !active else { return }
         cpu = Self.setting("vmCPU", Self.defaultCPU, Self.cpuRange)
-        memory = Self.setting("vmMemory", Self.defaultMemory, Self.memoryRange)
+        memory = (Self.setting("vmMemory", Self.defaultMemory, Self.memoryRange) + 1023) / 1024 * 1024
+        guard complete, let gpuBin, let resources else {
+            report("Failed", "This copy of Carryseed is incomplete. Download it again from carryseed’s releases.")
+            return
+        }
         report("Starting")
         do {
             try prepareDisk(reset: reset)
-            if gpuAvailable, UserDefaults.standard.bool(forKey: "vmGPU"), let gpuBin, let resources {
-                try rotateLog()
-                try prepareBridges()
-                let boot = GPUBoot()
-                gpu = boot
-                memory = (memory + 1023) / 1024 * 1024
-                Task {
-                    let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk, log: log,
-                                                cpu: cpu, memory: memory, bridges: bridges) { report("Running") }
-                    gpu = nil
-                    let callback = stopping
-                    stopping = nil
-                    if let reason { report("Failed", reason) } else { report("Stopped") }
-                    callback?(true)
-                }
-                return
-            }
-            let vm = VZVirtualMachine(configuration: try configuration())
-            machine = vm
-            vm.delegate = self
-            vm.start { [self] result in
-                guard machine === vm else { return }
-                switch result {
-                case .failure(let error): finished(vm, error.localizedDescription)
-                case .success:
-                    if stopping != nil { requestShutdown(vm); return }
-                    do {
-                        guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
-                            throw CocoaError(.featureUnsupported)
-                        }
-                        try prepareBridges()
-                        for bridge in bridges { bridge.device = device }
-                        report("Running")
-                    } catch {
-                        stop { [self] _ in report("Failed", error.localizedDescription) }
-                    }
-                }
+            try rotateLog()
+            try prepareBridges()
+            let boot = GPUBoot()
+            gpu = boot
+            Task {
+                let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk, log: log,
+                                            cpu: cpu, memory: memory, bridges: bridges) { report("Running") }
+                gpu = nil
+                let callback = stopping
+                stopping = nil
+                if let reason { report("Failed", reason) }
+                else if callback == nil { report("Failed", "Linux shut down unexpectedly.") }
+                else { report("Stopped") }
+                callback?(true)
             }
         } catch { report("Failed", error.localizedDescription) }
     }
 
     func stop(_ completion: @escaping (Bool) -> Void) {
-        if let gpu {
-            stopping = completion
-            gpu.stopRequested = true
-            report("Stopping")
-            return
-        }
-        guard let vm = machine else { completion(true); return }
-        // Quit supersedes a pending reset.
-        let pending = stopping != nil
+        guard let gpu else { completion(true); return }
         stopping = completion
-        guard !pending else { return }
+        gpu.stopRequested = true
         report("Stopping")
-        bridges.forEach { $0.device = nil }
-        if vm.canRequestStop { requestShutdown(vm) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self, weak vm] in
-            guard let self, let vm, self.machine === vm, self.stopping != nil else { return }
-            if vm.state == .stopped || vm.state == .error { self.finished(vm, nil); return }
-            vm.stop { error in
-                guard self.machine === vm else { return }
-                if let error, vm.state != .stopped && vm.state != .error {
-                    let callback = self.stopping
-                    self.stopping = nil
-                    self.report("Failed", error.localizedDescription)
-                    callback?(false)
-                } else { self.finished(vm, nil) }
-            }
-        }
-    }
-
-    private func requestShutdown(_ vm: VZVirtualMachine) {
-        try? vm.requestStop()
-        (vm.socketDevices.first as? VZVirtioSocketDevice)?.connect(toPort: 27044) { _ in }
-    }
-
-    private func finished(_ vm: VZVirtualMachine, _ reason: String?) {
-        guard machine === vm else { return }
-        bridges.forEach { $0.device = nil }
-        machine = nil
-        let callback = stopping
-        stopping = nil
-        if callback == nil { report("Failed", reason ?? "Linux shut down unexpectedly.") }
-        else { report("Stopped"); DispatchQueue.main.async { callback?(true) } }
-    }
-
-    func guestDidStop(_ virtualMachine: VZVirtualMachine) { finished(virtualMachine, nil) }
-    func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
-        finished(virtualMachine, error.localizedDescription)
     }
 
     @objc func restart() { stop { [self] stopped in if stopped { start() } } }
@@ -403,9 +291,8 @@ private final class GPUBoot {
             var env = ProcessInfo.processInfo.environment
             env["HOME"] = home.path
             env["TMPDIR"] = home.path
-            // The guest's network: gvproxy's NAT, where the bundle has it (bundle-gpu.sh).
-            let gvproxy = bin.appendingPathComponent("gvproxy")
-            env["CARRYSEED_GVPROXY"] = FileManager.default.isExecutableFile(atPath: gvproxy.path) ? gvproxy.path : nil
+            // The guest's network: gvproxy's NAT (bundle-gpu.sh).
+            env["CARRYSEED_GVPROXY"] = bin.appendingPathComponent("gvproxy").path
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_MODE"] = "1170x2532"

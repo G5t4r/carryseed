@@ -8,13 +8,13 @@ from source for development is in [building.md](building.md).
 
 ## What you need
 
-- An Apple silicon Mac with macOS 13 or newer.
+- An Apple silicon Mac with macOS 27 or newer.
 - About 40 GB of free disk space and an internet connection for first setup.
 
 ## Set up
 
 Open **Carryseed.app**. The app includes Linux and the helpers for networking,
-sound and app installation. Docker and Xcode are only needed for development.
+sound and app installation. Docker and Xcode are only needed to build it yourself.
 To build your own copy, follow the [Mac build guide](vm.md).
 
 Carryseed starts Linux, downloads about 11 GB of firmware from Apple, prepares
@@ -97,27 +97,20 @@ needed up to 64 GiB. Resource changes apply at the next start.
 disk.** After confirmation, Carryseed stops Linux, removes the disk and starts
 setup again. Back up anything you need first.
 
-Developers can select **Use an external Carryseed service (Docker)** and relaunch.
-The Docker volume and built-in disk are separate. Switching modes does not migrate
-data. See [external mode](../tools/mac-panel/README.md#external-development).
-
 ## What works
 
-Rendering is done by the CPU by default. **Use the Mac's GPU (experimental)** in Settings
-(built-in Linux, applied at the next start) runs the VM under libkrun instead, so iOS draws with
-Metal on this Mac's GPU and the screen goes straight into the window; it uses 2 GiB more memory
-([details](mac-gpu.md)). With the CPU renderer, most system apps open
-and work. Apps that need Metal or ARKit do not start (Games, Measure, Apple Vision Pro),
-Weather has a plain sky instead of an animated one and shows no forecast, and Maps shows no map. There is no Apple Account sign-in, so the App Store, iCloud and FaceTime
-do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+iOS draws with Metal on your Mac's GPU, and the screen goes straight into the window
+([details](mac-gpu.md)). Most system apps open and work, Maps included. Opening Weather makes the
+Home Screen restart for a moment. There is no Apple Account sign-in, so the App Store, iCloud and
+FaceTime do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ## If something goes wrong
 
 If Linux stops unexpectedly, choose **Show Log** to inspect
 `~/Library/Logs/Carryseed/vm.log` and **Restart** to try again. The previous
 run is saved as `vm.previous.log`. Check free space and internet access if
-setup stalls. If the app asks for Docker, check Settings > General and make
-sure you installed a build containing the VM images.
+setup stalls. If the app says it is incomplete, download it again. The GPU side writes
+`~/Library/Logs/Carryseed/gpu-host.log`.
 
 Report problems at <https://github.com/everettjf/carryseed/issues> with relevant
 log lines after removing any private information.

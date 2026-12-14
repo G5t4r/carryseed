@@ -32,7 +32,7 @@
 	<key>CFBundleVersion</key>
 	<string>10</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>13.0</string>
+	<string>27.0</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Carryseed shares this Mac's camera with iOS when an app in iOS opens the camera.</string>
 	<key>NSHighResolutionCapable</key>

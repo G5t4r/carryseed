@@ -102,8 +102,6 @@ bool g_present = false;
 constexpr int kMaxKept = 16;
 char g_kept[kMaxKept][64];
 int g_nkept = 0;
-char g_only[kMaxKept][64];  // --gpu-only: none, every program not kept
-int g_nonly = 0;
 Record g_record;
 std::vector<uint8_t> g_info;  // the device info, then the video caps
 
@@ -679,17 +677,10 @@ void keep_from(const char* program) {
   if (g_nkept < kMaxKept) snprintf(g_kept[g_nkept++], sizeof g_kept[0], "%s", program);
 }
 
-void give_only_to(const char* program) {
-  if (g_nonly < kMaxKept) snprintf(g_only[g_nonly++], sizeof g_only[0], "%s", program);
-}
-
 bool kept_from(const char* program) {
   for (int i = 0; i < g_nkept; ++i)
     if (strcmp(g_kept[i], program) == 0) return true;
-  if (g_nonly == 0) return false;
-  for (int i = 0; i < g_nonly; ++i)
-    if (strcmp(g_only[i], program) == 0) return false;
-  return true;
+  return false;
 }
 
 bool kept_from_here() {

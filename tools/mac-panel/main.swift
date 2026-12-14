@@ -19,15 +19,6 @@ private let keyMagic: UInt32 = 0x594b4449     // IDKY
 private let audioMagic: UInt32 = 0x55414449   // IDAU
 private let volumeMagic: UInt32 = 0x4C564449  // IDVL
 
-private func port(_ name: String, default fallback: UInt16) -> UInt16 {
-    guard let value = ProcessInfo.processInfo.environment[name] else { return fallback }
-    guard let parsed = UInt16(value), parsed != 0 else {
-        fputs("\(name) must be a TCP port from 1 to 65535\n", stderr)
-        exit(2)
-    }
-    return parsed
-}
-
 func connectLoopback(_ port: UInt16) -> Int32? {
     let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
     guard fd >= 0 else { return nil }
@@ -689,10 +680,9 @@ private final class SetupView: NSView {
         Device(name: "Apple Watch", symbol: "applewatch"),
     ]
     private enum State: Equatable {
-        case starting, setup(Int), offline, unresponsive
+        case starting, setup(Int), unresponsive
     }
 
-    private let command = "docker compose up -d"
     private let progress = NSProgressIndicator()
     private let amount = NSTextField(labelWithString: "")
     private var state: State?
@@ -732,7 +722,7 @@ private final class SetupView: NSView {
         }
 
         let vm = GuestVM.shared
-        render(vm.enabled ? .setup(vm.state == "Pending" ? -2 : -1) : .starting)
+        render(.setup(vm.state == "Pending" ? -2 : -1))
         guard let url = webPanelURL?.appendingPathComponent("api/setup") else { return }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
         polling = Task { [weak self] in
@@ -747,8 +737,7 @@ private final class SetupView: NSView {
                     lastSuccess = clock.now
                     self?.update(status)
                 } else if clock.now - lastSuccess > .seconds(5) {
-                    if !vm.enabled { self?.render(.offline) }
-                    else if clock.now - lastSuccess > .seconds(45) { self?.render(.unresponsive) }
+                    if clock.now - lastSuccess > .seconds(45) { self?.render(.unresponsive) }
                     else { self?.render(.setup(-1)) }
                 }
                 try? await clock.sleep(until: next)
@@ -826,9 +815,9 @@ private final class SetupView: NSView {
             steps.alignment = .leading
             add(steps)
             let vm = GuestVM.shared
-            let labels = (vm.enabled ? ["Start Linux"] : []) + ["Download iOS firmware from Apple", "Prepare iOS", "First boot"]
+            let labels = ["Start Linux", "Download iOS firmware from Apple", "Prepare iOS", "First boot"]
             for (offset, text) in labels.enumerated() {
-                let index = offset - (vm.enabled ? 1 : 0)
+                let index = offset - 1
                 let failed = index == -1 && error != nil
                 let done = step > index
                 let icon = symbol(done ? "checkmark.circle.fill" : "circle", size: 15,
@@ -867,36 +856,6 @@ private final class SetupView: NSView {
             note.font = .systemFont(ofSize: 12)
             note.textColor = .secondaryLabelColor
             add(note)
-        case .offline:
-            add(title("Carryseed service isn't running"))
-            let explanation = NSTextField(wrappingLabelWithString:
-                "Start Docker, then run this command in Terminal from the Carryseed folder. We’ll reconnect automatically.")
-            explanation.alignment = .center
-            explanation.textColor = .secondaryLabelColor
-            add(explanation)
-            let field = NSTextField(labelWithString: command)
-            field.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            field.isSelectable = true
-            let copy = NSButton(title: "Copy", target: self, action: #selector(copyCommand))
-            let box = NSBox()
-            box.boxType = .custom
-            box.cornerRadius = 8
-            box.borderColor = .separatorColor
-            box.fillColor = .controlBackgroundColor
-            box.titlePosition = .noTitle
-            box.contentViewMargins = .zero
-            let row = NSStackView(views: [field, copy])
-            row.translatesAutoresizingMaskIntoConstraints = false
-            box.contentView?.addSubview(row)
-            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10).isActive = true
-            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10).isActive = true
-            row.centerYAnchor.constraint(equalTo: box.centerYAnchor).isActive = true
-            box.heightAnchor.constraint(equalToConstant: 46).isActive = true
-            add(box)
-            let guide = NSButton(title: "Setup Guide", target: self, action: #selector(openGuide))
-            guide.isBordered = false
-            guide.contentTintColor = .linkColor
-            stack.addArrangedSubview(guide)
         }
     }
 
@@ -959,16 +918,6 @@ private final class SetupView: NSView {
             check.topAnchor.constraint(equalTo: box.topAnchor, constant: 7).isActive = true
         }
         return box
-    }
-
-    @objc private func copyCommand(_ sender: NSButton) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(command, forType: .string)
-        sender.title = "Copied"
-    }
-
-    @objc private func openGuide() {
-        NSWorkspace.shared.open(URL(string: "https://carryseed.com/#getting-started")!)
     }
 }
 
@@ -1325,14 +1274,8 @@ private final class PanelView: NSView {
 @MainActor
 private var webPanelURL: URL? {
     let guest = GuestVM.shared
-    if guest.enabled {
-        guard guest.running, guest.ports.count == 5 else { return nil }
-        let port = guest.ports[2]
-        return URL(string: "http://127.0.0.1:\(port)")
-    }
-    guard let port = UInt16(ProcessInfo.processInfo.environment["IDROID_WEB_PORT"] ?? "8080"),
-          port != 0 else { return nil }
-    return URL(string: "http://127.0.0.1:\(port)")
+    guard guest.running, guest.ports.count == 5 else { return nil }
+    return URL(string: "http://127.0.0.1:\(guest.ports[2])")
 }
 
 // The project's pages, in Settings and the Help menu.
@@ -1400,44 +1343,24 @@ private final class Settings: NSObject {
         super.init()
         tabs.tabStyle = .toolbar
         tabs.transitionOptions = .crossfade
-        let external = NSButton(checkboxWithTitle: "Use an external Carryseed service (Docker)",
-                                target: self, action: #selector(changeMode))
-        external.state = vm.enabled ? .off : .on
-        external.isEnabled = vm.bundled && !vm.forcedExternal
-        var rows: [[NSView]] = [
-            [NSTextField(labelWithString: "Mode:"), NSTextField(labelWithString:
-                vm.enabled ? "Built-in Linux" : "External service")],
-            [NSGridCell.emptyContentView, external],
+        let path = NSTextField(wrappingLabelWithString: (vm.disk.path as NSString).abbreviatingWithTildeInPath)
+        path.isSelectable = true
+        path.widthAnchor.constraint(equalToConstant: 295).isActive = true
+        reset.target = self
+        reset.action = #selector(resetIOS)
+        let reveal = NSButton(title: "Show in Finder", target: self, action: #selector(showDisk))
+        let rows: [[NSView]] = [
             [NSTextField(labelWithString: "Status:"), connection],
             [NSTextField(labelWithString: "Panel host:"), host],
+            [NSTextField(labelWithString: "Linux:"), vmStatus],
+            [NSTextField(labelWithString: "CPUs:"), resource("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange)],
+            [NSTextField(labelWithString: "Memory (MiB):"), resource("vmMemory", GuestVM.defaultMemory, GuestVM.memoryRange)],
+            [NSGridCell.emptyContentView, NSTextField(labelWithString: "Changes apply on the next start.")],
+            [NSTextField(labelWithString: "Data disk:"), path],
+            [NSGridCell.emptyContentView, diskSize],
+            [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
         ]
-        if vm.bundled {
-            let path = NSTextField(wrappingLabelWithString: (vm.disk.path as NSString).abbreviatingWithTildeInPath)
-            path.isSelectable = true
-            path.widthAnchor.constraint(equalToConstant: 295).isActive = true
-            reset.target = self
-            reset.action = #selector(resetIOS)
-            let reveal = NSButton(title: "Show in Finder", target: self, action: #selector(showDisk))
-            rows += [
-                [NSTextField(labelWithString: "Linux:"), vmStatus],
-                [NSTextField(labelWithString: "CPUs:"), resource("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange)],
-                [NSTextField(labelWithString: "Memory (MiB):"), resource("vmMemory", GuestVM.defaultMemory, GuestVM.memoryRange)],
-            ]
-            if vm.gpuAvailable {
-                let gpu = NSButton(checkboxWithTitle: "Use the Mac's GPU (experimental)",
-                                   target: self, action: #selector(changeGPU))
-                gpu.state = UserDefaults.standard.bool(forKey: "vmGPU") ? .on : .off
-                gpu.toolTip = "Runs the VM under libkrun so iOS draws with this Mac's GPU. Uses 2 GiB more memory."
-                rows.append([NSGridCell.emptyContentView, gpu])
-            }
-            rows += [
-                [NSGridCell.emptyContentView, NSTextField(labelWithString: "Changes apply on the next start.")],
-                [NSTextField(labelWithString: "Data disk:"), path],
-                [NSGridCell.emptyContentView, diskSize],
-                [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
-            ]
-        }
-        addTab("General", symbol: "gearshape", content: grid(rows), height: vm.bundled ? (vm.gpuAvailable ? 465 : 430) : 160)
+        addTab("General", symbol: "gearshape", content: grid(rows), height: 360)
 
         slider.isContinuous = false
         slider.target = self
@@ -1584,14 +1507,6 @@ private final class Settings: NSObject {
         sender.integerValue = value
     }
 
-    @objc private func changeGPU(_ sender: NSButton) {
-        UserDefaults.standard.set(sender.state == .on, forKey: "vmGPU")
-    }
-
-    @objc private func changeMode(_ sender: NSButton) {
-        UserDefaults.standard.set(sender.state == .on, forKey: "externalService")
-    }
-
     @objc private func showDisk() {
         NSWorkspace.shared.activateFileViewerSelecting([vm.disk])
     }
@@ -1668,15 +1583,13 @@ private final class Settings: NSObject {
     }
 
     func refreshVM() {
-        let number = vm.enabled ? vm.ports.first : port("IDROID_PANEL_PORT", default: 27042)
-        host.stringValue = number.map { "127.0.0.1:\($0)" } ?? "—"
-        guard vm.bundled else { return }
-        vmStatus.stringValue = vm.enabled ? "\(vm.state) · \(vm.cpu) CPUs · \(vm.memory) MiB" : "Off"
+        host.stringValue = vm.ports.first.map { "127.0.0.1:\($0)" } ?? "—"
+        vmStatus.stringValue = "\(vm.state) · \(vm.cpu) CPUs · \(vm.memory) MiB"
         var info = stat()
         let exists = stat(vm.disk.path, &info) == 0
         diskSize.stringValue = exists ? ByteCountFormatter.string(fromByteCount: info.st_blocks * 512,
                                                                    countStyle: .file) + " on disk" : "Not created"
-        reset.isEnabled = vm.enabled && exists && vm.state != "Stopping"
+        reset.isEnabled = exists && vm.state != "Stopping"
     }
 
     func show() {
@@ -1712,8 +1625,7 @@ private final class Settings: NSObject {
         slider.isEnabled = false
         charging.isEnabled = false
         guard let base = webPanelURL else {
-            status.stringValue = vm.enabled ? "Battery controls are available once Linux starts."
-                : "Battery control needs a valid web panel port (IDROID_WEB_PORT)."
+            status.stringValue = "Battery controls are available once Linux starts."
             return
         }
         let host = base.absoluteString
@@ -2131,11 +2043,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenus()
         window.makeKeyAndOrderFront(nil)
-        if #available(macOS 14, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        NSApp.activate()
         view.wake = { [weak self] in
             guard let self, self.wasDark, self.view.session != nil else { return false }
             self.press(0x30)
@@ -2143,15 +2051,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         updateVisibility()
         scheduleDisplay(hz: 0)
-        if vm.enabled {
-            vm.changed = { [weak self] in self?.vmChanged() }
-            vm.start()
-        } else {
-            connect(panelPort: port("IDROID_PANEL_PORT", default: 27042),
-                    audioPort: port("IDROID_AUDIO_PORT", default: 27043),
-                    volumePort: port("IDROID_VOLUME_PORT", default: 27045),
-                    cameraPort: port("IDROID_CAMERA_PORT", default: 27046))
-        }
+        vm.changed = { [weak self] in self?.vmChanged() }
+        vm.start()
         updates.checkAtLaunch()
     }
 
@@ -2225,7 +2126,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             view.cancelTouch()
         }
         visible = value
-        panel.setVisible(value && audio != nil && (!vm.enabled || vm.running))
+        panel.setVisible(value && audio != nil && vm.running)
         hostDisplay.setShowing(value)
         present()
     }
@@ -2405,21 +2306,19 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
             }
             // Finder can deliver a document before applicationDidFinishLaunching.
-            if vm.enabled {
-                let deadline = ProcessInfo.processInfo.systemUptime + 60
-                showInstall("Waiting for Linux…")
-                while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
-                    if let base = webPanelURL {
-                        let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
-                                               cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
-                        if let (_, response) = try? await URLSession.shared.data(for: probe),
-                           (response as? HTTPURLResponse)?.statusCode == 200 { break }
-                    }
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+            let deadline = ProcessInfo.processInfo.systemUptime + 60
+            showInstall("Waiting for Linux…")
+            while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
+                if let base = webPanelURL {
+                    let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
+                                           cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
+                    if let (_, response) = try? await URLSession.shared.data(for: probe),
+                       (response as? HTTPURLResponse)?.statusCode == 200 { break }
                 }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
             guard let base = webPanelURL else {
-                showInstall(vm.enabled ? "Linux is unavailable." : "Set IDROID_WEB_PORT to a valid port.")
+                showInstall("Linux is unavailable.")
                 return
             }
             let url = base.appendingPathComponent("api/install")

@@ -8,8 +8,8 @@ dist="$repo/work/src/reims-vgpu/target/dist-vulkan"
 rm -rf "$gpu"
 if ! command -v brew >/dev/null || [ ! -x "$dist/bin/gpu-host" ] ||
     [ ! -x "$dist/bin/reims-vgpu-compile" ] || [ ! -f "$dist/lib/libreims_vgpu.dylib" ]; then
-    echo "Skipping Mac GPU: need Homebrew and gpu-host, reims-vgpu-compile and libreims_vgpu in $dist" >&2
-    exit 0
+    echo "Mac GPU: need Homebrew and gpu-host, reims-vgpu-compile and libreims_vgpu in $dist" >&2
+    exit 1
 fi
 # The VM: libkrun with our patch, and krun-vm (spikes/mac-gpu/build-libkrun.sh).
 krun_vm="$repo/build/krun-vm"
@@ -19,8 +19,8 @@ krun="$repo/work/src/libkrun/target/release/libkrun.dylib"
 gvproxy="$repo/build/gvproxy"
 loader="$(brew --prefix vulkan-loader)/lib/libvulkan.1.dylib"
 driver="$(brew --prefix mesa)/lib/libvulkan_kosmickrisp.dylib"
-for file in "$krun_vm" "$krun" "$loader" "$driver"; do
-    if [ ! -f "$file" ]; then echo "Skipping Mac GPU: missing $file" >&2; exit 0; fi
+for file in "$krun_vm" "$krun" "$gvproxy" "$loader" "$driver"; do
+    if [ ! -f "$file" ]; then echo "Mac GPU: missing $file" >&2; exit 1; fi
 done
 mkdir -p "$gpu/bin" "$gpu/lib"
 python3 - "$gpu" "$dist" "$krun_vm" "$krun" "$loader" "$driver" "$gvproxy" <<'PY'
@@ -77,14 +77,13 @@ def bundle(src, directory):
 
 for binary in (krun_vm, dist / "bin/gpu-host", dist / "bin/reims-vgpu-compile"):
     bundle(binary, "bin")
-if gvproxy.is_file():
-    bundle(gvproxy, "bin")
+bundle(gvproxy, "bin")
 for library in (dist / "lib/libreims_vgpu.dylib", krun, loader, driver):
     bundle(library, "lib")
 
 # Use the installed keg's formula, not the current Homebrew catalog.
 with (gpu / "LICENSES.txt").open("w") as out:
-    for project in ("reims-vgpu", "metal2vulkan", "libkrun") + (("gvisor-tap-vsock",) if gvproxy.is_file() else ()):
+    for project in ("reims-vgpu", "metal2vulkan", "libkrun", "gvisor-tap-vsock"):
         print("==", project, file=out)
         print((Path("../../work/src") / project / "LICENSE").read_text(), file=out)
     for text in sorted(Path("../../work/src/reims-vgpu/LICENSES").glob("*.txt")):

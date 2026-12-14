@@ -155,6 +155,9 @@ int main(int argc, char** argv) {
   // libkrun writes to the Mac side's sockets, which hang up at will: a write to one that has
   // must fail, not end the VM (SIGPIPE's default).
   signal(SIGPIPE, SIG_IGN);
+  // libkrun binds its end of the network's socket in TMPDIR (krun-net-PID-N.sock): keep it in
+  // SOCKETS-DIR, whose path is short, below sockaddr_un's 104 bytes whatever the caller's TMPDIR.
+  setenv("TMPDIR", dir, 1);
   krun = dlopen(lib, RTLD_NOW);
   if (!krun) {
     fprintf(stderr, "krun-vm: %s\n", dlerror());

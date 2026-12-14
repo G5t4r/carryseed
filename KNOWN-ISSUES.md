@@ -2,49 +2,39 @@
 
 ## Carryseed on the Mac
 
-Status of the 49 apps on the Home Screen of iOS 27.2.1 on Carryseed 0.1.5, checked with
-`scripts/app-audit.py` (each app opened, screenshotted and checked for a crash) and by hand. The
-container has no GPU: everything is drawn by the CPU.
+Carryseed draws iOS with Metal on the Mac's GPU (since 0.2.1 the only way; there is no CPU
+renderer any more). The app list below was checked on 0.1.5, which drew on the CPU; with the GPU,
+Maps shows its map and materials have their glass again. A fresh check of every app is still to
+do.
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
 App Store (browsing; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
 Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
-sign in), Fitness, Freeform, Health, Home, Journal, Magnifier (no camera), Mail (add an account),
-Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
+sign in), Fitness, Freeform, Games (opens; its service needs an account), Health, Home, Journal, Magnifier (no camera), Mail (add an account),
+Maps, Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
 Wi-Fi), Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
 iTunes Store.
 
-**Partly**: Maps (places, search and guides work; the map itself is grey, it needs Metal);
-Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
+**Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
-Weather opens and shows its cities over a plain sky gradient: the animated sky
-(VFX.framework) needs a Metal device, so without a GPU it is left out. It shows no forecast
-("--"), and its widget says "Weather Unavailable": every request to Apple's weather service is
-signed with FairPlay ("Mescal"), which needs the phone's own hardware, and Carryseed does not
-imitate it.
+**Breaks the Home Screen: Weather.** Opening it makes iOS's display server (backboardd) fail to
+build a render pipeline (blending into a two-plane YUV surface, which the Metal translation does
+not do yet): the screen goes black and the Home Screen restarts, a few times, then recovers. The
+widget says "Weather Unavailable" in any case: every request to Apple's weather service is signed
+with FairPlay ("Mescal"), which needs the phone's own hardware, and Carryseed does not imitate it.
 
-**Do not start, need Metal or ARKit**: Apple Vision Pro, Games, Measure.
+Not checked with the GPU yet: Measure and Apple Vision Pro (they need ARKit).
 
 Also known:
 
-- No GPU, so no Metal apps or games; frame rate is up to 30 a second. The experimental
-  **Use the Mac's GPU** setting gives iOS Metal on the Mac's GPU ([docs/mac-gpu.md](docs/mac-gpu.md)):
-  in it a Camera recording is sometimes encoded by the Mac and plays, but often the camera
-  service takes iOS's software encoder, which crashes, and nothing is saved.
 - Camera: preview and photos come from the Mac's camera or a movie (Settings > Device > Camera),
-  one 1280 × 720 picture for the front and back cameras. Videos are saved empty: iOS records
-  with the phone's hardware video encoder, which Carryseed does not have.
-- Metal runs on the CPU (lavapipe) and only for the camera's service; apps still draw without a
-  GPU, so Maps' map, Games, Measure and Apple Vision Pro still need one.
+  one 1280 × 720 picture for the front and back cameras. A recording is sometimes encoded by
+  the Mac and plays, but often the camera service takes iOS's software encoder, which crashes,
+  and nothing is saved.
+- The Home Screen wallpaper can show white bands.
 - No motion: iOS sees a phone held still, tilted up a little. Compass follows the heading set in
   Settings > Device.
-- There is no frosted glass (the CPU renderer cannot blur what lies behind): materials draw as
-  plain colours: alerts, tab bars and the Dock get opaque platters, Control Center a dark one. Spotlight's
-  background is not dimmed: its results show over the Home Screen.
-- The Lock Screen's large clock is plain text instead of glass. iOS's volume indicator shows
-  only as a sliver at the left edge (it is drawn with effects the CPU renderer does not have);
-  the Mac app shows the volume level itself.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.

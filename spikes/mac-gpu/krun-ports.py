@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The libkrun VM's ports (krun-vm.c's SOCKETS-DIR/PORT.sock) on 127.0.0.1, at PORT + 200 as
-# qemu.sh forwards them, so that tools/panel.py and camsrc.py reach them unchanged:
+# The libkrun VM's ports (krun-vm.c's SOCKETS-DIR/PORT.sock) on 127.0.0.1, at PORT + 200,
+# for development tools such as tools/panel.py and camsrc.py:
 #   python3 krun-ports.py SOCKETS-DIR
 import os, socket, sys, threading
 

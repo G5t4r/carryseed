@@ -89,14 +89,14 @@ for i, (label, col) in enumerate([('Screen', 'blue'), ('Touch, mouse & keyboard'
     b.append(f'<rect x="80" y="{y}" width="6" height="42" rx="3" fill="{C[col]}"/>')
     b.append(t(100, y + 26, label, 14, weight=500))
 b.append(box(80, 528, 252, 62, C['blue'], r=12, alpha='22'))
-b.append(t(206, 554, 'Virtualization.framework', 14, weight=700, anchor='middle'))
+b.append(t(206, 554, 'libkrun (Hypervisor)', 14, weight=700, anchor='middle'))
 b.append(t(206, 575, 'starts and stops the VM', 12, C['dim'], anchor='middle'))
 # vsock links
 b.append(t(398, 318, 'vsock', 13, C['dim'], 700, 'middle', mono=True))
 b.append(arrow(366, 338, 428, 338, C['pink']))
 b.append(arrow(430, 368, 368, 368, C['blue']))
 b.append(t(398, 398, 'input', 11, C['pink'], anchor='middle'))
-b.append(t(398, 413, 'frames, sound', 11, C['blue'], anchor='middle'))
+b.append(t(398, 413, 'Metal, sound', 11, C['blue'], anchor='middle'))
 # VM panel
 b.append(box(440, 172, 704, 440, C['teal'], r=18, alpha='10'))
 b.append(t(464, 206, 'Linux VM', 20, weight=700))
@@ -142,7 +142,7 @@ b.append(f'<g transform="translate(80 652)"><rect x="0" y="0" width="36" height=
 b.append(t(134, 667, 'Apple Silicon CPU', 18, weight=700))
 b.append(t(134, 690, 'iPhones and Macs share arm64, so every iOS instruction runs natively. No CPU emulation.', 14, '#bbf7d0'))
 open(f'{OUT}/architecture.svg', 'w').write(svg(1200, 760, 'How Carryseed works',
-    'Carryseed.app on the Mac starts a Linux VM with Virtualization.framework. Inside it, unmodified iOS processes '
+    'Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes '
     'run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU.', ''.join(b)))
 
 # 2. One system call -------------------------------------------------------------

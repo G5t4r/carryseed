@@ -1,22 +1,28 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Build Carryseed for Apple silicon
 
-Carryseed.app uses Virtualization.framework on macOS 13 or later. Docker is a build
-and development dependency. The installed app starts its own arm64 Debian 12 guest.
-The bundle contains no iOS firmware.
+Carryseed.app needs macOS 27 or later on Apple silicon. It starts its own arm64 Debian 12 guest
+under libkrun (Hypervisor.framework), with gpu-host drawing iOS's Metal on the Mac's GPU
+([mac-gpu.md](mac-gpu.md)). Docker is a build dependency only. The bundle contains no iOS
+firmware.
 
 ## Build from the repository root
 
 Use an Apple silicon Mac with Xcode and the iOS SDK used by the guest helpers,
 plus a running Docker engine with native linux/arm64 builds. Allow several GiB
-in Docker for kernel extraction and compilation.
+in Docker for kernel extraction and compilation. The Mac's GPU side also needs Rust (with the
+`aarch64-unknown-linux-musl` target), Go, and Homebrew's `llvm`, `lld`, `xz`, `mesa` (its
+KosmicKrisp Vulkan driver) and `vulkan-loader`.
 
 ```sh
 scripts/build-dns.sh
 scripts/build-audio.sh
 scripts/build-installer.sh
 scripts/build-camera.sh
-scripts/gpu-sources.sh reims-vgpu metal2vulkan && scripts/build-gpu-linux.sh
+scripts/gpu-sources.sh reims-vgpu metal2vulkan
+scripts/build-gpu.sh                    # the Metal bundle for iOS
+spikes/mac-gpu/build-gpu-host.sh        # gpu-host for the Mac
+spikes/mac-gpu/build-libkrun.sh         # libkrun with our patch, krun-vm and gvproxy
 vm/build-kernel.sh
 vm/build-rootfs.sh
 tools/mac-panel/build.sh
@@ -31,39 +37,34 @@ tools/mac-panel/build.sh
   it and adds only its helper files (init, DHCP hook, vsock relay). It builds `build/vm/rootfs.img` in a Linux
   container without mounting a loop device. Rebuild for changes to the runtime,
   helpers, DHCP or init. Docker volumes and local firmware are excluded.
-- Rebuild the app after either image changes. Missing images produce an
-  external-service build. Check for **both** files under
-  `build/mac-panel/Carryseed.app/Contents/Resources/vm/` before packaging.
-  The standalone `build/mac-panel/mac-panel` is for external development.
-  The app executable is the only native code to sign. The two images are sealed
-  bundle resources. Use `tools/mac-panel/package.sh` with its documented signing
+- Rebuild the app after either image changes. `tools/mac-panel/build.sh` stops when an image
+  or a GPU part is missing. `bundle-gpu.sh` copies gpu-host, krun-vm, gvproxy, libkrun and
+  their Homebrew libraries into `Contents/Resources/gpu` and signs them; the two images are
+  sealed bundle resources. Use `tools/mac-panel/package.sh` with its documented signing
   environment for a Developer ID release.
 
 ## Operator smoke test
 
 1. Run `python3 docker/test_install.py` and
    `codesign --verify --strict --deep build/mac-panel/Carryseed.app`.
-   Stop any external service, then `open build/mac-panel/Carryseed.app`.
-2. Confirm **Built-in Linux** in Settings > General and **Start Linux** in setup.
-   Follow `tail -f ~/Library/Logs/Carryseed/vm.log` through DHCP, disk formatting
+   Then `open build/mac-panel/Carryseed.app`.
+2. Confirm **Start Linux** in setup.
+   Follow `tail -f ~/Library/Logs/Carryseed/vm.log` (and `gpu-host.log` beside it) through DHCP, disk formatting
    on first boot, download, preparation and iOS boot. The first download is about
    11 GB. Check input, audio, networking, battery changes and a test IPA.
 3. Quit normally. Check the log for the shutdown and poweroff messages. Reopen,
    check that the previous log rotated to `vm.previous.log`, and verify data
    persisted. Test CPU and memory changes after relaunch. Test **Reset iOS…**
    only with disposable data. It permanently removes the entire built-in disk.
-4. For external mode, use the [Mac panel instructions](../tools/mac-panel/README.md).
-   Check reconnects with the service down and back up. The Docker volume is separate.
 
 Linux boots directly from the read-only ext4 root on vda. A sparse 64 GiB vdb
 holds /data. The app binds ephemeral IPv4 loopback ports for the display, audio,
-web, volume and camera links. VSOCK connects them to guest ports 27042, 27043, 8080, 27045 and 27046, where
+web, volume and camera links. Through krun-vm's Unix socket for each, vsock connects them to guest ports 27042, 27043, 8080, 27045 and 27046, where
 `vm/vsock-relay` connects each to the service. Both relays copy each direction on its own
 thread, so the display stream never delays touches and keys. (The app does not dial the
 VM's NAT address: macOS Local Network privacy refuses that without a prompt.)
-On quit the app requests a guest stop and connects to a fourth, guest-only
-VSOCK listener on 27044 to signal PID 1 directly. After 15 seconds it forces a
-stop if needed. Check the log for failed mounts or missing poweroff messages.
+On quit the app connects to a guest-only vsock listener on 27044 to signal PID 1 directly.
+After 15 seconds it ends krun-vm if needed. Check the log for failed mounts or missing poweroff messages.
 
 ## Kernel source and redistribution
 

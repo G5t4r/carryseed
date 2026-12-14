@@ -14,8 +14,15 @@ require_helper audio iDroidAudio.driver/iDroidAudio
 require_helper audio iDroidAudio.driver/Info.plist
 require_helper installer idroid-installd
 require_helper camera ISP.mediacapture camera
-require_helper gpu-linux bin/gpu-host gpu-linux
+require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle
+# The Metal driver for iOS (scripts/build-gpu.sh bundle) and its projects' licenses.
 mkdir -p build/vm
+rm -rf build/vm/gpu
+mkdir build/vm/gpu
+cp -R build/gpu/bundle/reims-graphics.bundle build/vm/gpu/
+for p in reims-vgpu metal2vulkan; do
+    echo "== $p"; cat "work/src/$p/LICENSE"; echo
+done > build/vm/gpu/LICENSES.txt
 export DOCKER_DEFAULT_PLATFORM=linux/arm64
 docker build -t carryseed-guest .
 docker build -t carryseed-vm -f vm/Dockerfile.vm .
@@ -25,7 +32,7 @@ trap 'docker rm -v "$container" >/dev/null' EXIT
 docker export "$container" | docker run --rm -i \
     -v "$PWD/build/vm:/out" -v "$PWD/build/guest-dns:/dns:ro" \
     -v "$PWD/build/guest-audio:/audio:ro" -v "$PWD/build/guest-installer:/installer:ro" \
-    -v "$PWD/build/camera:/camera:ro" -v "$PWD/build/gpu-linux:/gpu:ro" \
+    -v "$PWD/build/camera:/camera:ro" -v "$PWD/build/vm/gpu:/gpu:ro" \
     debian:bookworm-slim bash -euc '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null

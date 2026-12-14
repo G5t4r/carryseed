@@ -64,8 +64,8 @@ fi
 # such as the motion coprocessor's compass), before the camera's services join it.
 fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with the registry as it is" >&2
 
-# Docker has no GPU host, so WebKit needs bitmap backing stores to draw pages.
-fwprep drawing -root "$ROOT_DIR" -accelerated=false
+# WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
+fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
 # Install optional guest components if mounted under /opt/idroid/guest
 if [ -f /opt/idroid/guest/idroid-dns ]; then
@@ -103,44 +103,21 @@ JSON
   python3 -I /opt/idroid/docker/camera-relay.py "$DATA/camera.sock" 27046 &
 fi
 
-# A Metal device on the CPU, where build/gpu-linux is mounted (scripts/build-gpu-linux.sh): the
-# GPU host on lavapipe, and the Metal driver in the root. It is slow to draw with, so only the
-# programs that cannot work without Metal get it (ikernel --gpu-only); everything else draws on
-# Core Animation's CPU renderer as before. cameracaptured builds no picture without one.
-# IDROID_GPU=0 boots with none.
+# The Mac's GPU (vm/init, docs/mac-gpu.md): gpu-host runs on the Mac and the region lives in this
+# VM's RAM. Every program gets the device, with Core Animation's options as on Android. There is no
+# boot without it.
 GPU_DIR=/opt/idroid/guest/gpu
-GPU_SOCKET=/run/idroid-gpu.sock
-GPU_ARGS=()
 BUNDLE="$ROOT_DIR/System/Library/Extensions/reims-graphics.bundle"
-if [ -n "${IDROID_GPU_HOST:-}" ] && [ -d "$GPU_DIR/reims-graphics.bundle" ]; then
-  # The Mac's GPU (the app's QEMU mode, vm/init): gpu-host runs on the Mac and the region lives
-  # in this VM's RAM (docs/mac-gpu.md). A real GPU draws fast enough for every program, so all
-  # get the device, with Core Animation's options as on Android (app/.../Gpu.java).
-  rm -rf "$BUNDLE"
-  cp -R "$GPU_DIR/reims-graphics.bundle" "$BUNDLE"
-  GPU_ARGS=(--gpu "$IDROID_GPU_HOST"
-            --guest-env CA_DISABLE_PRECOMPILED_PIPELINES=1 --guest-env CA_DISABLE_COMPRESSED_CG_IMAGES=1
-            --guest-env RB_DISABLE_GPU=1 --guest-env CA_DISABLE_COMPUTE_BLUR=1
-            --guest-env CA_DISABLE_BACKDROP_COMPUTE=1)
-elif [ -x "$GPU_DIR/bin/gpu-host" ] && [ "${IDROID_GPU:-1}" != 0 ]; then
-  rm -rf "$BUNDLE"
-  cp -R "$GPU_DIR/reims-graphics.bundle" "$BUNDLE"
-  mkdir -p "$DATA/gpu/tmp"
-  rm -f "$GPU_SOCKET"
-  HOME="$DATA/gpu" TMPDIR="$DATA/gpu/tmp" VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
-    "$GPU_DIR/bin/gpu-host" "$GPU_SOCKET" > "$DATA/gpu/host.log" 2>&1 &
-  for _ in $(seq 100); do
-    grep -q 'listening on' "$DATA/gpu/host.log" 2>/dev/null && break
-    sleep 0.2
-  done
-  if grep -q 'listening on' "$DATA/gpu/host.log"; then
-    GPU_ARGS=(--gpu "$GPU_SOCKET" --gpu-only cameracaptured)
-  else
-    echo "GPU host did not start; booting without Metal (see $DATA/gpu/host.log)" >&2
-  fi
-else
-  rm -rf "$BUNDLE"
+if [ -z "${IDROID_GPU_HOST:-}" ] || [ ! -d "$GPU_DIR/reims-graphics.bundle" ]; then
+  echo "No GPU host (IDROID_GPU_HOST) or Metal bundle ($GPU_DIR); Carryseed needs the Mac's GPU" >&2
+  exit 1
 fi
+rm -rf "$BUNDLE"
+cp -R "$GPU_DIR/reims-graphics.bundle" "$BUNDLE"
+GPU_ARGS=(--gpu "$IDROID_GPU_HOST"
+          --guest-env CA_DISABLE_PRECOMPILED_PIPELINES=1 --guest-env CA_DISABLE_COMPRESSED_CG_IMAGES=1
+          --guest-env RB_DISABLE_GPU=1 --guest-env CA_DISABLE_COMPUTE_BLUR=1
+          --guest-env CA_DISABLE_BACKDROP_COMPUTE=1)
 
 # Refresh launchd overrides and re-prune outdated roots even without guest helpers.
 fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2
