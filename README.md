@@ -76,6 +76,8 @@ brew install --cask everettjf/tap/carryseed
 **2. Open Carryseed.** The first start downloads the firmware (~11 GB) from Apple's servers and
 sets up iOS, which takes a few minutes; later starts take seconds.
 
+![First run: download the firmware from Apple, prepare it with fwprep, boot to the Home Screen](site/diagrams/first-run.svg)
+
 The [user guide](docs/user-guide.md) explains each step, the controls, installing apps and what
 to do when something goes wrong. To build the app yourself (Docker is needed for building only),
 see [docs/vm.md](docs/vm.md).
@@ -96,12 +98,16 @@ Details are in section 8 of [PLAN.md](PLAN.md).
 
 iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel is replaced:
 
+![How Carryseed works: Carryseed.app starts a Linux VM where unmodified iOS processes run natively and ikernel answers their system calls](site/diagrams/architecture.svg)
+
 - **`ikernel` plays XNU.** Every system call iOS makes is intercepted via Linux `seccomp` and
   answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
-- **Real processes.** Each iOS process is a Linux process in the container, sharing kernel
+- **Real processes.** Each iOS process is a Linux process in the VM, sharing kernel
   state through shared memory.
 - **Hardware described, not emulated.** The display, touch, keys, speaker and battery are
   exposed to iOS as its own devices and connected to the Mac over local links.
+
+![One system call, step by step: svc #0x80, trapped by seccomp, answered by ikernel, result back in the registers](site/diagrams/system-call.svg)
 
 For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Carryseed shares).
 
