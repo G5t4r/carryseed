@@ -126,6 +126,22 @@
         <p>The CPU draws graphics at up to 30 frames per second. Apps that require Metal don’t work yet.</p>
       </div>
     </section>
+    <section id="vs-simulator">
+      <h2>How it differs from the Xcode Simulator</h2>
+      <div>
+        <p>The Simulator runs a build of iOS made for macOS, and you use it to run apps you build in
+          Xcode. Carryseed runs the binaries of Apple’s unmodified iPhone firmware: the real
+          SpringBoard, system daemons, Lock Screen and built-in apps. They run natively on Apple
+          Silicon, with a clean-room kernel layer in place of XNU.</p>
+        <ul>
+          <li>It installs <code>.ipa</code> builds made for iPhone, not only Simulator builds.</li>
+          <li>It behaves like a phone, not a development sandbox.</li>
+          <li>It needs no Xcode and no SIP changes.</li>
+        </ul>
+        <p>The trade-offs: there is no GPU yet, and App Store apps are encrypted, so they don’t run.
+          For day-to-day app development, the Simulator is still the better tool.</p>
+      </div>
+    </section>
     <section id="how-it-works">
       <h2>How it works</h2>
       <p>iPhones and Apple Silicon Macs share the arm64 architecture, so iOS code runs directly on
