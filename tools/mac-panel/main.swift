@@ -1233,11 +1233,18 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         title.title = ""
         button.toolTip = "Device: Home, Power, Volume, Install App, Settings"
         button.setAccessibilityLabel("Device")
-        let holder = NSView()
-        holder.addSubview(button)
+        // Centre the button in the title bar: an accessory view as tall as the bar, with the
+        // button in its middle, and a margin from the window's corner.
         button.sizeToFit()
-        holder.setFrameSize(NSSize(width: button.frame.width + 16, height: button.frame.height))
-        button.setFrameOrigin(NSPoint(x: 6, y: 0))
+        let barHeight = max(window.frame.height - window.contentLayoutRect.height, 28)
+        let holder = NSView(frame: NSRect(x: 0, y: 0, width: button.frame.width + 20,
+                                          height: barHeight))
+        holder.addSubview(button)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
+            button.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -12),
+        ])
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .trailing
         accessory.view = holder
