@@ -34,6 +34,10 @@ bool present();
 // --gpu-not NAME: a program (its file's name) that finds no accelerator, so Metal gives it no
 // device, as in a boot without a GPU. For one whose use of it the host's driver cannot take.
 void keep_from(const char* program);
+// --gpu-only NAME: where given, only these programs find the accelerator; every other is kept
+// from it as by --gpu-not. For a device that is slow to draw with (a CPU's Vulkan, lavapipe),
+// given to the programs that need Metal (cameracaptured) while the rest draw as without one.
+void give_only_to(const char* program);
 // Whether this process's program is one of those.
 bool kept_from_here();
 // Whether the program of that name is one of them.

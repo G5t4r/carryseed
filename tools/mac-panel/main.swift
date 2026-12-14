@@ -28,7 +28,7 @@ private func port(_ name: String, default fallback: UInt16) -> UInt16 {
     return parsed
 }
 
-private func connectLoopback(_ port: UInt16) -> Int32? {
+func connectLoopback(_ port: UInt16) -> Int32? {
     let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
     guard fd >= 0 else { return nil }
 
@@ -57,7 +57,7 @@ private func connectLoopback(_ port: UInt16) -> Int32? {
     return fd
 }
 
-private func readExactly(_ fd: Int32, into bytes: UnsafeMutableRawPointer, count: Int) -> Bool {
+func readExactly(_ fd: Int32, into bytes: UnsafeMutableRawPointer, count: Int) -> Bool {
     var offset = 0
     while offset < count {
         let received = recv(fd, bytes + offset, count - offset, 0)
@@ -84,7 +84,7 @@ private struct Header {
     }
 }
 
-private func appendLE<T: FixedWidthInteger>(_ word: T, to packet: inout Data) {
+func appendLE<T: FixedWidthInteger>(_ word: T, to packet: inout Data) {
     var little = word.littleEndian
     withUnsafeBytes(of: &little) { packet.append(contentsOf: $0) }
 }
@@ -1211,7 +1211,7 @@ private final class PanelView: NSView {
 private var webPanelURL: URL? {
     let guest = GuestVM.shared
     if guest.enabled {
-        guard guest.running, guest.ports.count == 4 else { return nil }
+        guard guest.running, guest.ports.count == 5 else { return nil }
         let port = guest.ports[2]
         return URL(string: "http://127.0.0.1:\(port)")
     }
@@ -1264,6 +1264,7 @@ private final class Settings: NSObject {
     private let heading = NSSlider(value: 0, minValue: 0, maxValue: 359, target: nil, action: nil)
     private let degrees = NSTextField(labelWithString: "")
     private let location: LocationSync
+    private let camera = NSPopUpButton(frame: .zero, pullsDown: false)
     private let place = NSPopUpButton(frame: .zero, pullsDown: false)
     private let latitude = NSTextField(string: "")
     private let longitude = NSTextField(string: "")
@@ -1344,18 +1345,23 @@ private final class Settings: NSObject {
         degrees.widthAnchor.constraint(equalToConstant: 48).isActive = true
         let headingRow = NSStackView(views: [heading, degrees])
         headingRow.alignment = .centerY
+        camera.autoenablesItems = false
+        camera.addItems(withTitles: ["This Mac's Camera", "Video File…", "None"])
+        camera.target = self
+        camera.action = #selector(changeCamera)
         let device = grid([
             [NSTextField(labelWithString: "Battery:"), row],
             [NSGridCell.emptyContentView, charging],
             [NSGridCell.emptyContentView, status],
             [NSTextField(labelWithString: "Input:"), pinch],
             [NSTextField(labelWithString: "Heading:"), headingRow],
+            [NSTextField(labelWithString: "Camera:"), camera],
             [NSTextField(labelWithString: "Location:"), place],
             [NSGridCell.emptyContentView, customRow],
             [NSGridCell.emptyContentView, mapButton],
             [NSGridCell.emptyContentView, placeStatus],
         ])
-        addTab("Device", symbol: "iphone", content: device, height: 406)
+        addTab("Device", symbol: "iphone", content: device, height: 446)
         mapButton.target = self
         mapButton.action = #selector(openMap)
         mapButton.image = NSImage(systemSymbolName: "map", accessibilityDescription: nil)
@@ -1473,6 +1479,27 @@ private final class Settings: NSObject {
         vm.stop { [vm] stopped in if stopped { vm.start(reset: true) } }
     }
 
+    private func refreshCamera() {
+        camera.item(at: 0)?.isEnabled = CameraLink.available
+        let source = CameraLink.source
+        camera.selectItem(at: CameraLink.Source.allCases.firstIndex(of: source)!)
+        camera.toolTip = source == .video ? UserDefaults.standard.string(forKey: "CameraVideoPath") : nil
+    }
+
+    @objc private func changeCamera() {
+        defer { refreshCamera() }
+        let source = CameraLink.Source.allCases[camera.indexOfSelectedItem]
+        var movie: URL?
+        if source == .video {
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.movie]
+            panel.prompt = "Choose"
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            movie = url
+        }
+        CameraLink.shared.choose(source, movie: movie)
+    }
+
     func refreshLocation() {
         let modes: [LocationSync.Mode] = [.none, .mac, .custom]
         place.selectItem(at: modes.firstIndex(of: location.mode) ?? 1)
@@ -1525,6 +1552,7 @@ private final class Settings: NSObject {
     }
 
     func show() {
+        refreshCamera()
         refreshVM()
         window.makeKeyAndOrderFront(nil)
         request()
@@ -1988,12 +2016,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         } else {
             connect(panelPort: port("IDROID_PANEL_PORT", default: 27042),
                     audioPort: port("IDROID_AUDIO_PORT", default: 27043),
-                    volumePort: port("IDROID_VOLUME_PORT", default: 27045))
+                    volumePort: port("IDROID_VOLUME_PORT", default: 27045),
+                    cameraPort: port("IDROID_CAMERA_PORT", default: 27046))
         }
         updates.checkAtLaunch()
     }
 
-    private func connect(panelPort: UInt16, audioPort: UInt16, volumePort: UInt16) {
+    private func connect(panelPort: UInt16, audioPort: UInt16, volumePort: UInt16, cameraPort: UInt16) {
         if audio == nil {
             panel.port = panelPort
             audio = AudioLink(port: audioPort, volumePort: volumePort)
@@ -2001,6 +2030,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 DispatchQueue.main.async { self?.view.volume.show(level) }
             }
             audio?.start()
+            CameraLink.shared.start(port: cameraPort)
             timeZone.start()
             location.start()
         } else {
@@ -2012,8 +2042,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func vmChanged() {
         view.showSetup(false)
-        if vm.running, vm.ports.count == 4 {
-            connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3])
+        if vm.running, vm.ports.count == 5 {
+            connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3],
+                    cameraPort: vm.ports[4])
         } else {
             panel.setVisible(false)
         }

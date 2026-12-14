@@ -12,6 +12,24 @@
 // run as the app's user carries the packets: `relay` is its command line, to which the number
 // of the inherited socket is appended.
 #pragma once
+#ifndef __ANDROID__
+// Elsewhere (a Linux VM, Docker) nothing takes the host's pictures: no display, and ikernel shows
+// each surface's pages itself (kPresent answers kIOReturnUnsupported).
+#include <stdint.h>
+
+#include <string>
+
+class DisplayOut {
+ public:
+  explicit DisplayOut(void (*)(const char* fmt, ...)) {}
+  bool start(uint32_t, uint32_t, const std::string&) { return false; }
+  void* window() const { return nullptr; }
+  uint32_t width() const { return 0; }
+  uint32_t height() const { return 0; }
+  bool showing() { return false; }
+  void note_presented() {}
+};
+#else
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
 #include <media/NdkImageReader.h>
@@ -409,3 +427,4 @@ class DisplayOut {
   double since_ = 0;
   uint32_t frames_ = 0, presented_ = 0, released_ = 0, dropped_ = 0, waited_ = 0, failures_ = 0;
 };
+#endif  // __ANDROID__

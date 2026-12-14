@@ -14,8 +14,8 @@ deletes the built-in system and user data after confirmation. Linux output is in
 ## External development
 
 For Docker development, run these commands from the repository root. Build the
-three helpers first as described in the build guide if you want networking,
-sound and installation. Skip the copy if you already have an override.
+four helpers first as described in the build guide if you want networking,
+sound, camera and installation. If you already have an override, add any missing mounts.
 
 ```sh
 cp docker/compose.guest.yml docker-compose.override.yml
@@ -40,6 +40,7 @@ IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
 | `IDROID_PANEL_PORT` | `27042` | Display and input on `127.0.0.1` |
 | `IDROID_AUDIO_PORT` | `27043` | Speaker PCM on `127.0.0.1` |
 | `IDROID_VOLUME_PORT` | `27045` | iOS's volume level (the speaker sound is sent at full scale) on `127.0.0.1` |
+| `IDROID_CAMERA_PORT` | `27046` | Camera on `127.0.0.1`. Use the same value for Compose and the Mac app. |
 | `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for setup progress, battery settings and IPA installation |
 | `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 

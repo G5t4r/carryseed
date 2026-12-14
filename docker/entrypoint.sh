@@ -89,6 +89,49 @@ if [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/g
   chmod 644 "$HAL_DIR/Info.plist"
 fi
 
+PROVIDER=/opt/idroid/guest/ISP.mediacapture
+if [ -f "$PROVIDER" ]; then
+  cat > "$DATA/camera-capabilities.json" <<'JSON'
+{
+  "Back Camera": {"Width": 1280, "Height": 720, "PixelSize": 1.4, "FocalLength": 5.1, "LensFNumber": 1.6,
+                  "HasAutoFocus": false},
+  "Front Camera": {"Width": 1280, "Height": 720, "PixelSize": 1.0, "FocalLength": 2.7, "LensFNumber": 1.9,
+                   "HasAutoFocus": false}
+}
+JSON
+  fwprep camera "$ROOT_DIR" "$PROVIDER" "$DATA/camera-capabilities.json"
+  python3 -I /opt/idroid/docker/camera-relay.py "$DATA/camera.sock" 27046 &
+fi
+
+# A Metal device on the CPU, where build/gpu-linux is mounted (scripts/build-gpu-linux.sh): the
+# GPU host on lavapipe, and the Metal driver in the root. It is slow to draw with, so only the
+# programs that cannot work without Metal get it (ikernel --gpu-only); everything else draws on
+# Core Animation's CPU renderer as before. cameracaptured builds no picture without one.
+# IDROID_GPU=0 boots with none.
+GPU_DIR=/opt/idroid/guest/gpu
+GPU_SOCKET=/run/idroid-gpu.sock
+GPU_ARGS=()
+BUNDLE="$ROOT_DIR/System/Library/Extensions/reims-graphics.bundle"
+if [ -x "$GPU_DIR/bin/gpu-host" ] && [ "${IDROID_GPU:-1}" != 0 ]; then
+  rm -rf "$BUNDLE"
+  cp -R "$GPU_DIR/reims-graphics.bundle" "$BUNDLE"
+  mkdir -p "$DATA/gpu/tmp"
+  rm -f "$GPU_SOCKET"
+  HOME="$DATA/gpu" TMPDIR="$DATA/gpu/tmp" VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+    "$GPU_DIR/bin/gpu-host" "$GPU_SOCKET" > "$DATA/gpu/host.log" 2>&1 &
+  for _ in $(seq 100); do
+    grep -q 'listening on' "$DATA/gpu/host.log" 2>/dev/null && break
+    sleep 0.2
+  done
+  if grep -q 'listening on' "$DATA/gpu/host.log"; then
+    GPU_ARGS=(--gpu "$GPU_SOCKET" --gpu-only cameracaptured)
+  else
+    echo "GPU host did not start; booting without Metal (see $DATA/gpu/host.log)" >&2
+  fi
+else
+  rm -rf "$BUNDLE"
+fi
+
 # Refresh launchd overrides and re-prune outdated roots even without guest helpers.
 fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2
 
@@ -124,7 +167,7 @@ python3 -I /opt/idroid/docker/volume-relay.py "$DATA/volume.sock" 27045 &
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
 # Core Animation's asynchronous layer path races the CPU renderer and SpringBoard
 # restarts now and then; the Android app passes the same (app/.../Kernel.java).
-BOOT_ARGS=(--guest-env CA_DISABLE_ASYNCHRONOUS=1)
+BOOT_ARGS=(--guest-env CA_DISABLE_ASYNCHRONOUS=1 "${GPU_ARGS[@]}")
 if [ "$WEB_PORT" != "0" ]; then
   KERNEL_ARGS+=(--battery-socket "$DATA/battery.sock")
 fi

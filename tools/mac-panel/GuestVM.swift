@@ -7,7 +7,7 @@ private func systemError() -> NSError {
     NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
 }
 
-// The service's TCP ports in the VM (panel 27042, audio 27043, web 8080) reach the app as local
+// The service's TCP ports in the VM (panel, audio, web, volume, camera) reach the app as local
 // TCP ports on 127.0.0.1. Each accepted connection opens a vsock connection to the same port in
 // the guest, where vm/vsock-relay connects it on to the service. Each direction copies on a
 // thread of its own with blocking I/O, so the screen's stream never holds up touches and keys.
@@ -218,7 +218,7 @@ final class GuestVM: NSObject, @MainActor VZVirtualMachineDelegate {
                             throw CocoaError(.featureUnsupported)
                         }
                         if bridges.isEmpty {
-                            bridges = try [27042, 27043, 8080, 27045].map { try PortBridge(guestPort: $0) }
+                            bridges = try [27042, 27043, 8080, 27045, 27046].map { try PortBridge(guestPort: $0) }
                         }
                         for bridge in bridges { bridge.device = device }
                         report("Running")

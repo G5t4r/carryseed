@@ -61,6 +61,20 @@ A Mac has no motion sensors, so iOS sees a phone lying face up and still. Its to
 the way Settings > Device > Heading says (degrees from magnetic north). Compass and the
 apps that use the heading follow the slider as you move it.
 
+## Camera
+
+Choose **Settings > Device > Camera** in Carryseed. Both iOS lenses share one
+1280 × 720 source for preview and photos. Videos cannot be recorded yet (they are
+saved empty).
+
+- **This Mac's Camera** uses the default camera while iOS has a stream open.
+  Allow access when macOS asks. You can change this later in System Settings >
+  Privacy & Security > Camera.
+- **Video File…** lets you choose a movie. It loops at its original speed and
+  is cropped to fill the frame. Carryseed remembers the path, so keep the file in place.
+- **None** sends no frames. This is the default when the Mac has no camera,
+  and the Mac camera option is then disabled.
+
 ## Install an app
 
 Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps

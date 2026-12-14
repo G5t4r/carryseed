@@ -15,6 +15,8 @@ in Docker for kernel extraction and compilation.
 scripts/build-dns.sh
 scripts/build-audio.sh
 scripts/build-installer.sh
+scripts/build-camera.sh
+scripts/gpu-sources.sh reims-vgpu metal2vulkan && scripts/build-gpu-linux.sh
 vm/build-kernel.sh
 vm/build-rootfs.sh
 tools/mac-panel/build.sh
@@ -54,8 +56,8 @@ tools/mac-panel/build.sh
    Check reconnects with the service down and back up. The Docker volume is separate.
 
 Linux boots directly from the read-only ext4 root on vda. A sparse 64 GiB vdb
-holds /data. The app binds ephemeral IPv4 loopback ports for the display, audio
-and web links. VSOCK connects them to guest ports 27042, 27043, 8080 and 27045 (iOS's volume), where
+holds /data. The app binds ephemeral IPv4 loopback ports for the display, audio,
+web, volume and camera links. VSOCK connects them to guest ports 27042, 27043, 8080, 27045 and 27046, where
 `vm/vsock-relay` connects each to the service. Both relays copy each direction on its own
 thread, so the display stream never delays touches and keys. (The app does not dial the
 VM's NAT address: macOS Local Network privacy refuses that without a prompt.)

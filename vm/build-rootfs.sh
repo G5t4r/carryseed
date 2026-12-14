@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 require_helper() {
-    if [[ ! -s build/guest-$1/$2 ]]; then
-        echo "Missing build/guest-$1/$2. Run scripts/build-$1.sh first." >&2
+    local dir="${3:-guest-$1}"
+    if [[ ! -s build/$dir/$2 ]]; then
+        echo "Missing build/$dir/$2. Run scripts/build-$1.sh first." >&2
         exit 1
     fi
 }
@@ -12,6 +13,8 @@ require_helper dns idroid-dns
 require_helper audio iDroidAudio.driver/iDroidAudio
 require_helper audio iDroidAudio.driver/Info.plist
 require_helper installer idroid-installd
+require_helper camera ISP.mediacapture camera
+require_helper gpu-linux bin/gpu-host gpu-linux
 mkdir -p build/vm
 export DOCKER_DEFAULT_PLATFORM=linux/arm64
 docker build -t carryseed-guest .
@@ -22,6 +25,7 @@ trap 'docker rm -v "$container" >/dev/null' EXIT
 docker export "$container" | docker run --rm -i \
     -v "$PWD/build/vm:/out" -v "$PWD/build/guest-dns:/dns:ro" \
     -v "$PWD/build/guest-audio:/audio:ro" -v "$PWD/build/guest-installer:/installer:ro" \
+    -v "$PWD/build/camera:/camera:ro" -v "$PWD/build/gpu-linux:/gpu:ro" \
     debian:bookworm-slim bash -euc '
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq </dev/null
@@ -31,6 +35,8 @@ tar -xpf - --numeric-owner -C /tree
 cd /tree
 mkdir -p data proc sys dev run tmp var/tmp var/log root
 guest=opt/idroid/guest
+install -D /camera/ISP.mediacapture "$guest/ISP.mediacapture"
+cp -R /gpu "$guest/gpu"
 install -D /dns/idroid-dns "$guest/idroid-dns"
 install -D /installer/idroid-installd "$guest/idroid-installd"
 for file in iDroidAudio Info.plist; do

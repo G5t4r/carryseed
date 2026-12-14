@@ -3,7 +3,7 @@
 import Foundation
 import simd
 
-// A stationary phone. The panel protocol and sensor numbers are in kernel/hostlink.h.
+// A stationary phone, held a little up from flat. The panel protocol and sensor numbers are in kernel/hostlink.h.
 final class MotionSensors {
     static let headingKey = "MotionHeading"
     private let queue = DispatchQueue(label: "mac-panel.motion")
@@ -12,11 +12,15 @@ final class MotionSensors {
     private var attitude = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
     private var heading: Float = 0
 
+    // Held a little up from flat, top edge raised, as a phone is in the hand: flat on its back it
+    // has no portrait or landscape, and the Camera app then takes its photos as landscape.
+    static let pitch: Float = 15
+
     init() {
         setAttitude(heading: UserDefaults.standard.integer(forKey: Self.headingKey))
     }
 
-    func setAttitude(heading: Int, pitch: Float = 0, roll: Float = 0) {
+    func setAttitude(heading: Int, pitch: Float = MotionSensors.pitch, roll: Float = 0) {
         // Degrees. At zero, device right/top/out coincide with east/magnetic north/up.
         // As in MotionAxes.java, q rotates device vectors into the world. Clockwise
         // heading is negative about +Z, then pitch about local X and roll about local Y.

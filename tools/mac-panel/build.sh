@@ -8,9 +8,9 @@ output_dir="$repo_dir/build/mac-panel"
 mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
-swiftc -O -target arm64-apple-macos13 -framework Virtualization -module-cache-path "$module_cache" \
+swiftc -O -target arm64-apple-macos13 -framework Virtualization -framework AVFoundation -module-cache-path "$module_cache" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" \
-    "$source_dir/main.swift" -o "$output_dir/mac-panel"
+    "$source_dir/CameraLink.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"
 
 # The same binary as an application bundle, so that macOS gives it a name, a Dock icon
 # and an identity that accessibility tools can address: open build/mac-panel/Carryseed.app
@@ -19,10 +19,13 @@ mkdir -p "$app/MacOS"
 cp "$output_dir/mac-panel" "$app/MacOS/mac-panel"
 cp "$source_dir/Info.plist" "$app/Info.plist"
 # The icon, from icon.svg.
-iconset="$module_cache/Carryseed.iconset"
-mkdir -p "$iconset" "$app/Resources"
-swift -module-cache-path "$module_cache" "$source_dir/render-icon.swift" "$source_dir/icon.svg" "$iconset"
-iconutil -c icns -o "$app/Resources/Carryseed.icns" "$iconset"
+icon="$app/Resources/Carryseed.icns"
+if [ ! -s "$icon" ] || [ "$source_dir/icon.svg" -nt "$icon" ] || [ "$source_dir/render-icon.swift" -nt "$icon" ]; then
+    iconset="$module_cache/Carryseed.iconset"
+    mkdir -p "$iconset" "$app/Resources"
+    swift -module-cache-path "$module_cache" "$source_dir/render-icon.swift" "$source_dir/icon.svg" "$iconset"
+    iconutil -c icns -o "$icon" "$iconset"
+fi
 
 vm="$repo_dir/build/vm"
 resources="$app/Resources/vm"

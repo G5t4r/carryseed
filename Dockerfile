@@ -17,6 +17,7 @@
 #   -v ./build/guest-dns/idroid-dns:/opt/idroid/guest/idroid-dns:ro               (Network.framework DNS)
 #   -v ./build/guest-audio/iDroidAudio.driver:/opt/idroid/guest/iDroidAudio.driver:ro  (PCM audio on :27043)
 #   -v ./build/guest-installer/idroid-installd:/opt/idroid/guest/idroid-installd:ro    (.ipa installer)
+#   -v ./build/camera/ISP.mediacapture:/opt/idroid/guest/ISP.mediacapture:ro  (camera on :27046)
 
 FROM gcc:14 AS ikernel-builder
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake ninja-build && rm -rf /var/lib/apt/lists/*
@@ -55,6 +56,12 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       python3-pil \
       tini \
     && rm -rf /var/lib/apt/lists/*
+# Vulkan on the CPU (lavapipe), for the GPU host build/gpu-linux brings (scripts/build-gpu-linux.sh):
+# Debian 12's Mesa is too old for metal2vulkan, its backports' is not.
+RUN echo 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/backports.list \
+    && apt-get update -qq && apt-get install -y -qq --no-install-recommends -t bookworm-backports \
+      libvulkan1 mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ikernel-builder /build/ikernel /usr/local/bin/ikernel
 COPY --from=fwprep-builder /build/fwprep /usr/local/bin/fwprep
@@ -72,6 +79,6 @@ ENV IDROID_DATA=/data \
     IDROID_REFRESH=60
 
 VOLUME ["/data"]
-EXPOSE 8080 27042 27043
+EXPOSE 8080 27042 27043 27046
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/opt/idroid/docker/entrypoint.sh"]
