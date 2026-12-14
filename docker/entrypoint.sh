@@ -60,6 +60,10 @@ if [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ]; then
   fwprep cache -patch-only "$CACHE_DIR"
 fi
 
+# The IOKit registry of this fwprep: made again when an older one made it (new services,
+# such as the motion coprocessor's compass), before the camera's services join it.
+fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with the registry as it is" >&2
+
 # Docker has no GPU host, so WebKit needs bitmap backing stores to draw pages.
 fwprep drawing -root "$ROOT_DIR" -accelerated=false
 

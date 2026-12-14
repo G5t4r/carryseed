@@ -89,8 +89,8 @@ private func appendLE<T: FixedWidthInteger>(_ word: T, to packet: inout Data) {
     withUnsafeBytes(of: &little) { packet.append(contentsOf: $0) }
 }
 
-private func inputRecord(_ magic: UInt32, _ a: UInt32, _ b: UInt32,
-                         _ c: UInt32, _ d: UInt32) -> Data {
+func inputRecord(_ magic: UInt32, _ a: UInt32, _ b: UInt32,
+                 _ c: UInt32, _ d: UInt32) -> Data {
     var packet = Data(capacity: 20)
     for word in [magic, a, b, c, d] { appendLE(word, to: &packet) }
     return packet
@@ -106,6 +106,7 @@ private final class PanelLink {
 
     // Assigned once before the first setVisible(true).
     var port: UInt16 = 0
+    let motion = MotionSensors()
     private let queue = DispatchQueue(label: "mac-panel.display", qos: .userInitiated)
     private let lock = NSLock()
     private var visible = false
@@ -180,6 +181,7 @@ private final class PanelLink {
                 lock.unlock()
 
                 readPanel(fd, session: session)
+                motion.off()
 
                 lock.lock()
                 socket = nil
@@ -215,7 +217,9 @@ private final class PanelLink {
                 }
                 lock.unlock()
             case sensorMagic:
-                continue
+                motion.rate(sensor: header.first, intervalUs: header.second) { [weak self] packet in
+                    _ = self?.send(packet, session: session)
+                }
             default:
                 return
             }
@@ -1256,6 +1260,9 @@ private final class Settings: NSObject {
     private let status = NSTextField(wrappingLabelWithString: "")
     private var busy = false
 
+    private let motion: MotionSensors
+    private let heading = NSSlider(value: 0, minValue: 0, maxValue: 359, target: nil, action: nil)
+    private let degrees = NSTextField(labelWithString: "")
     private let location: LocationSync
     private let place = NSPopUpButton(frame: .zero, pullsDown: false)
     private let latitude = NSTextField(string: "")
@@ -1270,7 +1277,8 @@ private final class Settings: NSObject {
     private let diskSize = NSTextField(labelWithString: "")
     private let reset = NSButton(title: "Reset iOS…", target: nil, action: nil)
 
-    init(location: LocationSync) {
+    init(location: LocationSync, motion: MotionSensors) {
+        self.motion = motion
         self.location = location
         customRow = NSStackView(views: [latitude, longitude])
         super.init()
@@ -1324,17 +1332,30 @@ private final class Settings: NSObject {
         status.widthAnchor.constraint(equalToConstant: 270).isActive = true
         let row = NSStackView(views: [slider, level])
         row.alignment = .centerY
+        heading.integerValue = UserDefaults.standard.integer(forKey: MotionSensors.headingKey)
+        heading.isContinuous = true
+        heading.target = self
+        heading.action = #selector(changeHeading)
+        heading.setAccessibilityLabel("Magnetic heading")
+        heading.widthAnchor.constraint(equalToConstant: 210).isActive = true
+        degrees.stringValue = "\(heading.integerValue)°"
+        degrees.alignment = .right
+        degrees.font = level.font
+        degrees.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        let headingRow = NSStackView(views: [heading, degrees])
+        headingRow.alignment = .centerY
         let device = grid([
             [NSTextField(labelWithString: "Battery:"), row],
             [NSGridCell.emptyContentView, charging],
             [NSGridCell.emptyContentView, status],
             [NSTextField(labelWithString: "Input:"), pinch],
+            [NSTextField(labelWithString: "Heading:"), headingRow],
             [NSTextField(labelWithString: "Location:"), place],
             [NSGridCell.emptyContentView, customRow],
             [NSGridCell.emptyContentView, mapButton],
             [NSGridCell.emptyContentView, placeStatus],
         ])
-        addTab("Device", symbol: "iphone", content: device, height: 370)
+        addTab("Device", symbol: "iphone", content: device, height: 406)
         mapButton.target = self
         mapButton.action = #selector(openMap)
         mapButton.image = NSImage(systemSymbolName: "map", accessibilityDescription: nil)
@@ -1511,6 +1532,13 @@ private final class Settings: NSObject {
 
     @objc private func openLink(_ sender: NSButton) {
         if let url = URL(string: sender.toolTip ?? "") { NSWorkspace.shared.open(url) }
+    }
+
+    @objc private func changeHeading() {
+        let value = Int(heading.doubleValue.rounded())
+        degrees.stringValue = "\(value)°"
+        UserDefaults.standard.set(value, forKey: MotionSensors.headingKey)
+        motion.setAttitude(heading: value)
     }
 
     @objc private func changeLevel() {
@@ -2267,7 +2295,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func showSettings() {
         if settings == nil {
-            let preferences = Settings(location: location)
+            let preferences = Settings(location: location, motion: panel.motion)
             preferences.connection.stringValue = connection
             preferences.pinch.target = self
             preferences.pinch.action = #selector(togglePinchDrags(_:))

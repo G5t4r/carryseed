@@ -12,7 +12,8 @@
 //     whatever the last frame was; the rate, in Hz, is how often iOS draws at most, which
 //     is what the client's screen should refresh at: 0 from a server that does not say);
 //   a motion sensor's rate: u32 'IDSR', u32 sensor (1 accelerometer, 2 gyro, 3 magnetometer,
-//     4 device motion, 5 orientation), u32 microseconds between the samples iOS wants of it,
+//     4 device motion, 5 orientation, 6 heading, 7 north-referenced motion), u32 microseconds
+//     between the samples iOS wants of it,
 //     0: none (sensor off), u32 0. Sent when it changes and, for the sensors that are on, to
 //     a client that connects.
 // Client to server, 20 bytes each but 'IDDM':
@@ -33,7 +34,11 @@
 //     it), and g (the phone lying face up reads z -1), radians a second (counterclockwise
 //     about the axis seen from its end), microtesla. Orientation: x is which way up the phone
 //     is held, as UIDeviceOrientation numbers it (1 portrait, 2 upside down, 3 landscape with
-//     the top to the left, 4 to the right, 5 face up, 6 face down), sent when it changes;
+//     the top to the left, 4 to the right, 5 face up, 6 face down), sent when it changes.
+//     Heading (locationd's compass) and north-referenced motion (CoreMotion's attitude to
+//     magnetic or true north), both what the motion coprocessor works out from the
+//     magnetometer: x the magnetic heading (degrees clockwise from magnetic north, 0..360),
+//     y its accuracy (degrees, -1 unknown);
 //   a device motion sample, 48 bytes: u32 'IDDM', f32 attitude (a quaternion x, y, z, w, from
 //     a reference frame with z vertical to the device's axes), f32 rotation rate x, y, z
 //     (radians a second, without the gyro's bias), f32 user acceleration x, y, z (g, without
@@ -81,8 +86,9 @@ extern int g_port;        // --panel-port; 0: no socket
 extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 // The motion sensors, by their number in 'IDSR' and 'IDSN'.
-enum Sensor : int { kAccelerometer = 1, kGyro = 2, kMagnetometer = 3, kDeviceMotion = 4, kOrientation = 5 };
-inline constexpr int kSensors = 5;
+enum Sensor : int { kAccelerometer = 1, kGyro = 2, kMagnetometer = 3, kDeviceMotion = 4, kOrientation = 5,
+                    kHeading = 6, kNorthMotion = 7 };
+inline constexpr int kSensors = 7;
 
 struct Input {
   enum Kind : uint32_t { kTouch, kKey, kDisconnected, kWheel, kSensor, kDeviceMotion, kPointer } kind;

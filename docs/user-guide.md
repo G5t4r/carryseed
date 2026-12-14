@@ -55,6 +55,12 @@ iOS has no GPS here; the Mac app gives it a position. Choose it in Settings > De
 
 Each iOS app still asks for permission the first time, as on a phone.
 
+## Compass
+
+A Mac has no motion sensors, so iOS sees a phone lying face up and still. Its top points
+the way Settings > Device > Heading says (degrees from magnetic north). Compass and the
+apps that use the heading follow the slider as you move it.
+
 ## Install an app
 
 Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps

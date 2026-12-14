@@ -191,7 +191,7 @@ func TestMigrateLegacyBatteryRegistry(t *testing.T) {
 			if found != 1 {
 				t.Fatalf("found %d battery services", found)
 			}
-			for _, name := range []string{"accel", "gyro", "compass", "devicemotion", "orientation"} {
+			for _, name := range []string{"accel", "gyro", "compass", "devicemotion", "northmotion", "compassheading", "orientation"} {
 				if motion[vStr(name)] != 1 {
 					t.Fatalf("found %d %s services", motion[vStr(name)], name)
 				}

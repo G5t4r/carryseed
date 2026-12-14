@@ -1538,7 +1538,7 @@ constexpr uint32_t kUsagePointer = 0x02, kUsageKeyboard = 0x06, kUsageConsumerCo
 // Apple's motion page, and the sensor page's device orientation.
 constexpr uint32_t kUsagePageAppleVendor = 0xFF00, kUsagePageAppleVendorMotion = 0xFF0C, kUsagePageSensor = 0x20;
 constexpr uint32_t kUsageAccel = 0x03, kUsageGyro = 0x09, kUsageCompass = 0x0A;
-constexpr uint32_t kUsageDeviceMotion = 0x05, kUsageDeviceOrientation = 0x8A;
+constexpr uint32_t kUsageNorthMotion = 0x04, kUsageDeviceMotion = 0x05, kUsageCompassHeading = 0x08, kUsageDeviceOrientation = 0x8A;
 // The ring/silent switch: a key of the telephony page (Ringer) on a telephony device, down
 // when the switch is at ring. backboardd reads its position at start with copyEvent and
 // takes a phone that gives none for one at silent.
@@ -1929,12 +1929,78 @@ struct HidDeviceMotionEvent {
 } __attribute__((packed));
 static_assert(sizeof(HidDeviceMotionEvent) == 116);
 
-// The latest device motion, for the FastPath clients of every process (shared memory, made
-// before the first fork). time_ns: when, on the host's monotonic clock.
+// The compass the motion coprocessor fuses: a vendor-defined event whose 108-byte report
+// starts with variant 2, from two services of Apple's motion page. Usage 8 is locationd's
+// compass (CLCompass7), which takes its heading from these reports and none from the raw
+// magnetometer; usage 4 is CoreMotion's device motion referenced to north (what Compass
+// turns its dial by), read through the FastPath. Both pass a report on only when bit 8 of
+// the status (initialized) is set; bit 11 says the heading is the coprocessor's own.
+// Layout as locationd and CoreMotion read it.
+struct CompassHeadingReport {
+  uint8_t variant;  // 2
+  int8_t level;     // calibration level
+  uint16_t status;
+  uint64_t client;  // 0: any
+  float unknown;
+  float uncalibrated[3];  // µT, the device's axes
+  float attitude[4];      // quaternion x, y, z, w
+  float rotation_rate[3], user_acceleration[3];
+  float heading, accuracy;  // degrees
+  float bias[3], bias_variance[3];
+  float correction;
+  uint8_t trailer[4];
+} __attribute__((packed));
+static_assert(sizeof(CompassHeadingReport) == 108);
+
+struct HidCompassHeadingEvent {
+  HidEventHeader h;
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  uint16_t usage_page, usage;
+  uint32_t version, length;
+  CompassHeadingReport report;
+} __attribute__((packed));
+static_assert(sizeof(HidCompassHeadingEvent) == 164);
+
+// A heading from the host (degrees from magnetic north, and how sure) for a phone lying
+// face up, as service d reports it: the field the report carries points north in the
+// screen's plane, and the attitude turns the device to the reference frame whose x axis
+// points north and z axis up (top toward the heading: a turn of -(heading + 90°) about z).
+HidCompassHeadingEvent heading_event(HidService& d, uint32_t usage, float heading, float accuracy,
+                                     uint64_t time_ns) {
+  HidCompassHeadingEvent e{};
+  e.h = {mach_time_of(d.input_time, time_ns), g_nodes[d.node].id, 1, 0, 1};
+  e.size = sizeof e - sizeof e.h;
+  e.type = 1;  // kIOHIDEventTypeVendorDefined
+  e.options = 1;
+  e.usage_page = kUsagePageAppleVendorMotion;
+  e.usage = static_cast<uint16_t>(usage);
+  e.length = sizeof e.report;
+  float h = std::fmod(heading, 360.0f);
+  if (h < 0) h += 360;
+  const double r = h * M_PI / 180;
+  e.report.variant = 2;
+  e.report.level = 4;
+  e.report.status = 0x0900;  // initialized, the coprocessor's heading
+  e.report.uncalibrated[0] = static_cast<float>(-40 * std::sin(r));
+  e.report.uncalibrated[1] = static_cast<float>(40 * std::cos(r));
+  const double turn = -(r + M_PI / 2);
+  e.report.attitude[2] = static_cast<float>(std::sin(turn / 2));
+  e.report.attitude[3] = static_cast<float>(std::cos(turn / 2));
+  e.report.heading = h;
+  e.report.accuracy = accuracy;
+  return e;
+}
+
+// The latest device motion, and the latest referenced to north, for the FastPath clients of
+// every process (shared memory, made before the first fork). time_ns: when, on the host's
+// monotonic clock.
 struct LatestMotion {
   shm::Lock lock;
   uint64_t time_ns;
   HidDeviceMotionEvent event;
+  uint64_t north_time_ns;
+  HidCompassHeadingEvent north;
 };
 LatestMotion* g_latest_motion;
 
@@ -1962,6 +2028,16 @@ void device_motion_from_host(int node, const float* m, uint64_t time_ns) {
     if (h.node == node) hid_enqueue(h, &e, sizeof e);
 }
 
+void north_motion_from_host(HidService& d, float heading, float accuracy, uint64_t time_ns) {
+  const HidCompassHeadingEvent e = heading_event(d, kUsageNorthMotion, heading, accuracy, time_ns);
+  {
+    shm::Hold hold(g_latest_motion->lock);
+    g_latest_motion->north_time_ns = time_ns ? time_ns : now_ns();
+    g_latest_motion->north = e;
+  }
+  hid_enqueue(d, &e, sizeof e);
+}
+
 // The host's motion sensors: their services' usages and the events they report.
 struct MotionSensor {
   hostlink::Sensor sensor;
@@ -1972,7 +2048,9 @@ constexpr MotionSensor kMotionSensors[] = {
     {hostlink::kGyro, kUsagePageAppleVendor, kUsageGyro, 20},
     {hostlink::kMagnetometer, kUsagePageAppleVendor, kUsageCompass, 21},
     {hostlink::kDeviceMotion, kUsagePageAppleVendorMotion, kUsageDeviceMotion, 1},
-    {hostlink::kOrientation, kUsagePageSensor, kUsageDeviceOrientation, 10}};
+    {hostlink::kOrientation, kUsagePageSensor, kUsageDeviceOrientation, 10},
+    {hostlink::kHeading, kUsagePageAppleVendorMotion, kUsageCompassHeading, 1},
+    {hostlink::kNorthMotion, kUsagePageAppleVendorMotion, kUsageNorthMotion, 1}};
 
 const MotionSensor* motion_sensor_of(uint32_t page, uint32_t usage) {
   for (const auto& m : kMotionSensors)
@@ -2217,6 +2295,15 @@ void input_from_host(const hostlink::Input& in) {
       if (!d) return;
       if (m.sensor == hostlink::kOrientation) {
         orientation_from_host(*d, static_cast<uint32_t>(in.x), in.time_ns);
+        return;
+      }
+      if (m.sensor == hostlink::kHeading) {
+        const HidCompassHeadingEvent e = heading_event(*d, kUsageCompassHeading, in.x, in.y, in.time_ns);
+        hid_enqueue(*d, &e, sizeof e);
+        return;
+      }
+      if (m.sensor == hostlink::kNorthMotion) {
+        north_motion_from_host(*d, in.x, in.y, in.time_ns);
         return;
       }
       const double k = m.sensor == hostlink::kGyro ? 180 / M_PI : 1;
@@ -2914,7 +3001,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       g_conns.push_back({node, type});
       if (conforms(g_nodes[node], "IOHIDEventService") && type == kHidFastPathClientType) {
         const MotionSensor* m = motion_sensor_of(node);
-        if (!m || m->sensor != hostlink::kDeviceMotion) { out.ret = kIOReturnUnsupported; return true; }
+        if (!m || (m->sensor != hostlink::kDeviceMotion && m->sensor != hostlink::kNorthMotion)) {
+          out.ret = kIOReturnUnsupported;
+          return true;
+        }
       } else if (conforms(g_nodes[node], "IOHIDEventService")) {
         if (type != kHidEventServiceClientType) { out.ret = kIOReturnUnsupported; return true; }
         std::lock_guard<std::mutex> hold(g_hid_lock);
@@ -3036,15 +3126,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (idx >= 7) { out.ret = kIOReturnNotFound; return true; }
         memcpy(obytes.data(), &kRoles[idx], 2);
       } else if (cn.type == kHidFastPathClientType) {
-        // 0 opens, 1 closes, 2 copies the latest event into the mapping (u32 size, the
-        // event), none when the host's device motion is not on (a quarter of a second old).
+        // 0 opens, 1 closes, 2 copies the service's latest event into the mapping (u32 size,
+        // the event), none when the host's sensor is not on (a quarter of a second old).
         if (selector > 2) { out.ret = kIOReturnUnsupported; return true; }
         if (selector == 2 && cn.fast_path) {
+          const MotionSensor* m = motion_sensor_of(cn.node);
+          const bool north = m && m->sensor == hostlink::kNorthMotion;
           shm::Hold hold(g_latest_motion->lock);
-          const uint64_t now = now_ns();
-          if (g_latest_motion->time_ns && now - g_latest_motion->time_ns < 250000000ull) {
-            memcpy(cn.fast_path + 1, &g_latest_motion->event, sizeof g_latest_motion->event);
-            __atomic_store_n(cn.fast_path, static_cast<uint32_t>(sizeof g_latest_motion->event), __ATOMIC_RELEASE);
+          const uint64_t at = north ? g_latest_motion->north_time_ns : g_latest_motion->time_ns;
+          const void* event = north ? static_cast<const void*>(&g_latest_motion->north) : &g_latest_motion->event;
+          const uint32_t size = north ? sizeof g_latest_motion->north : sizeof g_latest_motion->event;
+          if (at && now_ns() - at < 250000000ull) {
+            memcpy(cn.fast_path + 1, event, size);
+            __atomic_store_n(cn.fast_path, size, __ATOMIC_RELEASE);
           } else {
             __atomic_store_n(cn.fast_path, 0u, __ATOMIC_RELEASE);
           }
