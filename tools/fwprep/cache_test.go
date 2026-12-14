@@ -529,3 +529,15 @@ func TestWeatherSkyPatchesFitPadding(t *testing.T) {
 		}
 	}
 }
+
+// The setter's own first word is adrp x8 to lockClockPage, as the patch's expect says, and
+// its trampoline fits the padding after CoverSheetKit's __TEXT.
+func TestLockClockPatch(t *testing.T) {
+	if got := adrp(lockClockSetter, 8, lockClockPage); got != 0xF01C2108 {
+		t.Errorf("adrp x8 at the setter = %#x, want 0xf01c2108", got)
+	}
+	p := lockClockPatches()
+	if end := p[1].addr + 4*uint64(len(p[1].words)); p[1].addr < 0x1B4180C58 || end > 0x1B4181000 {
+		t.Errorf("trampoline %#x-%#x leaves the padding", p[1].addr, end)
+	}
+}

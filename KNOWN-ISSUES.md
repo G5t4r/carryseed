@@ -19,8 +19,10 @@ Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode an
 empty screen on their own).
 
 Weather opens and shows its cities over a plain sky gradient: the animated sky
-(VFX.framework) needs a Metal device, so without a GPU it is left out. Its widget says "Weather
-Unavailable".
+(VFX.framework) needs a Metal device, so without a GPU it is left out. It shows no forecast
+("--"), and its widget says "Weather Unavailable": every request to Apple's weather service is
+signed with FairPlay ("Mescal"), which needs the phone's own hardware, and Carryseed does not
+imitate it.
 
 **Do not start, need Metal or ARKit**: Apple Vision Pro, Games, Measure.
 
@@ -30,11 +32,11 @@ Also known:
 - There is no frosted glass (the CPU renderer cannot blur what lies behind): materials draw as
   plain colours: alerts, tab bars and the Dock get opaque platters, Control Center a dark one. Spotlight's
   background is not dimmed: its results show over the Home Screen.
-- The Lock Screen shows the date but not its large clock, and iOS's volume indicator shows only
-  as a sliver at the left edge (both are drawn with effects the CPU renderer does not have); the
-  Mac app shows the volume level itself.
+- The Lock Screen's large clock is plain text instead of glass. iOS's volume indicator shows
+  only as a sliver at the left edge (it is drawn with effects the CPU renderer does not have);
+  the Mac app shows the volume level itself.
 - Location Services are off and there is no GPS; apps that ask show the "Turn On Location
-  Services" alert.
+  Services" alert. Turning them on in Settings works, but no position ever arrives.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
 - Encrypted App Store apps do not run; install unencrypted `.ipa` files.
 

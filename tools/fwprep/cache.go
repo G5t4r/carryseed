@@ -248,7 +248,7 @@ var codePatches = append([]codePatch{
 		words: []uint32{0x949AE3BA}}, // bl internalSWContextWithOptions:
 	{addr: 0x1A59AD100, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
 		words: []uint32{0xD503201F}}, // tbz -> nop
-}, weatherSkyPatches()...)
+}, append(weatherSkyPatches(), lockClockPatches()...)...)
 
 var le = binary.LittleEndian
 
@@ -639,6 +639,30 @@ func weatherSkyPatches() []codePatch {
 		p = append(p, c...)
 	}
 	return p
+}
+
+// 24B156 CoverSheetKit: the Lock Screen's large clock, -[CSProminentTimeView
+// setUsesGlassMaterial:], is drawn with a glass material the CPU renderer leaves blank: the
+// date showed above an empty space. On CPU the setter keeps glass off (its argument is taken
+// as NO), so the clock is drawn as plain text, as the date is. The setter's first instruction
+// (adrp x8, the page of its ivar offset) becomes a branch to the test, in the zero padding
+// after CoverSheetKit's __TEXT (0x1B4180C58-0x1B4181000), which does the adrp from there.
+const (
+	lockClockSetter = 0x1B4153DE0
+	lockClockTramp  = 0x1B4180C60
+	lockClockPage   = 0x1EC576000 // what the setter's adrp x8 loads
+)
+
+func lockClockPatches() []codePatch {
+	zeros := sha256.Sum256(make([]byte, 24))
+	return []codePatch{
+		{addr: lockClockSetter, expect: []uint32{adrp(lockClockSetter, 8, lockClockPage)},
+			words: []uint32{branch(lockClockSetter, lockClockTramp)}},
+		{addr: lockClockTramp, sum: hex.EncodeToString(zeros[:]), words: []uint32{
+			adrp(lockClockTramp, 9, rendererWord), 0xB94BB529, // ldr w9,[x9,#0xBB4]
+			0x37F80049, 0x2A1F03E2, // tbnz w9,31,+8; mov w2,wzr
+			adrp(lockClockTramp+16, 8, lockClockPage), branch(lockClockTramp+20, lockClockSetter+4)}},
+	}
 }
 
 // The same two patches for the QuartzCore of watchOS 27.2 (24S118, Watch7,1). The words this

@@ -1,40 +1,39 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleIdentifier</key>
-	<string>dev.carryseed.panel</string>
-	<key>CFBundleName</key>
-	<string>Carryseed</string>
-	<key>CFBundleIconFile</key>
-	<string>Carryseed</string>
-	<key>CFBundleExecutable</key>
-	<string>mac-panel</string>
-	<key>CFBundlePackageType</key>
-	<string>APPL</string>
-	<key>CFBundleShortVersionString</key>
-	<string>0.1.2</string>
-	<key>CFBundleVersion</key>
-	<string>4</string>
-	<key>LSMinimumSystemVersion</key>
-	<string>13.0</string>
-	<key>NSHighResolutionCapable</key>
-	<true/>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
-			<key>CFBundleTypeName</key>
-			<string>iOS App Archive</string>
 			<key>CFBundleTypeExtensions</key>
 			<array>
 				<string>ipa</string>
 			</array>
+			<key>CFBundleTypeName</key>
+			<string>iOS App Archive</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
 		</dict>
 	</array>
+	<key>CFBundleExecutable</key>
+	<string>mac-panel</string>
+	<key>CFBundleIconFile</key>
+	<string>Carryseed</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.carryseed.panel</string>
+	<key>CFBundleName</key>
+	<string>Carryseed</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.3</string>
+	<key>CFBundleVersion</key>
+	<string>5</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
 </dict>
 </plist>

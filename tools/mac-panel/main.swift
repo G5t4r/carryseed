@@ -1660,6 +1660,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var fps = 0
     private var fpsStart = ProcessInfo.processInfo.systemUptime
     private var buttonsDown: [Int: UInt64] = [:]
+    private var queuedPresses: [Int: Int] = [:]
     private var installing = false
     private var hideStatus: Task<Void, Never>?
     private var hideConfirmation: Task<Void, Never>?
@@ -2180,7 +2181,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             view.homeSwipe()
             return
         }
-        guard let session = view.session, buttonsDown[tag] != session else { return }
+        guard let session = view.session else { return }
+        // A press while the last one is still down (each is held 80 ms) goes after it, so
+        // quick clicks on the volume buttons each count. At most a few wait.
+        if buttonsDown[tag] == session {
+            queuedPresses[tag] = min((queuedPresses[tag] ?? 0) + 1, 8)
+            return
+        }
         let usage = UInt32(tag)
         guard panel.send(inputRecord(keyMagic, 0x0c, usage, 1, 0), session: session) else { return }
         buttonsDown[tag] = session
@@ -2188,6 +2195,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             guard self.buttonsDown[tag] == session else { return }
             self.buttonsDown[tag] = nil
             _ = self.panel.send(inputRecord(keyMagic, 0x0c, usage, 0, 0), session: session)
+            guard let queued = self.queuedPresses[tag], queued > 0 else { return }
+            self.queuedPresses[tag] = queued - 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(40)) {
+                guard self.view.session == session else { self.queuedPresses[tag] = nil; return }
+                self.press(tag)
+            }
         }
     }
 }

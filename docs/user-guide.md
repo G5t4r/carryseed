@@ -71,7 +71,7 @@ data. See [external mode](../tools/mac-panel/README.md#external-development).
 
 Rendering is done by the CPU: there is no Metal GPU in the VM yet. Most system apps open
 and work. Apps that need Metal or ARKit do not start (Games, Measure, Apple Vision Pro),
-Weather has a plain sky instead of an animated one, and Maps shows no map. There is no Apple Account sign-in, so the App Store, iCloud and FaceTime
+Weather has a plain sky instead of an animated one and shows no forecast, and Maps shows no map. There is no Apple Account sign-in, so the App Store, iCloud and FaceTime
 do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ## If something goes wrong
