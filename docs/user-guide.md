@@ -103,7 +103,10 @@ data. See [external mode](../tools/mac-panel/README.md#external-development).
 
 ## What works
 
-Rendering is done by the CPU: there is no Metal GPU in the VM yet. Most system apps open
+Rendering is done by the CPU by default. **Use the Mac's GPU (experimental)** in Settings
+(built-in Linux, applied at the next start) runs the VM under libkrun instead, so iOS draws with
+Metal on this Mac's GPU and the screen goes straight into the window; it uses 2 GiB more memory
+([details](mac-gpu.md)). With the CPU renderer, most system apps open
 and work. Apps that need Metal or ARKit do not start (Games, Measure, Apple Vision Pro),
 Weather has a plain sky instead of an animated one and shows no forecast, and Maps shows no map. There is no Apple Account sign-in, so the App Store, iCloud and FaceTime
 do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).

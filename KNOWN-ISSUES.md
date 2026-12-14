@@ -28,7 +28,10 @@ imitate it.
 
 Also known:
 
-- No GPU, so no Metal apps or games; frame rate is up to 30 a second.
+- No GPU, so no Metal apps or games; frame rate is up to 30 a second. The experimental
+  **Use the Mac's GPU** setting gives iOS Metal on the Mac's GPU ([docs/mac-gpu.md](docs/mac-gpu.md)):
+  in it a Camera recording is sometimes encoded by the Mac and plays, but often the camera
+  service takes iOS's software encoder, which crashes, and nothing is saved.
 - Camera: preview and photos come from the Mac's camera or a movie (Settings > Device > Camera),
   one 1280 × 720 picture for the front and back cameras. Videos are saved empty: iOS records
   with the phone's hardware video encoder, which Carryseed does not have.
