@@ -11,8 +11,8 @@ collect guest-crash lines from ikernel. Writes OUTDIR/report.md, OUTDIR/report.j
 and one PNG per app. "opened" records whether the FIFO write succeeded.
 
 Talks to the panel link like tools/panel.py (IDROID_PANEL_PORT, default 27042) and reads
-the container's processes and log through Docker (PIPSILL_CONTAINER, default
-pipsill-idroid-1; IDROID_AUDIT_WAIT seconds after launching, default 8).
+the container's processes and log through Docker (CARRYSEED_CONTAINER, default
+carryseed-idroid-1; IDROID_AUDIT_WAIT seconds after launching, default 8).
 """
 import json
 import os
@@ -62,7 +62,7 @@ APPS = [
     ("Weather", "com.apple.weather", "Weather"),
 ]
 
-CONTAINER = os.environ.get("PIPSILL_CONTAINER", "pipsill-idroid-1")
+CONTAINER = os.environ.get("CARRYSEED_CONTAINER", "carryseed-idroid-1")
 WAIT = float(os.environ.get("IDROID_AUDIT_WAIT", "8"))
 
 

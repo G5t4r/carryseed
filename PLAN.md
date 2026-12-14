@@ -1,4 +1,4 @@
-# Pipsill：在 Apple Silicon macOS 上运行 iOS 用户态的落地方案
+# Carryseed：在 Apple Silicon macOS 上运行 iOS 用户态的落地方案
 
 本文所有路径均相对本仓库根目录。`build/` 与 `work/` 不入库：构建产物在本机生成，固件由容器下载到数据卷。
 
@@ -8,18 +8,18 @@
 
 ### 0.1 名称与定位
 
-- **名称**：Pipsill，读作 "PIP-sil"。pip 是苹果籽，sill 是窗台：窗台上的一粒苹果籽。
+- **名称**：Carryseed（2026-12-13 由 Pipsill 改名；GitHub 仓库 `carryseed`，应用内写作 Carryseed）。carry + seed，随身带的种子：同一份 iOS 像一粒种子，带到哪台电脑上都能种下。0.1.0 以 Pipsill 的名字发布。
 - **定位**：基于 iDroid 的衍生项目，沿用其 `ikernel`、`fwprep` 与 Docker 路线，把 iOS 用户态带到桌面电脑上。
-- **目标平台**：只做 Apple Silicon Mac（2026-12-13 定）。曾考虑过 ARM 版 Windows，已放弃，暂不支持。
-- **对外表述**：名字用 Pipsill，来源写作 "based on iDroid"。不把 iDroid 用作本项目的名字。
+- **目标平台**：先做 Apple Silicon Mac，之后是 ARM 版 Windows 和 ARM 版 Linux（2026-12-13 定）。三者都要求 ARM 处理器：x86 电脑需要 CPU 模拟，不在本项目范围内。
+- **对外表述**：名字用 Carryseed，来源写作 "based on iDroid"。不把 iDroid 用作本项目的名字。
 
-名称查重（2026-12-13）：网页搜索无同名产品、公司或项目；GitHub 无同名仓库、用户或组织；PyPI、npm、crates.io 无同名包；`pipsill.com`、`.dev`、`.io` 无解析记录。未做商标检索，域名与 GitHub 组织尚未注册。
+名称查重（2026-12-13）：网页搜索无同名产品、公司或商标；GitHub 无同名仓库、用户或组织（只有一个 2023 年的个人仓库 `CarrySeeds`）；npm、PyPI 无同名包；`carryseed.com`、`.org`、`.io`、`.dev`、`.app` 无注册记录。未在 USPTO 与中国商标网正式检索，域名与 GitHub 组织尚未注册。
 
 ### 0.2 仓库形态：带上游历史，独立发展
 
-在本仓库（带上游完整历史的 fork，`github.com/everettjf/pipsill`）里开发，今后独立发展（2026-12-13 定）。
+在本仓库（带上游完整历史的 fork，`github.com/everettjf/carryseed`）里开发，今后独立发展（2026-12-13 定）。
 
-- **协议上没有区别**：只要使用 `ikernel`、`fwprep` 的代码，Pipsill 就是 iDroid 的衍生作品，无论仓库怎么组织都要整体以 GPL-3.0-or-later 发布。
+- **协议上没有区别**：只要使用 `ikernel`、`fwprep` 的代码，Carryseed 就是 iDroid 的衍生作品，无论仓库怎么组织都要整体以 GPL-3.0-or-later 发布。
 - **必须改内核**：Phase 1 已经改了 `kernel/`（`aio`、`net_dgram_write`）、`tools/fwprep`（`drawing`）和 `docker/`（电池）；Mac 上用 GPU 还要换宿主层（5.3）。这些改动与上游代码分不开。
 - **历史即署名**：完整的提交记录保留了原作者信息。
 - **与上游的关系**：短期内不向上游提 PR。上游的修复按需挑着合并，不追求保持同步；分歧变大后合并成本会上升，这是接受的代价。
@@ -166,7 +166,7 @@ scripts/build-installer.sh
 
 网页面板走 MJPEG 且没有声音，适合验证；`mac-panel` 提供低延迟画面、正确的滑动惯性和音频。已完成，用法见 [tools/mac-panel/README.md](tools/mac-panel/README.md)。
 
-实现形式：单文件 Swift（AppKit + AVAudioEngine），零第三方依赖，`tools/mac-panel/build.sh` 用 `swiftc` 编译成 `Pipsill.app`（`dev.pipsill.panel`）。
+实现形式：单文件 Swift（AppKit + AVAudioEngine），零第三方依赖，`tools/mac-panel/build.sh` 用 `swiftc` 编译成 `Carryseed.app`（`dev.carryseed.panel`）。
 
 **协议**（以 [kernel/hostlink.h](kernel/hostlink.h) 为准，全部小端）：
 
@@ -193,7 +193,7 @@ scripts/build-installer.sh
 
 **设计要点**：
 
-- CPU 路径上限 30 FPS（`kMaxFps`）。iPhone 帧约 11.9 MB（1170×2532×4），实测吞吐见第 4 节；窗口不可见或最小化时断开面板连接（`PIPSILL_KEEP_CONNECTED=1` 可关闭这一行为）。
+- CPU 路径上限 30 FPS（`kMaxFps`）。iPhone 帧约 11.9 MB（1170×2532×4），实测吞吐见第 4 节；窗口不可见或最小化时断开面板连接（`CARRYSEED_KEEP_CONNECTED=1` 可关闭这一行为）。
 - 首启迁移期间不要连接面板，进度条每帧都会走链路并拖慢迁移。
 - 设备按键：标题栏右侧有一个 Device 菜单按钮（Home、电源、音量、捏合开关、安装 App、设置），菜单栏的 Device 菜单里也有；快捷键 `Cmd+H` Home、`Cmd+L` 电源、`Cmd+↑/↓` 音量。
 - 触控：左键拖动为单指触控；滚轮发 `IDCR`；按住 Option 拖动，或打开 Device > Two-Finger Drag（标题栏也有开关），为双指捏合。
@@ -291,7 +291,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
   - **跨 VM 边界没有现成的传输**：上游假设宿主能直接访问 guest 内存；Mac 上的 region 是私有匿名映射，不像 Linux 那样有可传递的 memfd。
   - **可复用的部分**：本仓库的 `gpu/host/gpu-host.cpp` 已经是一个不依赖 QEMU 的宿主（代替 guest 内核扩展处理提交、门铃和完成）。要换的是 Android 专属的显示链路，以及从 `/proc/self/fd` 找 memfd 的做法。
 
-  结论：先接上这个宿主库，Pipsill 要写的是内存同步和 Mac 窗口显示这一层；直接的 Metal 后端作为以后的优化。最小验证分三步，每步都能单独判断值不值得继续：
+  结论：先接上这个宿主库，Carryseed 要写的是内存同步和 Mac 窗口显示这一层；直接的 Metal 后端作为以后的优化。最小验证分三步，每步都能单独判断值不值得继续：
   1. 在 Mac 上跑上游的 `peer_tests`，确认 KosmicKrisp 能建设备、能算。
   2. 做一个拷贝版的跨 VM 宿主，单客户端、串行提交，跑 `tests/guest/metaltri.m`。
   3. 跑 `tests/guest/metalsurf.m`，接上 Mac 窗口，测每帧传输量、同步往返和延迟。
@@ -365,7 +365,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 目标：49 个系统 App 逐个能打开、主要功能能用。
 
-- [x] 摸底：`scripts/app-audit.py` 经 `/dev/idroid-open-app` 逐个打开 49 个 App、截图、查崩溃，自动关掉定位弹窗。结果见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md) 的 "Pipsill on the Mac"：41 能用、4 部分、4 需要 Metal 打不开。
+- [x] 摸底：`scripts/app-audit.py` 经 `/dev/idroid-open-app` 逐个打开 49 个 App、截图、查崩溃，自动关掉定位弹窗。结果见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md) 的 "Carryseed on the Mac"：41 能用、4 部分、4 需要 Metal 打不开。
 - [ ] 已知问题：电话等 App 的玻璃标签栏有黑色噪点（已修，见 0.0.4）；地图依赖 Metal；时区是 UTC（已修：mac-panel 把 Mac 的时区报给容器，见 tools/mac-panel/README.md）；默认不锁屏（`SBDontLockEver`，见 M3 说明）。
 - [x] 已修：Journal（屏幕色域报 P3，只带 P3 图的 App 不再取不到图）；Passwords（`AppleCredentialManager` 服务，无密码设备可解锁）；Wallet（恢复 `passd`、`financed`，不再被看门狗杀掉）；Files 与预览（恢复 Spotlight 的 `searchd`，"最近项目"能显示）；`fileindexerd` 启动即断言，保持禁用。
 - [x] 不修（需要 GPU，见 M5）：Apple Vision Pro、游戏、天气、测距仪；地图的地图区域。
@@ -392,8 +392,8 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 0.0.2–0.0.4 完成后发布。
 
 - [x] README 写明来源与致谢、独立发展、只支持 macOS。
-- [x] 完成 0.3 节其余的改名与合规项：介绍本项目的文档用 Pipsill，沿用的 iDroid 文档在开头注明。
-- [x] 把开发分支合入 `main`，打标签 `v0.1.0`，在 GitHub 上建 Release，写明对应源码（2026-12-13 发布：https://github.com/everettjf/pipsill/releases/tag/v0.1.0）。
+- [x] 完成 0.3 节其余的改名与合规项：介绍本项目的文档用 Carryseed，沿用的 iDroid 文档在开头注明。
+- [x] 把开发分支合入 `main`，打标签 `v0.1.0`，在 GitHub 上建 Release，写明对应源码（2026-12-13 发布：https://github.com/everettjf/carryseed/releases/tag/v0.1.0）。
 - [x] 一份面向使用者的上手说明（[docs/user-guide.md](docs/user-guide.md)）：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
 - [ ] 注册 GitHub 组织与域名、商标检索：不阻塞 0.1.0。
 
@@ -423,8 +423,12 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 - **GPU（M5）**：地图、相机预览、游戏、部分墙纸和动画最终都卡在没有 Metal 上。与 0.0.2 并行调研，它决定 0.0.2 和 0.0.4 有多少项能真正解决。
 - **上游**：独立发展，短期不提 PR（0.2 节）。上游修了与本项目相关的问题时按需挑着合并。
-- **命名**：项目名定为 Pipsill（2026-12-13 定），对外以"based on iDroid"说明来源。上游 `TRADEMARKS.md` 不允许改动过的版本使用 iDroid 的名字或相近的名字，因此不改名为 iDroidMac。
+- **命名**：项目名定为 Carryseed（2026-12-13 由 Pipsill 改名，0.1.0 仍叫 Pipsill），对外以"based on iDroid"说明来源。上游 `TRADEMARKS.md` 不允许改动过的版本使用 iDroid 的名字或相近的名字，因此不叫 iDroidMac。
 
-### 不做的平台
+### 之后的平台
 
-Windows（含 ARM 版）暂不支持，专注 macOS（2026-12-13 定）。
+先把 Mac 做好，再做 ARM 版 Windows 和 ARM 版 Linux（2026-12-13 定）。
+
+- **ARM Linux**：`ikernel` 本来就是 Linux 程序，用 seccomp 拦截系统调用，可直接运行（`IDROID_TARGET=local` 已支持 arm64 Linux）；要补的是桌面窗口端（类似 `mac-panel` 的客户端）。
+- **ARM Windows**：最直接是 WSL2（同样是 Linux 虚拟机，与 Mac 上的 Docker 同一思路）；不用虚拟机则需要 Windows Hypervisor Platform 自己陷入 `svc`（同 5.3）。暂无设备，有设备后开始。
+- **x86 电脑**：需要 CPU 模拟，不在本项目范围内。

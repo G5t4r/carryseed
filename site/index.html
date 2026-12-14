@@ -4,7 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pipsill</title>
+  <title>Carryseed</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <meta name="description" content="Run unmodified iOS user space on an Apple Silicon Mac without CPU emulation.">
   <style>
     :root {
@@ -45,14 +46,7 @@
       font: bold clamp(4rem, 13vw, 8rem)/1 Georgia, serif;
       letter-spacing: -.065em;
     }
-    h1::before {
-      content: "";
-      width: .48em;
-      height: .68em;
-      border-radius: 90% 12% 80% 55%;
-      background: var(--seed);
-      transform: rotate(14deg);
-    }
+    h1 img { width: .8em; height: .8em; }
     header p { font-size: clamp(1.25rem, 2.8vw, 1.65rem); line-height: 1.4; max-width: 34em; }
     nav { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; font-weight: 600; }
     section, footer {
@@ -91,27 +85,27 @@
 </head>
 <body>
   <header>
-    <h1>Pipsill</h1>
+    <h1><img src="favicon.svg" alt="">Carryseed</h1>
     <p>Run the user space of an unmodified iOS on an Apple Silicon Mac. No CPU emulation.</p>
     <nav aria-label="Quick links">
       <a href="#getting-started">Getting started</a>
       <a href="#roadmap">Roadmap</a>
-      <a href="https://github.com/everettjf/pipsill">GitHub</a>
+      <a href="https://github.com/everettjf/carryseed">GitHub</a>
     </nav>
   </header>
   <main>
     <section>
       <h2>Thanks to iDroid</h2>
-      <p>Pipsill is based on <a href="https://github.com/tiann/iDroid">iDroid</a> by tiann and contributors.
+      <p>Carryseed is based on <a href="https://github.com/tiann/iDroid">iDroid</a> by tiann and contributors.
         They built <code>ikernel</code>, which stands in for Apple’s XNU kernel,
-        <code>fwprep</code>, which prepares the firmware, and the Docker setup Pipsill runs on.
+        <code>fwprep</code>, which prepares the firmware, and the Docker setup Carryseed runs on.
         Thank you for sharing this work under the GPL.</p>
     </section>
     <section>
       <h2>An independent fork</h2>
       <p>Bringing iOS to the Mac involved changes to the kernel, firmware tools and Docker setup,
         plus a new Mac client. These changes are too large and too specific to go back upstream.
-        Please <a href="https://github.com/everettjf/pipsill/issues">report Pipsill problems to Pipsill</a>.</p>
+        Please <a href="https://github.com/everettjf/carryseed/issues">report Carryseed problems to Carryseed</a>.</p>
     </section>
     <section>
       <h2>What it can do</h2>
@@ -129,8 +123,8 @@
     </section>
     <section>
       <h2 id="platforms">Platform</h2>
-      <p>Pipsill focuses on macOS on Apple Silicon; other platforms, Windows included, are not supported.
-        iOS runs in an arm64 Linux VM through Docker (OrbStack, Docker Desktop or Colima), and the native
+      <p>Carryseed runs on macOS on Apple Silicon today; Windows on ARM and ARM Linux come later. Every
+        host needs an ARM processor. On the Mac, iOS runs in an arm64 Linux VM through Docker (OrbStack, Docker Desktop or Colima), and the native
         <code>mac-panel</code> app displays the CPU-rendered screen.</p>
     </section>
     <section id="getting-started">
@@ -140,12 +134,12 @@
           space and a Docker runtime with at least 8 GB of memory assigned to its VM (12 GB recommended).</p>
         <p><strong>1. Build and start iOS.</strong> From the repository root, run</p>
         <pre><code>docker compose up --build</code></pre>
-        <p>Pipsill includes no Apple software. On first start, the container downloads about 11 GB
+        <p>Carryseed includes no Apple software. On first start, the container downloads about 11 GB
           of firmware directly from Apple into a Docker volume. The download can resume if interrupted.
           Preparing the firmware and setting up iOS takes a few minutes.</p>
         <p><strong>2. Build and open the Mac app.</strong> In another terminal at the repository root, run</p>
         <pre><code>tools/mac-panel/build.sh
-open build/mac-panel/Pipsill.app</code></pre>
+open build/mac-panel/Carryseed.app</code></pre>
         <p>Networking, sound and app installation rely on helpers that run inside iOS.
           Building those helpers requires the iOS SDK.</p>
       </div>
@@ -167,15 +161,15 @@ open build/mac-panel/Pipsill.app</code></pre>
     <section>
       <h2>Links</h2>
       <nav aria-label="Project links">
-        <a href="https://github.com/everettjf/pipsill">GitHub repository</a>
-        <a href="https://github.com/everettjf/pipsill/issues">Issues</a>
+        <a href="https://github.com/everettjf/carryseed">GitHub repository</a>
+        <a href="https://github.com/everettjf/carryseed/issues">Issues</a>
         <a href="https://github.com/tiann/iDroid">Upstream iDroid</a>
       </nav>
     </section>
   </main>
   <footer>
     <span>GPL-3.0-or-later</span>
-    <p>Pipsill is not affiliated with Apple or the iDroid project. iOS, iPhone and Mac are trademarks of Apple Inc.</p>
+    <p>Carryseed is not affiliated with Apple or the iDroid project. iOS, iPhone and Mac are trademarks of Apple Inc.</p>
   </footer>
 </body>
 </html>

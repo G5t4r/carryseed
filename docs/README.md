@@ -1,8 +1,8 @@
-# Pipsill documentation
+# Carryseed documentation
 
-Developer and technical documentation for Pipsill, a fork of [iDroid](https://github.com/tiann/iDroid).
-To set up and use Pipsill on a Mac, read the [user guide](user-guide.md). The documents below
-come from iDroid and describe the Android design Pipsill inherits.
+Developer and technical documentation for Carryseed, a fork of [iDroid](https://github.com/tiann/iDroid).
+To set up and use Carryseed on a Mac, read the [user guide](user-guide.md). The documents below
+come from iDroid and describe the Android design Carryseed inherits.
 
 ## Documents
 

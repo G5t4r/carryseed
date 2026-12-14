@@ -1,4 +1,4 @@
-<h1 align="center">Pipsill</h1>
+<h1 align="center">Carryseed</h1>
 
 <p align="center">
   Run the user space of an unmodified iOS on an Apple Silicon Mac.<br>
@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://everettjf.github.io/pipsill/">Website</a> ·
+  <a href="https://everettjf.github.io/carryseed/">Website</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="PLAN.md">Plan and roadmap (Chinese)</a> ·
   <a href="KNOWN-ISSUES.md">Known issues</a> ·
@@ -15,30 +15,33 @@
 
 ---
 
+Carryseed (carry + seed) is a seed you carry with you: the same iOS, planted on whichever computer
+you take it to. It was called Pipsill until its 0.1.0 release.
+
 ## Thanks to iDroid
 
-Pipsill exists because of [iDroid](https://github.com/tiann/iDroid) by
+Carryseed exists because of [iDroid](https://github.com/tiann/iDroid) by
 [tiann](https://github.com/tiann) and its contributors. Everything that makes iOS run here comes
 from it: `ikernel`, which stands in for Apple's XNU kernel and answers every system call iOS
-makes; `fwprep`, which prepares the firmware; and the Docker setup Pipsill runs on. Thank you for
+makes; `fwprep`, which prepares the firmware; and the Docker setup Carryseed runs on. Thank you for
 building it and publishing it under the GPL. Their full history is kept in this repository, and
 each commit keeps its author.
 
 ## An independent fork
 
-Pipsill brings iDroid's work from Android phones to the Mac. It changes the kernel, the
+Carryseed brings iDroid's work from Android phones to the Mac. It changes the kernel, the
 firmware tools and the Docker setup, and adds a Mac client, so these changes are too
-large and too specific to go back upstream. Pipsill therefore develops on its own as an
+large and too specific to go back upstream. Carryseed therefore develops on its own as an
 independent fork. It picks up upstream fixes when they matter here, and it is not iDroid: please
-report problems with Pipsill here, not to iDroid.
+report problems with Carryseed here, not to iDroid.
 
-> **Work in progress.** Pipsill contains no Apple software: the container downloads the
+> **Work in progress.** Carryseed contains no Apple software: the container downloads the
 > firmware directly from Apple's servers.
 
 ## Platform
 
-Pipsill focuses on macOS on Apple Silicon; other platforms, Windows included, are not
-supported. iOS runs in an arm64 Linux VM through Docker (OrbStack, Docker Desktop or Colima),
+Carryseed runs on macOS on Apple Silicon today. Windows on ARM and ARM Linux come later; every
+host needs an ARM processor, since an x86 computer would need CPU emulation. On the Mac, iOS runs in an arm64 Linux VM through Docker (OrbStack, Docker Desktop or Colima),
 is drawn on the CPU, and is shown by the native `mac-panel` app.
 
 ## What it can do
@@ -65,7 +68,7 @@ its VM (12 GB recommended), and about 40 GB of free disk. In short:
 scripts/build-dns.sh && scripts/build-audio.sh && scripts/build-installer.sh
 cp docker/compose.guest.yml docker-compose.override.yml
 docker compose up --build -d
-tools/mac-panel/build.sh && open build/mac-panel/Pipsill.app
+tools/mac-panel/build.sh && open build/mac-panel/Carryseed.app
 ```
 
 The first start downloads the firmware (~11 GB) from Apple's servers and sets up iOS, which takes
@@ -96,14 +99,14 @@ iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel 
 - **Hardware described, not emulated.** The display, touch, keys, speaker and battery are
   exposed to iOS as its own devices and connected to the Mac over local links.
 
-For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Pipsill shares).
+For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Carryseed shares).
 
 ## Documentation
 
 | Document | Contents |
 | --- | --- |
-| [docs/user-guide.md](docs/user-guide.md) | Setting up and using Pipsill |
-| [PLAN.md](PLAN.md) | Pipsill's design on the Mac, measurements, milestones and roadmap (Chinese) |
+| [docs/user-guide.md](docs/user-guide.md) | Setting up and using Carryseed |
+| [PLAN.md](PLAN.md) | Carryseed's design on the Mac, measurements, milestones and roadmap (Chinese) |
 | [tools/mac-panel/README.md](tools/mac-panel/README.md) | The Mac app: building, controls, battery settings |
 | [docs/building.md](docs/building.md) | Building from source and host-side firmware setup |
 | [docs/development.md](docs/development.md) | Tests, `ikernel` options, panel and audio tools, debugging |
@@ -111,12 +114,12 @@ For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Pi
 | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) | Known issues |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Licensing rules, DCO sign-off and clean-room policy |
 
-The Android app (`app/`) and the GPU path (`gpu/`) are iDroid's and are kept as they are; Pipsill
+The Android app (`app/`) and the GPU path (`gpu/`) are iDroid's and are kept as they are; Carryseed
 does not build or ship them.
 
 ## Legal
 
-Pipsill is an independent project, not affiliated with or endorsed by Apple, Google, or the
+Carryseed is an independent project, not affiliated with or endorsed by Apple, Google, or the
 iDroid project. iOS, iPhone and Mac are trademarks of Apple Inc.
 
 This repository contains no firmware and no code of Apple's. `kernel/gen/` holds names of
@@ -126,19 +129,19 @@ one class of the firmware's IOGPU framework, for the link.
 
 ## License
 
-Copyright (C) 2026 the iDroid authors and the Pipsill contributors (each commit's author, in
+Copyright (C) 2026 the iDroid authors and the Carryseed contributors (each commit's author, in
 the git history).
 
-Pipsill is free software: you can redistribute it and/or modify it under the terms of the GNU
+Carryseed is free software: you can redistribute it and/or modify it under the terms of the GNU
 General Public License as published by the Free Software Foundation, either version 3 of the
 License, or (at your option) any later version ([LICENSE](LICENSE)). It is distributed in the
 hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Each source file names its license on its
 first line (`SPDX-License-Identifier`).
 
-As iDroid's license asks under section 7(e) of the GPL, Pipsill does not use the name "iDroid"
+As iDroid's license asks under section 7(e) of the GPL, Carryseed does not use the name "iDroid"
 or its picture as its own ([TRADEMARKS.md](TRADEMARKS.md)); the name appears here only to say
-where Pipsill comes from.
+where Carryseed comes from.
 
 Other people's work in the repository stays under its own license:
 

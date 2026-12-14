@@ -1,6 +1,6 @@
 # mac-panel
 
-A native macOS client for Pipsill's panel and speaker links (`kernel/hostlink.h`). It uses AppKit and AVAudioEngine and has no third-party dependencies.
+A native macOS client for Carryseed's panel and speaker links (`kernel/hostlink.h`). It uses AppKit and AVAudioEngine and has no third-party dependencies.
 
 ## Build and run
 
@@ -11,8 +11,8 @@ tools/mac-panel/build.sh
 ./build/mac-panel/mac-panel
 ```
 
-The script also assembles `build/mac-panel/Pipsill.app` (ad hoc signed), which can be opened from
-Finder or with `open build/mac-panel/Pipsill.app` (`open --env NAME=VALUE` passes the variables below).
+The script also assembles `build/mac-panel/Carryseed.app` (ad hoc signed), which can be opened from
+Finder or with `open build/mac-panel/Carryseed.app` (`open --env NAME=VALUE` passes the variables below).
 
 The container's panel and speaker ports must be published on macOS loopback (`docker-compose.yml` does that). To use different local ports:
 
@@ -25,7 +25,7 @@ IDROID_PANEL_PORT=27142 IDROID_AUDIO_PORT=27143 ./build/mac-panel/mac-panel
 | `IDROID_PANEL_PORT` | `27042` | Display and input on `127.0.0.1` |
 | `IDROID_AUDIO_PORT` | `27043` | Speaker PCM on `127.0.0.1` |
 | `IDROID_WEB_PORT` | `8080` | Published web panel port on `127.0.0.1` for battery settings and IPA installation |
-| `PIPSILL_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
+| `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
 
 Each link retries once a second after disconnecting. The panel pauses while its window is minimized or fully hidden by other windows and reconnects when visible. Audio stays connected independently and may be unavailable while the guest's speaker service starts. Playback buffers about 70 ms of the guest speaker's signed 16-bit PCM before starting or resuming after an underrun.
 
@@ -61,17 +61,17 @@ the container keeps it for the next boot. Until the app has run once, iOS uses
 ## Install an app
 
 Drop one unencrypted `.ipa` onto the iOS display, choose **Device > Install App…** (Command-I), or
-open the file with Pipsill (Finder's Open With, or `open -a build/mac-panel/Pipsill.app X.ipa`).
+open the file with Carryseed (Finder's Open With, or `open -a build/mac-panel/Carryseed.app X.ipa`).
 The panel uploads it to the Docker web panel on `IDROID_WEB_PORT`. The overlay shows installation
 progress and the result, also logged to stderr. If the wait times out after 60 seconds, the app
 may still install when the guest starts. Encrypted App Store downloads are unsupported.
 
 To try it with the iOS SDK installed, run `scripts/build-hello.sh` from the repository root,
-drop `build/hello/PipsillHello.ipa` onto the panel, then open **Pipsill Hello** and tap the button.
+drop `build/hello/CarryseedHello.ipa` onto the panel, then open **Carryseed Hello** and tap the button.
 
 ## Battery
 
-Open **Pipsill > Settings…** (Command-comma) to load the container's battery level and charging state.
+Open **Carryseed > Settings…** (Command-comma) to load the container's battery level and charging state.
 Release the slider to set the level from 0–100% or toggle **Charging** to change external power.
 The web panel saves both settings across restarts. If the panel is unreachable, check that its port
 is published, set `IDROID_WEB_PORT` on the Mac to the published port, and reopen Settings.

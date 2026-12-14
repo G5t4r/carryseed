@@ -704,8 +704,8 @@ private var webPanelURL: URL? {
 
 // The project's pages, in Settings and the Help menu.
 private let projectLinks: [(String, String)] = [
-    ("Website", "https://everettjf.github.io/pipsill/"),
-    ("Report an Issue", "https://github.com/everettjf/pipsill/issues"),
+    ("Website", "https://everettjf.github.io/carryseed/"),
+    ("Report an Issue", "https://github.com/everettjf/carryseed/issues"),
     ("iDroid (upstream)", "https://github.com/tiann/iDroid"),
 ]
 
@@ -735,7 +735,7 @@ private final class BatterySettings: NSObject {
 
     override init() {
         super.init()
-        window.title = "Pipsill Settings"
+        window.title = "Carryseed Settings"
         window.isReleasedWhenClosed = false
         slider.isContinuous = false
         slider.target = self
@@ -760,7 +760,7 @@ private final class BatterySettings: NSObject {
             return b
         })
         links.spacing = 8
-        let about = NSTextField(labelWithString: "Pipsill is based on iDroid. Thanks to its authors.")
+        let about = NSTextField(labelWithString: "Carryseed is based on iDroid. Thanks to its authors.")
         about.textColor = .secondaryLabelColor
         about.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         let stack = NSStackView(views: [row, charging, status, NSBox.separator(), about, links])
@@ -906,7 +906,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private lazy var settings = BatterySettings()
     private var pinchItem: NSMenuItem?
     private var pinchMenuItem: NSMenuItem?
-    private let keepConnected = ProcessInfo.processInfo.environment["PIPSILL_KEEP_CONNECTED"] == "1"
+    private let keepConnected = ["CARRYSEED_KEEP_CONNECTED", "PIPSILL_KEEP_CONNECTED"]  // the latter: the name before 0.2
+        .contains { ProcessInfo.processInfo.environment[$0] == "1" }
 
     init(panelPort: UInt16, audioPort: UInt16) {
         let panel = PanelLink(port: panelPort)
@@ -925,7 +926,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         window.contentView = view
         window.delegate = self
-        window.title = "Pipsill — Connecting"
+        window.title = "Carryseed — Connecting"
         installTitlebarMenu()
         resizeWindow(to: initialSize, firstFrame: true)
     }
@@ -965,7 +966,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func updateVisibility() {
-        // PIPSILL_KEEP_CONNECTED=1: stay on the panel link while covered by other windows too
+        // CARRYSEED_KEEP_CONNECTED=1: stay on the panel link while covered by other windows too
         // (for a screen recorder, or a tool that drives the window in the background).
         let value = window.isVisible && !window.isMiniaturized
             && (keepConnected || window.occlusionState.contains(.visible))
@@ -1027,13 +1028,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let title: String
         if !visible {
-            title = "Pipsill — Paused"
+            title = "Carryseed — Paused"
         } else if snapshot.session == nil {
-            title = "Pipsill — Connecting"
+            title = "Carryseed — Connecting"
         } else if let image = latestImage {
-            title = "Pipsill — \(image.width)×\(image.height) — \(fps) fps"
+            title = "Carryseed — \(image.width)×\(image.height) — \(fps) fps"
         } else {
-            title = "Pipsill — Waiting for frame"
+            title = "Carryseed — Waiting for frame"
         }
         if title != window.title { window.title = title }
         if snapshot.refreshHz != refreshHz { scheduleDisplay(hz: snapshot.refreshHz) }
@@ -1078,7 +1079,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    // Finder's Open With, a double-click once the .ipa type is ours, or `open -a Pipsill X.ipa`.
+    // Finder's Open With, a double-click once the .ipa type is ours, or `open -a Carryseed X.ipa`.
     func application(_ application: NSApplication, open urls: [URL]) {
         if let file = urls.first(where: { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" }) {
             install(file)
@@ -1153,12 +1154,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let bar = NSMenu()
         let appItem = NSMenuItem()
         bar.addItem(appItem)
-        let appMenu = NSMenu(title: "Pipsill")
+        let appMenu = NSMenu(title: "Carryseed")
         appItem.submenu = appMenu
         appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings),
                         keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Pipsill", action: #selector(NSApplication.terminate(_:)),
+        appMenu.addItem(withTitle: "Quit Carryseed", action: #selector(NSApplication.terminate(_:)),
                         keyEquivalent: "q")
 
         let deviceItem = NSMenuItem()
@@ -1190,7 +1191,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let helpMenu = NSMenu(title: "Help")
         helpItem.submenu = helpMenu
         for (title, url) in projectLinks {
-            let item = helpMenu.addItem(withTitle: title == "Website" ? "Pipsill Website" : title,
+            let item = helpMenu.addItem(withTitle: title == "Website" ? "Carryseed Website" : title,
                                         action: #selector(openLink(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = url

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Pipsill user guide
+# Carryseed user guide
 
-Pipsill runs the user space of an unmodified iOS firmware (iOS 27.2.1, iPhone 14) on an
+Carryseed runs the user space of an unmodified iOS firmware (iOS 27.2.1, iPhone 14) on an
 Apple Silicon Mac, in a Linux container, with no CPU emulation. It is a fork of
 [iDroid](https://github.com/tiann/iDroid). This guide covers setting it up and using it. Building
 from source for development is in [building.md](building.md).
@@ -52,7 +52,7 @@ Run these from the repository root.
    ```
 
    ```sh
-   open build/mac-panel/Pipsill.app
+   open build/mac-panel/Carryseed.app
    ```
 
    The window shows the iPhone's screen once iOS has started. A browser at
@@ -77,16 +77,16 @@ by default. iOS takes the Mac's time zone from the Mac app.
 
 ## Install an app
 
-Pipsill installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps
+Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps
 downloaded from the App Store are encrypted and do not run.
 
 - Drop the `.ipa` onto the window, or choose Device > Install App… (Command-I), or open the file
-  with Pipsill from Finder.
+  with Carryseed from Finder.
 - Or use the web page at <http://127.0.0.1:8080>.
 - Or from a terminal: `scripts/install-ipa.sh --docker App.ipa`.
 
 The new icon appears on the Home Screen when installation finishes. `guest/hello` is a minimal
-sample app (`scripts/build-hello.sh` builds `build/hello/PipsillHello.ipa`).
+sample app (`scripts/build-hello.sh` builds `build/hello/CarryseedHello.ipa`).
 
 ## Stop, restart, start over
 
@@ -101,7 +101,7 @@ sample app (`scripts/build-hello.sh` builds `build/hello/PipsillHello.ipa`).
 Rendering is done by the CPU: there is no Metal GPU in the container yet. Most system apps open
 and work. Apps that need Metal or ARKit do not start (Games, Weather, Measure, Apple Vision Pro),
 and Maps shows no map. There is no Apple Account sign-in, so the App Store, iCloud and FaceTime
-do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#pipsill-on-the-mac).
+do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ## If something goes wrong
 
@@ -115,11 +115,11 @@ do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#pipsill
   ```
 
   ```sh
-  open --env IDROID_PANEL_PORT=27142 --env IDROID_AUDIO_PORT=27143 build/mac-panel/Pipsill.app
+  open --env IDROID_PANEL_PORT=27142 --env IDROID_AUDIO_PORT=27143 build/mac-panel/Carryseed.app
   ```
 
 - **No sound or no network.** Check that step 1 of the setup was done, then
   `docker compose up -d --force-recreate`.
 
-Report problems at <https://github.com/everettjf/pipsill/issues> with the output of
+Report problems at <https://github.com/everettjf/carryseed/issues> with the output of
 `docker compose logs`.

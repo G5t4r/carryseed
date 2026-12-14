@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# The container is carryseed-idroid-1 and the data volume carryseed_idroid-data, whatever the
+# checkout's directory is called. COMPOSE_PROJECT_NAME in .env keeps another name (a checkout
+# made before the rename uses "pipsill", its directory's name then, to keep its volume).
+name: carryseed
 services:
   idroid:
     build:
@@ -19,7 +23,7 @@ services:
       IDROID_DEVICE: "${IDROID_DEVICE:-iPhone14,7}"
       IDROID_PANEL_BIND: "0.0.0.0"
       IDROID_WEB_PORT: "8080"
-      # Pipsill's first boot only. The web panel and macOS Settings save subsequent
+      # Carryseed's first boot only. The web panel and macOS Settings save subsequent
       # choices in /data/battery.json. Set the container's IDROID_WEB_PORT to 0
       # to disable both the web panel and battery link.
       IDROID_BATTERY_PERCENT: "${IDROID_BATTERY_PERCENT:-100}"   # integer 0–100

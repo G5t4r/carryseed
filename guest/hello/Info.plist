@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Pipsill Hello</string>
+	<string>Carryseed Hello</string>
 	<key>CFBundleExecutable</key>
 	<string>Hello</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.pipsill.hello</string>
+	<string>dev.carryseed.hello</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

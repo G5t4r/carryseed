@@ -1,6 +1,6 @@
 # Publishes site/ (static, no build) to GitHub Pages whenever it changes on main.
 # Set the Pages source to "GitHub Actions" with no custom domain.
-# Project URL: https://everettjf.github.io/pipsill/
+# Project URL: https://everettjf.github.io/carryseed/
 name: Site
 
 on:

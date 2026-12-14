@@ -32,7 +32,7 @@
   vc.view.backgroundColor = UIColor.systemBackgroundColor;
   UILabel *label = [UILabel new];
   label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
-  label.text = @"Hello from Pipsill";
+  label.text = @"Hello from Carryseed";
   UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
   [button setTitle:@"Tap me" forState:UIControlStateNormal];
   [button addTarget:self action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];

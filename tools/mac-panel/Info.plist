@@ -4,9 +4,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>dev.pipsill.panel</string>
+	<string>dev.carryseed.panel</string>
 	<key>CFBundleName</key>
-	<string>Pipsill</string>
+	<string>Carryseed</string>
+	<key>CFBundleIconFile</key>
+	<string>Carryseed</string>
 	<key>CFBundleExecutable</key>
 	<string>mac-panel</string>
 	<key>CFBundlePackageType</key>

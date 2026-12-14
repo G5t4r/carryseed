@@ -31,7 +31,7 @@ HTML_PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Pipsill (Docker)</title>
+<title>Carryseed (Docker)</title>
 <style>
   * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
   body {
@@ -153,7 +153,7 @@ level.oninput = () => { percent.value = level.value + '%'; };
 level.onchange = () => batteryRequest({percent: level.valueAsNumber});
 charging.onchange = () => batteryRequest({charging: charging.checked});
 batteryRequest();
-// Pick up changes from Pipsill Settings without interrupting a drag or save.
+// Pick up changes from Carryseed Settings without interrupting a drag or save.
 setInterval(() => {
   if (!document.hidden && !level.disabled && !level.matches(':active')) batteryRequest();
 }, 3000);

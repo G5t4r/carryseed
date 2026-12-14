@@ -1,8 +1,8 @@
 # Known issues
 
-## Pipsill on the Mac
+## Carryseed on the Mac
 
-Status of the 49 apps on the Home Screen of iOS 27.2.1 on Pipsill 0.1.0, checked with
+Status of the 49 apps on the Home Screen of iOS 27.2.1 on Carryseed 0.1.0, checked with
 `scripts/app-audit.py` (each app opened, screenshotted and checked for a crash) and by hand. The
 container has no GPU: everything is drawn by the CPU.
 
