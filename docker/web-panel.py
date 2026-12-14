@@ -575,6 +575,115 @@ def announce_time_zone(fifo=None):
         os.close(fd)
 
 
+class Location:
+    """The phone's position, from the Mac app (POST /api/location): saved in /data/location and
+    given to the guest's idroid-installd, which hands it to locationd as a simulated location
+    (guest/installer). locationd forgets it when iOS restarts, so it goes again after every
+    boot: each new Home Screen (SpringBoard's home-ready file, made anew at each boot) gets it
+    once."""
+
+    def __init__(self, saved=None, fifo=None, ready=None):
+        self.saved = saved or DATA / "location"
+        self.fifo = fifo or DATA / "open-app.fifo"
+        self.ready = ready or DATA / "root/private/var/idroid/home-ready"
+        self.lock = threading.Lock()
+        self.given = None  # the boot (home-ready's inode and time) that has the saved state
+
+    @staticmethod
+    def parse(data):
+        """A position (latitude, longitude: degrees; accuracy: metres) or None for none."""
+        if not isinstance(data, dict):
+            raise ValueError("expected an object")
+        if data.get("off") is True:
+            return None
+        try:
+            lat, lon = float(data["latitude"]), float(data["longitude"])
+            acc = float(data.get("accuracy", 65))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("latitude and longitude are numbers")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180 and 0 < acc < 100000):
+            raise ValueError("position out of range")
+        return {"latitude": lat, "longitude": lon, "accuracy": acc}
+
+    @staticmethod
+    def line(state):
+        if state is None:
+            return b"-location off\n"
+        return ("-location %.7f %.7f %.1f\n" % (state["latitude"], state["longitude"],
+                                                  state["accuracy"])).encode()
+
+    def _boot(self):
+        try:
+            st = self.ready.stat()
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns)
+
+    def _load(self):
+        try:
+            text = self.saved.read_text()
+        except FileNotFoundError:
+            return False, None
+        return True, self.parse(json.loads(text))
+
+    def _give(self, state):
+        """Write the line to the running guest; False when it is not up."""
+        try:
+            fd = os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return False
+        try:
+            os.write(fd, self.line(state))
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+
+    def set(self, data):
+        state = self.parse(data)
+        with self.lock:
+            tmp = self.saved.with_name(self.saved.name + ".new")
+            tmp.write_text(json.dumps(state if state else {"off": True}) + "\n")
+            tmp.replace(self.saved)
+            boot = self._boot()
+            given = boot is not None and self._give(state)
+            self.given = boot if given else None
+        return {"location": state, "delivered": given}
+
+    def watch(self, period=5):
+        while True:
+            try:
+                with self.lock:
+                    boot = self._boot()
+                    if boot is not None and boot != self.given:
+                        have, state = self._load()
+                        if not have or self._give(state):
+                            self.given = boot
+            except (OSError, ValueError):
+                pass
+            time.sleep(period)
+
+
+def enable_location_services(root=None):
+    """Turn Location Services on where nobody has chosen (Settings writes the key when they are
+    switched, so an "off" stays off): the Mac gives the phone a position."""
+    path = (root or DATA / "root") / "private/var/mobile/Library/Preferences/com.apple.locationd.plist"
+    try:
+        prefs = plistlib.loads(path.read_bytes())
+    except FileNotFoundError:
+        prefs = {}
+    if "LocationServicesEnabledIn8.0" in prefs:
+        return False
+    prefs["LocationServicesEnabledIn8.0"] = True
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_bytes(plistlib.dumps(prefs, fmt=plistlib.FMT_BINARY))
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+    return True
+
+
 def inbox():
     return DATA / "root/private/var/mobile/Media/iDroidInbox"
 
@@ -636,7 +745,7 @@ def _host_matches(url_header: str, host_header: str) -> bool:
     return parsed.netloc.lower() == host_header.strip().lower()
 
 
-def make_handler(bridge: PanelBridge, battery: Battery):
+def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -829,6 +938,17 @@ def make_handler(bridge: PanelBridge, battery: Battery):
                 self._json({"zone": data.get("zone"), "changed": changed,
                             "announced": changed and announce_time_zone()})
                 return
+            if self.path == "/api/location":
+                if location is None:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                try:
+                    self._json(location.set(data))
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                except OSError:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save the location")
+                return
             if self.path == "/api/touch":
                 bridge.touch(int(data.get("phase", 0)), float(data.get("x", 0.5)), float(data.get("y", 0.5)))
             elif self.path == "/api/key":
@@ -866,7 +986,9 @@ def main():
         threading.Thread(target=battery.feed, args=(args.battery_socket,), daemon=True).start()
     bridge = PanelBridge(args.panel_host, args.panel_port)
     bridge.start()
-    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, battery))
+    location = Location()
+    threading.Thread(target=location.watch, daemon=True).start()
+    srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, battery, location))
     print(f"[web-panel] listening on http://{args.listen_host}:{args.listen_port}", flush=True)
     srv.serve_forever()
 

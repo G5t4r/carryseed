@@ -99,6 +99,13 @@ m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
 m.set_time_zone(sys.argv[1])' "$ZONE" || echo "time zone $ZONE not applied" >&2
 fi
 
+# Location Services on, unless switched off in Settings: the Mac app gives the phone the Mac's
+# position (POST /api/location, docker/web-panel.py).
+python3 -c 'import importlib.util, pathlib, sys
+s = importlib.util.spec_from_file_location("web_panel", "/opt/idroid/docker/web-panel.py")
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+m.enable_location_services(pathlib.Path(sys.argv[1]))' "$ROOT_DIR" || echo "Location Services not turned on" >&2
+
 # The lock screen, as the phone has it: iOS starts at it, the side button (the Mac app's Lock)
 # locks and turns the screen off, and Auto-Lock does after a while. iDroid leaves none
 # (fwprep data: SpringBoard's SBDontLockEver as a managed preference); IDROID_LOCKSCREEN=0

@@ -3,6 +3,7 @@
 import AppKit
 import AVFoundation
 import Carbon.HIToolbox
+import CoreLocation
 import Darwin
 import IOKit.hidsystem
 import QuartzCore
@@ -1255,13 +1256,23 @@ private final class Settings: NSObject {
     private let status = NSTextField(wrappingLabelWithString: "")
     private var busy = false
 
+    private let location: LocationSync
+    private let place = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let latitude = NSTextField(string: "")
+    private let longitude = NSTextField(string: "")
+    private let placeStatus = NSTextField(wrappingLabelWithString: "")
+    private let customRow: NSStackView
+    private let mapButton = NSButton(title: "Choose on Map…", target: nil, action: nil)
+
     private let vm = GuestVM.shared
     private let vmStatus = NSTextField(labelWithString: "")
     private let host = NSTextField(labelWithString: "")
     private let diskSize = NSTextField(labelWithString: "")
     private let reset = NSButton(title: "Reset iOS…", target: nil, action: nil)
 
-    override init() {
+    init(location: LocationSync) {
+        self.location = location
+        customRow = NSStackView(views: [latitude, longitude])
         super.init()
         tabs.tabStyle = .toolbar
         tabs.transitionOptions = .crossfade
@@ -1318,8 +1329,34 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, charging],
             [NSGridCell.emptyContentView, status],
             [NSTextField(labelWithString: "Input:"), pinch],
+            [NSTextField(labelWithString: "Location:"), place],
+            [NSGridCell.emptyContentView, customRow],
+            [NSGridCell.emptyContentView, mapButton],
+            [NSGridCell.emptyContentView, placeStatus],
         ])
-        addTab("Device", symbol: "iphone", content: device, height: 200)
+        addTab("Device", symbol: "iphone", content: device, height: 370)
+        mapButton.target = self
+        mapButton.action = #selector(openMap)
+        mapButton.image = NSImage(systemSymbolName: "map", accessibilityDescription: nil)
+        mapButton.imagePosition = .imageLeading
+        mapButton.toolTip = "Pick the place on Apple's map"
+
+        place.addItems(withTitles: ["None", "This Mac's Location", "Custom"])
+        place.target = self
+        place.action = #selector(changePlace)
+        place.toolTip = "Where iOS's apps find themselves"
+        for (field, name) in [(latitude, "Latitude"), (longitude, "Longitude")] {
+            field.placeholderString = name
+            field.setAccessibilityLabel(name)
+            field.widthAnchor.constraint(equalToConstant: 120).isActive = true
+            field.target = self
+            field.action = #selector(changeCustom)
+            (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
+        }
+        placeStatus.textColor = .secondaryLabelColor
+        placeStatus.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        placeStatus.widthAnchor.constraint(equalToConstant: 270).isActive = true
+        refreshLocation()
 
         let name = NSTextField(labelWithString: "Carryseed")
         name.font = .systemFont(ofSize: 22, weight: .bold)
@@ -1413,6 +1450,45 @@ private final class Settings: NSObject {
         alert.addButton(withTitle: "Delete All iOS Data").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         vm.stop { [vm] stopped in if stopped { vm.start(reset: true) } }
+    }
+
+    func refreshLocation() {
+        let modes: [LocationSync.Mode] = [.none, .mac, .custom]
+        place.selectItem(at: modes.firstIndex(of: location.mode) ?? 1)
+        let custom = location.mode == .custom
+        customRow.isHidden = !custom
+        if let c = location.custom, latitude.currentEditor() == nil, longitude.currentEditor() == nil {
+            latitude.stringValue = String(format: "%.6f", c.latitude)
+            longitude.stringValue = String(format: "%.6f", c.longitude)
+        }
+        placeStatus.stringValue = location.summary
+    }
+
+    @objc private func changePlace(_ sender: NSPopUpButton) {
+        let modes: [LocationSync.Mode] = [.none, .mac, .custom]
+        let mode = modes[max(0, min(2, sender.indexOfSelectedItem))]
+        if mode == .custom, location.custom == nil {
+            // No place yet: pick one on the map (the choice stays as it was until then).
+            refreshLocation()
+            MapPicker.open(location)
+            return
+        }
+        location.use(mode)
+    }
+
+    @objc private func openMap() {
+        MapPicker.open(location)
+    }
+
+    @objc private func changeCustom(_ sender: NSTextField) {
+        guard let lat = Double(latitude.stringValue.trimmingCharacters(in: .whitespaces)),
+              let lon = Double(longitude.stringValue.trimmingCharacters(in: .whitespaces)) else { return }
+        let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        guard CLLocationCoordinate2DIsValid(coordinate) else {
+            placeStatus.stringValue = "Latitude is -90 to 90, longitude -180 to 180."
+            return
+        }
+        location.use(.custom, coordinate: coordinate)
     }
 
     func refreshVM() {
@@ -1642,9 +1718,166 @@ private final class TimeZoneSync {
     }
 }
 
+// Gives iOS a position (POST /api/location): this Mac's, from Core Location (macOS asks the
+// user once), a fixed one the user types, or none. iOS has no GPS here; the container hands
+// the position to locationd as a simulated location and gives it again after each boot.
+// Sent when it moves 20 m or more, when the choice changes, and every 10 s until the web panel
+// answers (the container may start after the app).
+@MainActor
+final class LocationSync: NSObject, CLLocationManagerDelegate {
+    enum Mode: String { case mac, custom, none }
+
+    private let defaults = UserDefaults.standard
+    private let manager = CLLocationManager()
+    private var sent: [String: Any]?
+    private var latest: CLLocation?
+    private var retry: Timer?
+    private var started = false
+    var changed: (() -> Void)?
+
+    private(set) var mode: Mode {
+        get { Mode(rawValue: defaults.string(forKey: "LocationMode") ?? "") ?? .mac }
+        set { defaults.set(newValue.rawValue, forKey: "LocationMode") }
+    }
+
+    var custom: CLLocationCoordinate2D? {
+        let pair = (defaults.array(forKey: "LocationCustom") ?? []).compactMap {
+            ($0 as? NSNumber)?.doubleValue ?? ($0 as? String).flatMap(Double.init)
+        }
+        guard pair.count == 2 else { return nil }
+        let coordinate = CLLocationCoordinate2D(latitude: pair[0], longitude: pair[1])
+        return CLLocationCoordinate2DIsValid(coordinate) ? coordinate : nil
+    }
+
+    var macCoordinate: CLLocationCoordinate2D? { latest?.coordinate }
+
+    var denied: Bool {
+        let status = manager.authorizationStatus
+        return status == .denied || status == .restricted
+    }
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = 20
+    }
+
+    func start() {
+        started = true
+        apply()
+    }
+
+    func resend() {
+        sent = nil
+        send()
+    }
+
+    func use(_ newMode: Mode, coordinate: CLLocationCoordinate2D? = nil) {
+        if let coordinate { defaults.set([coordinate.latitude, coordinate.longitude], forKey: "LocationCustom") }
+        mode = newMode
+        apply()
+    }
+
+    private func apply() {
+        guard started else { return }
+        if mode == .mac {
+            manager.requestWhenInUseAuthorization()
+            manager.startUpdatingLocation()
+        } else {
+            manager.stopUpdatingLocation()
+        }
+        send()
+        changed?()
+    }
+
+    private var body: [String: Any]? {
+        switch mode {
+        case .none:
+            return ["off": true]
+        case .custom:
+            guard let c = custom else { return ["off": true] }
+            return ["latitude": c.latitude, "longitude": c.longitude, "accuracy": 5.0]
+        case .mac:
+            guard let l = latest, l.horizontalAccuracy > 0 else { return nil }
+            return ["latitude": l.coordinate.latitude, "longitude": l.coordinate.longitude,
+                    "accuracy": min(l.horizontalAccuracy, 99_999)]
+        }
+    }
+
+    private func same(_ a: [String: Any]?, _ b: [String: Any]) -> Bool {
+        guard let a else { return false }
+        if (a["off"] as? Bool) == true || (b["off"] as? Bool) == true {
+            return (a["off"] as? Bool) == (b["off"] as? Bool)
+        }
+        let la = CLLocation(latitude: a["latitude"] as? Double ?? 0, longitude: a["longitude"] as? Double ?? 0)
+        let lb = CLLocation(latitude: b["latitude"] as? Double ?? 0, longitude: b["longitude"] as? Double ?? 0)
+        return la.distance(from: lb) < 20
+    }
+
+    private func send() {
+        retry?.invalidate()
+        retry = nil
+        guard let body, !same(sent, body), let base = webPanelURL else { return }
+        var request = URLRequest(url: base.appendingPathComponent("api/location"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        Task {
+            let status = (try? await URLSession.shared.data(for: request))
+                .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+            if status == 200 || status == 400 {
+                sent = body
+            } else {
+                retry = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
+                    MainActor.assumeIsolated { self.send() }
+                }
+            }
+        }
+    }
+
+    // One line for Settings: what iOS is given now.
+    var summary: String {
+        switch mode {
+        case .none:
+            return "iOS gets no position."
+        case .custom:
+            guard let c = custom else { return "Enter a latitude and longitude." }
+            return String(format: "iOS is at %.5f, %.5f.", c.latitude, c.longitude)
+        case .mac:
+            if denied { return "Not allowed: turn on Carryseed in System Settings > Privacy & Security > Location Services." }
+            if !CLLocationManager.locationServicesEnabled() { return "Location Services are off on this Mac." }
+            guard let l = latest else { return "Waiting for this Mac's location…" }
+            return String(format: "iOS is at %.5f, %.5f (±%.0f m), this Mac's location.",
+                          l.coordinate.latitude, l.coordinate.longitude, l.horizontalAccuracy)
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let last = locations.last else { return }
+        MainActor.assumeIsolated {
+            latest = last
+            if mode == .mac { send() }
+            changed?()
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {}
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        MainActor.assumeIsolated {
+            if mode == .mac, started { manager.startUpdatingLocation() }
+            changed?()
+        }
+    }
+}
+
 @MainActor
 private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate {
     private let timeZone = TimeZoneSync()
+    private let location = LocationSync()
+    private var locationItems: [LocationSync.Mode: NSMenuItem] = [:]
     private let updates = UpdateChecker()
     private let panel: PanelLink
     private let vm = GuestVM.shared
@@ -1741,8 +1974,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             audio?.start()
             timeZone.start()
+            location.start()
         } else {
             timeZone.resend()
+            location.resend()
         }
         panel.setVisible(visible)
     }
@@ -2032,7 +2267,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func showSettings() {
         if settings == nil {
-            let preferences = Settings()
+            let preferences = Settings(location: location)
             preferences.connection.stringValue = connection
             preferences.pinch.target = self
             preferences.pinch.action = #selector(togglePinchDrags(_:))
@@ -2125,6 +2360,23 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         pinchItem = device.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
                                    keyEquivalent: "")
         pinchItem?.target = self
+        device.addItem(.separator())
+        let place = NSMenu(title: "Location")
+        for (title, mode) in [("None", LocationSync.Mode.none), ("This Mac's Location", .mac),
+                              ("Custom Location…", .custom)] {
+            let item = place.addItem(withTitle: title, action: #selector(chooseLocation(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            locationItems[mode] = item
+        }
+        let placeItem = device.addItem(withTitle: "Location", action: nil, keyEquivalent: "")
+        placeItem.image = NSImage(systemSymbolName: "location", accessibilityDescription: "Location")
+        placeItem.submenu = place
+        location.changed = { [weak self] in
+            self?.showLocationChoice()
+            self?.settings?.refreshLocation()
+        }
+        showLocationChoice()
 
         let display = menu("View")
         for (title, key, tag) in [("Actual Size", "0", 0), ("Zoom In", "+", 1), ("Zoom Out", "-", -1)] {
@@ -2159,6 +2411,33 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         // AppKit can dispatch a key equivalent before it reaches the panel responder.
         NotificationCenter.default.addObserver(view, selector: #selector(PanelView.menuAction(_:)),
                                                name: NSMenu.willSendActionNotification, object: nil)
+    }
+
+    private func showLocationChoice() {
+        for (mode, item) in locationItems { item.state = mode == location.mode ? .on : .off }
+        if let c = location.custom {
+            locationItems[.custom]?.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
+        }
+    }
+
+    @objc private func chooseLocation(_ sender: NSMenuItem) {
+        guard let mode = (sender.representedObject as? String).flatMap(LocationSync.Mode.init) else { return }
+        switch mode {
+        case .custom:
+            MapPicker.open(location)
+        case .mac:
+            location.use(.mac)
+            if location.denied {
+                let alert = NSAlert()
+                alert.messageText = "Carryseed can't use this Mac's location"
+                alert.informativeText = "Allow Carryseed in System Settings > Privacy & Security > Location Services, "
+                    + "or choose a custom location."
+                alert.icon = NSApp.applicationIconImage
+                alert.runModal()
+            }
+        case .none:
+            location.use(.none)
+        }
     }
 
     @objc private func togglePinchDrags(_ sender: Any) {

@@ -189,5 +189,66 @@ class TimeZoneTests(unittest.TestCase):
         os.mkfifo(fifo)
         self.assertFalse(panel.announce_time_zone(fifo))
 
+class LocationTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        d = Path(self.dir.name)
+        self.ready = d / "home-ready"
+        self.fifo = d / "open-app.fifo"
+        os.mkfifo(self.fifo)
+        self.location = panel.Location(d / "location", self.fifo, self.ready)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def reader(self):
+        return os.open(self.fifo, os.O_RDONLY | os.O_NONBLOCK)
+
+    def test_parse(self):
+        self.assertEqual(panel.Location.parse({"latitude": -33.86, "longitude": 151.2, "accuracy": 20}),
+                         {"latitude": -33.86, "longitude": 151.2, "accuracy": 20.0})
+        self.assertIsNone(panel.Location.parse({"off": True}))
+        for bad in ({"latitude": 91, "longitude": 0}, {"latitude": 0}, {"latitude": "x", "longitude": 1},
+                    {"latitude": 0, "longitude": 0, "accuracy": 0}, []):
+            with self.assertRaises(ValueError):
+                panel.Location.parse(bad)
+        self.assertEqual(panel.Location.line(None), b"-location off\n")
+        self.assertEqual(panel.Location.line({"latitude": 1.5, "longitude": -2, "accuracy": 10}),
+                         b"-location 1.5000000 -2.0000000 10.0\n")
+
+    def test_saved_without_guest(self):
+        result = self.location.set({"latitude": 10, "longitude": 20})
+        self.assertFalse(result["delivered"])
+        self.assertEqual(json.loads((Path(self.dir.name) / "location").read_text())["latitude"], 10)
+
+    def test_given_once_per_boot(self):
+        fd = self.reader()
+        try:
+            self.ready.write_text("1")
+            self.assertTrue(self.location.set({"latitude": 10, "longitude": 20, "accuracy": 5})["delivered"])
+            self.assertEqual(os.read(fd, 100), b"-location 10.0000000 20.0000000 5.0\n")
+            boot = self.location._boot()
+            self.assertEqual(self.location.given, boot)
+            # A new boot makes home-ready anew: the watcher gives the saved position again.
+            self.ready.unlink()
+            self.ready.write_text("2")
+            os.utime(self.ready, ns=(1, 1))
+            with patch.object(panel.time, "sleep", side_effect=StopIteration):
+                with self.assertRaises(StopIteration):
+                    self.location.watch()
+            self.assertEqual(os.read(fd, 100), b"-location 10.0000000 20.0000000 5.0\n")
+        finally:
+            os.close(fd)
+
+    def test_enable_location_services(self):
+        root = Path(self.dir.name) / "root"
+        path = root / "private/var/mobile/Library/Preferences/com.apple.locationd.plist"
+        self.assertTrue(panel.enable_location_services(root))
+        self.assertTrue(plistlib.loads(path.read_bytes())["LocationServicesEnabledIn8.0"])
+        path.write_bytes(plistlib.dumps({"LocationServicesEnabledIn8.0": False, "Other": 1}))
+        self.assertFalse(panel.enable_location_services(root))
+        self.assertFalse(plistlib.loads(path.read_bytes())["LocationServicesEnabledIn8.0"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,8 @@
 // entry of the inbox, oldest first; also when it starts, for what came while iOS was not
 // running. Tracked jobs report to Android. Other senders see failures in an iOS alert.
 // The host can also open installed apps through /dev/idroid-open-app, one bundle ID per line
-// (and announce a new time zone with the line "-timezone").
+// (and announce a new time zone with the line "-timezone", or give the phone a position with
+// "-location LATITUDE LONGITUDE ACCURACY" and take it away with "-location off").
 //
 // How an app is installed: iOS 27's LaunchServices registers apps only for installd, and
 // installd checks the signature an app came with (an IPA's own, or none, does not pass).
@@ -27,6 +28,7 @@
 // Apple logo boot screen gone): it writes kHomeReady, which the app watches (HomeReady.java)
 // to end its boot animation. The app removes the file before it boots iOS.
 #import <CoreFoundation/CoreFoundation.h>
+#import <CoreLocation/CoreLocation.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -54,6 +56,17 @@
 + (instancetype)server;
 - (BOOL)showControlCenter:(BOOL)show;
 - (BOOL)showNotificationCenter:(BOOL)show;
+@end
+
+// CoreLocation's client of locationd's location simulation, what Xcode's "Simulate Location"
+// drives on a phone through the developer service; locationd takes it from a client with
+// com.apple.locationd.simulation. There is no GPS here: the host's position comes this way.
+@interface CLSimulationManager : NSObject
+- (void)clearSimulatedLocations;
+- (void)appendSimulatedLocation:(CLLocation *)location;
+- (void)flush;
+- (void)startLocationSimulation;
+- (void)stopLocationSimulation;
 @end
 
 @interface MCMContainer : NSObject
@@ -470,12 +483,47 @@ static void runAction(char command) {
 
 // A single reader feeds this parser. Keep partial lines across reads and discard
 // the rest of a bad line through its newline, even if its suffix is a valid ID.
+// "-location LATITUDE LONGITUDE ACCURACY" (degrees, metres) or "-location off". The position
+// stays until the next: locationd hands it to every client that asks, as a fix of now.
+static void setLocation(const char *args) {
+  static CLSimulationManager *manager;
+  if (!manager) manager = [NSClassFromString(@"CLSimulationManager") new];
+  if (!manager) {
+    NSLog(@"location: no CLSimulationManager");
+    return;
+  }
+  double latitude, longitude, accuracy;
+  char end;
+  if (!strcmp(args, "off")) {
+    [manager stopLocationSimulation];
+    [manager clearSimulatedLocations];
+    [manager flush];
+    NSLog(@"location: none");
+    return;
+  }
+  if (sscanf(args, "%lf %lf %lf%c", &latitude, &longitude, &accuracy, &end) != 3 ||
+      !CLLocationCoordinate2DIsValid(CLLocationCoordinate2DMake(latitude, longitude)) ||
+      !(accuracy > 0 && accuracy < 100000)) {
+    NSLog(@"location: bad position");
+    return;
+  }
+  CLLocation *location = [[CLLocation alloc]
+      initWithCoordinate:CLLocationCoordinate2DMake(latitude, longitude) altitude:0
+      horizontalAccuracy:accuracy verticalAccuracy:-1 timestamp:NSDate.date];
+  [manager stopLocationSimulation];
+  [manager clearSimulatedLocations];
+  [manager appendSimulatedLocation:location];
+  [manager flush];
+  [manager startLocationSimulation];
+  NSLog(@"location: set (accuracy %.0f m)", accuracy);
+}
+
 static void openAppByte(char c) {
   static char line[256];
   static size_t len;
   if (c != '\n') {
     if (len < 255 && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                      (c >= '0' && c <= '9') || c == '.' || c == '-'))
+                      (c >= '0' && c <= '9') || c == '.' || c == '-' || c == ' '))
       line[len++] = c;
     else
       len = sizeof line;
@@ -492,6 +540,10 @@ static void openAppByte(char c) {
     notify_post("com.apple.system.timezone");
     notify_post("SignificantTimeChangeNotification");
     NSLog(@"time zone changed by the host");
+    return;
+  }
+  if (!strncmp(line, "-location ", 10)) {
+    setLocation(line + 10);
     return;
   }
   NSString *bid = [NSString stringWithUTF8String:line];

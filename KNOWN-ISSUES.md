@@ -35,8 +35,8 @@ Also known:
 - The Lock Screen's large clock is plain text instead of glass. iOS's volume indicator shows
   only as a sliver at the left edge (it is drawn with effects the CPU renderer does not have);
   the Mac app shows the volume level itself.
-- Location Services are off and there is no GPS; apps that ask show the "Turn On Location
-  Services" alert. Turning them on in Settings works, but no position ever arrives.
+- There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
+  type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
 - Encrypted App Store apps do not run; install unencrypted `.ipa` files.
 
