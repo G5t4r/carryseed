@@ -2,13 +2,13 @@
 
 ## Carryseed on the Mac
 
-Status of the 49 apps on the Home Screen of iOS 27.2.1 on Carryseed 0.1.0, checked with
+Status of the 49 apps on the Home Screen of iOS 27.2.1 on Carryseed 0.1.5, checked with
 `scripts/app-audit.py` (each app opened, screenshotted and checked for a crash) and by hand. The
 container has no GPU: everything is drawn by the CPU.
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
-App Store (browsing; no Apple Account), Books, Calculator, Calendar, Camera (no camera: no picture),
-Clock, Compass, Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
+App Store (browsing; no Apple Account), Books, Calculator, Calendar, Camera (no picture: see below),
+Clock, Compass (heading from Settings > Device), Contacts, FaceTime (asks for an Apple Account), Feedback, Files, Find My (asks to
 sign in), Fitness, Freeform, Health, Home, Journal, Magnifier (no camera), Mail (add an account),
 Messages, Music, News, Notes, Passwords, Phone, Photos, Podcasts, Preview, Reminders, Remote (needs
 Wi-Fi), Safari, Settings, Shortcuts, Stocks, Tips, Translate, TV, Voice Memos, Wallet, Watch,
@@ -29,6 +29,10 @@ imitate it.
 Also known:
 
 - No GPU yet, so no Metal apps or games; frame rate is up to 30 a second.
+- No camera picture: iOS's camera pipeline needs a Metal device for its preview, so the Mac's
+  camera cannot be passed through until iOS has a GPU (the work so far is kept aside).
+- No motion: iOS sees a phone lying face up and still. Compass follows the heading set in
+  Settings > Device.
 - There is no frosted glass (the CPU renderer cannot blur what lies behind): materials draw as
   plain colours: alerts, tab bars and the Dock get opaque platters, Control Center a dark one. Spotlight's
   background is not dimmed: its results show over the Home Screen.
