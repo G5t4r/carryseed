@@ -74,6 +74,18 @@ kernel layer in place of XNU. So:
 The trade-offs: there is no GPU yet, and App Store apps are encrypted, so they don't run. For
 day-to-day app development, the Simulator is still the better tool.
 
+## How it differs from vphone-cli
+
+[vphone-cli](https://github.com/Lakr233/vphone-cli) virtualizes a whole iPhone: it boots Apple's
+own iOS kernel through Virtualization.framework's private research-VM support, so you have to
+loosen SIP and AMFI to run it. Carryseed doesn't run the iOS kernel. It runs iOS's user space
+with a clean-room kernel layer, inside a Linux VM started through the public Virtualization.framework
+API. So it is a signed, notarized app that keeps your Mac's protections on, and the same approach
+can move to other arm64 systems.
+
+The trade-off: vphone-cli has Apple's real kernel, while Carryseed re-implements that layer, so
+what it doesn't cover yet, such as the GPU, is missing.
+
 ## Getting started
 
 You need an Apple Silicon Mac with macOS 13 or later (16 GB of memory recommended) and about 40 GB
