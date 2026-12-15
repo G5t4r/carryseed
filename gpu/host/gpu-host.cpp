@@ -453,7 +453,6 @@ struct SurfaceBlock {
   uint64_t serial = 0;
   uint64_t ram_offset = 0, length = 0;  // its pages in the surface RAM
   std::map<uint64_t, int> holds;        // client -> its asks not yet let go
-  bool poster = false;                  // a full-screen render target of the wallpaper extension
   bool making = true;                   // its SURFACE_PAGES is not answered yet
   bool releasing = false;               // its BLOCK_RELEASE is not answered yet
   uint64_t cpu_gen = 0;                 // its count of read-write CPU locks
@@ -476,8 +475,6 @@ struct Client {
   uint64_t id = 0;
   uint64_t key = 0;
   std::string name = "?";  // its process, for the log
-  bool draws_poster = false;
-  bool compositor = false;
   int connections = 0;
   int calls = 0;  // in flight
   std::atomic<bool> closed{false};  // its close has begun: no call starts
@@ -1507,10 +1504,6 @@ class Host {
       fclose(f);
     }
     c.name = std::to_string(cred.pid) + " " + name;
-    // Linux comm keeps only the first 15 bytes of MercuryPosterExtension.
-    c.draws_poster = !strcmp(name, "MercuryPosterEx");
-    // backboardd can import the poster before its first present or while the panel is blank.
-    c.compositor = !strcmp(name, "backboardd");
 #endif
   }
 
@@ -2055,10 +2048,14 @@ class Host {
         }
         std::vector<uint8_t> reply;
         uint64_t seqno = 0;
-        std::vector<uint8_t> message(struct_in, struct_in + size);
-        if (type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface))
-          prepare_surface_texture(c, message);
-        int32_t r = post(std::move(message), reply_type, &reply, &seqno, gone);
+        if (type == RGFX_CMD_TEXTURE_FROM_IOSURFACE && size >= sizeof(RgfxTextureFromIOSurface)) {
+          RgfxTextureFromIOSurface texture;
+          memcpy(&texture, struct_in, sizeof texture);
+          constexpr uint32_t kShaderRead = 1;
+          if (texture.desc.usage == kShaderRead)
+            wait_for_surface_writers(c.context, texture.iosurface_id);
+        }
+        int32_t r = post(std::vector<uint8_t>(struct_in, struct_in + size), reply_type, &reply, &seqno, gone);
         bool closed_since;
         {
           std::lock_guard<std::mutex> hold(lock_);
@@ -2871,35 +2868,6 @@ class Host {
       for (const Queue& q : c->queues)
         if (q.create.obj_id == queue) return q.completed < seqno;
     return false;
-  }
-
-  void prepare_surface_texture(const Client& c, std::vector<uint8_t>& message) {
-    RgfxTextureFromIOSurface texture;
-    memcpy(&texture, message.data(), sizeof texture);
-    auto& d = texture.desc;
-    constexpr uint32_t kShaderRead = 1, kRenderTarget = 4;
-    if (d.usage == kShaderRead) wait_for_surface_writers(c.context, texture.iosurface_id);
-
-    if (!display_out_ || d.width != display_out_->width() || d.height != display_out_->height()) return;
-    constexpr uint32_t kBgra8 = 80, kBgra8Srgb = 81;
-    constexpr uint32_t kRgba = 0x05040302, kRgbOne = 0x01040302;  // Metal swizzles, red byte first
-    if (d.swizzle != kRgba) return;
-    if (c.draws_poster && d.usage == kRenderTarget && d.pixel_format == kBgra8Srgb) {
-      std::lock_guard<std::mutex> hold(surface_lock_);
-      auto it = surfaces_.find(texture.iosurface_id);
-      if (it != surfaces_.end()) it->second.poster = true;
-      return;
-    }
-    if (!c.compositor || d.usage != kShaderRead || d.pixel_format != kBgra8) return;
-
-    // Core Animation draws the poster opaque and then source-over. Nonzero RGB
-    // at zero alpha gets added twice. Make only the compositor's view opaque.
-    std::lock_guard<std::mutex> hold(surface_lock_);
-    auto it = surfaces_.find(texture.iosurface_id);
-    if (it == surfaces_.end() || !it->second.poster) return;
-    d.swizzle = kRgbOne;
-    memcpy(message.data(), &texture, sizeof texture);
-    VERBOSE("opaque poster view of surface %u", texture.iosurface_id);
   }
 
   // A read-only IOSurface view can reach the compositor before another context's

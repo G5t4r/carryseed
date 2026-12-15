@@ -38,7 +38,6 @@ Also known:
   one 1280 × 720 picture for the front and back cameras. A recording is sometimes encoded by
   the Mac and plays, but often the camera service takes iOS's software encoder, which crashes,
   and nothing is saved.
-- The Home Screen wallpaper can show white bands.
 - No motion: iOS sees a phone held still, tilted up a little. Compass follows the heading set in
   Settings > Device.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you

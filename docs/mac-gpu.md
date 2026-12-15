@@ -196,7 +196,6 @@ and never captures). Checked: at boot the processes that list codecs get the hos
   none was saved (10 faults, `cameracaptured` restarted each time). A later recording in the
   same `cameracaptured` did not open a session on the host at all. Why it chooses, and why the
   software encoder faults here, are the next things to find.
-- The wallpaper shows white bands and lines in the GPU mode (as before this work).
 - gpu-host trusts the VM to name its own RAM (loopback TCP or the VM's own socket).
 - The GPU mode is 2 GiB more memory (the huge pages) and ~53 MB more app (`Resources/gpu`);
   libkrun (Apache-2.0), Mesa (MIT) and their libraries' licenses are listed in the bundle's
