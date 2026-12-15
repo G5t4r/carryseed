@@ -348,7 +348,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 M1–M4 完成后的方向（2026-12-13 定）。
 
-**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定）：0.3 装 App 好用，0.4 Metal 直连，0.5 插件加载（roothide 方式）；包管理再往后。0.4 工作量最大，从 0.3 起在分支上并行推进。
+**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定，12-15 调整）：装 App 的改进并入 0.2.x，按 patch 版本陆续发布；0.3 Metal 直连，0.4 插件加载（roothide 方式）；包管理再往后。0.3 工作量最大，在分支上与 0.2.x 并行推进。
 
 顺序：
 
@@ -409,31 +409,30 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 墙纸白条：IOSurface 的 bulk attachments 跨进程保留，非预乘图层不再被当成预乘混合（移植上游 [tiann/iDroid#1605](https://github.com/tiann/iDroid/pull/1605)）（0.2.5）。
 - [ ] 余项见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)：相机录制不稳、天气预报（FairPlay 签名，不做）、运动与定位等硬件。
 - [x] 数据盘安全：App 结束时虚拟机随之关机，同一块数据盘不会被两个虚拟机同时使用（0.2.7）；每次启动先检查并修复数据盘（0.2.8）。
-- [ ] 之后的 0.2.x 只修 bug：用 GPU 把 49 个系统 App 重新逐个检查一遍（上面的 App 表还是 0.1.5 用 CPU 时查的）。
+- [ ] 用 GPU 把 49 个系统 App 重新逐个检查一遍（上面的 App 表还是 0.1.5 用 CPU 时查的），修查出的小问题。
 
-### 0.3 装 App 好用
+装 App 好用（原定 0.3，2026-12-15 并入 0.2.x，分几个 patch 版本发布）。IPA 安装在 0.0.3 已经打通（拖入窗口、Command-O、Finder 打开、网页上传），Aidoku、Delta、UTM Remote、ScriptWidget 能用；这里补齐兼容性、体验和管理：
 
-IPA 安装在 0.0.3 已经打通（拖入窗口、Command-O、Finder 打开、网页上传），Aidoku、Delta、UTM Remote、ScriptWidget 能用。0.3 补齐兼容性、体验和管理。
 
 - [ ] 兼容性：查清并修 [#1](https://github.com/everettjf/carryseed/issues/1)（解密的微信一打开就在 `brk` 崩溃）；开源 App 与 Flutter App 的兼容表（上游记录过 Flutter 黑屏，tiann/iDroid#341）；App 扩展（小组件、分享扩展）、App Group 和钥匙串权限。
 - [ ] 体验：多个 IPA 排队安装、显示进度；上传前检查 FairPlay 加密（`LC_ENCRYPTION_INFO` 的 `cryptid`），直接说明"App Store 的加密包无法运行"，不再装完才崩；失败时给出具体原因。
 - [ ] 管理：Mac App 的菜单里列出已装的 App，能卸载，能覆盖更新并保留数据。
 - [ ] 原子安装：安装失败时回滚，不留半装的 App；卸载时同时清掉 LaunchServices 里的记录（借鉴 #1381 的做法）。
-- [ ] iOS 正常关机：`idroid-installd` 加一个关机命令，App 退出时让 launchd 按 iOS 自己的流程停掉服务再调 `reboot()`（ikernel 已支持）。现在关机时 iOS 进程是被 Linux 的 TERM 直接结束的，相当于崩溃（0.2.8 的记录）。0.3 本来就要改 installd，一并做。
+- [ ] iOS 正常关机：`idroid-installd` 加一个关机命令，App 退出时让 launchd 按 iOS 自己的流程停掉服务再调 `reboot()`（ikernel 已支持）。现在关机时 iOS 进程是被 Linux 的 TERM 直接结束的，相当于崩溃（0.2.8 的记录）。装 App 的改进本来就要改 installd，一并做。
 - 边界不变：只面向未加密的 IPA；解密工具和绕过手段不进仓库。
 
-### 0.4 Metal 直连
+### 0.3 Metal 直连
 
 方案、里程碑和风险见 [docs/metal-backend-plan.md](docs/metal-backend-plan.md)：在 reims-vgpu 里新写 `MetalPlatform`，直接调 Mac 的 Metal，取代 metal2vulkan 与 KosmicKrisp 的两次翻译；iOS、协议、ikernel 不变。
 
 - [x] 可行性（2026-12-14）：协议传的就是 Metal 调用和 iOS 的 metallib；reims-vgpu 的核心对一个照着 Metal 定义的 `Platform` trait 泛型；iOS 编译的 metallib 在 macOS 的 Metal 上能直接加载并算对。
-- [ ] M0 基准数据（与 0.3 同时做）、M1 compute 原型（验证 render 等着色器能否加载）、M2 进主屏幕、M3 显示与性能、M4 补齐功能并逐个 App 对比、M5 加固后发布。
+- [ ] M0 基准数据（与 0.2.x 同时做）、M1 compute 原型（验证 render 等着色器能否加载）、M2 进主屏幕、M3 显示与性能、M4 补齐功能并逐个 App 对比、M5 加固后发布。
 - [ ] 发布时 Metal 为默认，Vulkan 保留一个小版本作备用，之后连同 Mesa、KosmicKrisp、Vulkan loader 一起删掉。
 - 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
 
-### 0.5 插件加载（学习用途，roothide 方式）
+### 0.4 插件加载（学习用途，roothide 方式）
 
-原定 0.2.0，2026-12-14 定为 0.5：它复用 0.3 加固过的安装通道和 `idroid-installd`。同日定为照 [roothide](https://github.com/roothide/Developer) 的方式做，不用 `/var/jb`。
+原定 0.2.0，2026-12-14 定为 0.5，12-15 改为 0.4：它复用 0.2.x 加固过的安装通道和 `idroid-installd`。2026-12-14 定为照 [roothide](https://github.com/roothide/Developer) 的方式做，不用 `/var/jb`。
 
 这里不需要越狱：内核是自己的，没有要攻破的东西。真机上的 roothide（Dopamine-roothide、Bootstrap）要靠漏洞或 TrollStore、launchd 注入才能运行，这些我们都不需要也不搬；只取它的目录布局、路径约定和按 App 开启的做法。
 
@@ -453,7 +452,7 @@ roothide 与 rootless（#1381 的 `/var/jb`）的区别：
 - [ ] 注入：ikernel 按 App 标识符给开启的进程加载 ElleKit，再由它加载该 App 的插件；只对这些进程放宽 `csops` 报的签名状态，其他进程不变。
 - [ ] Mac App 里按 App 开关插件；默认全部关闭。
 - [ ] 安全模式：SpringBoard 带着插件连续崩溃时自动停用注入，并告诉用户是哪个插件（借鉴 #1381）。
-- [ ] 安装入口：`.deb`（roothide 包）或 dylib 拖进窗口安装，复用 0.3 的安装通道；装完不必重启 iOS。
+- [ ] 安装入口：`.deb`（roothide 包）或 dylib 拖进窗口安装，复用 0.2.x 的安装通道；装完不必重启 iOS。
 - [ ] 两三个教学示例，用 roothide 的 theos（`THEOS_PACKAGE_SCHEME=roothide`）或其 Xcode devkit 编写：改状态栏文字、拦截一个方法并打日志、给某个 App 加一个按钮。面向 iOS 15–17 的旧插件大多 hook 了 SpringBoard 内部类，在 iOS 27 上会失效，示例用我们自己写的。
 - [ ] 从 #1381 取与 `/var/jb` 无关的部分：内核的 `LOCAL_PEERPID`（installd 核实调用者）、安全模式的做法。
 - 许可证（2026-12-14 查）：libroothide、Bootstrap、Dopamine-roothide 是 MIT，roothide 的 ellekit 是 BSD 风格，都与 GPL-3.0 兼容；二进制不进仓库。
@@ -461,11 +460,11 @@ roothide 与 rootless（#1381 的 `/var/jb`）的区别：
 
 ### 之后（待定）：包管理（roothide 生态）
 
-原定 0.3.0，现排在 0.5 之后。在 0.5 的 jbroot 与注入之上，装上 bootstrap 和包管理器，让 roothide 软件源里的包能直接安装。
+原定 0.3.0，现排在 0.4 之后。在 0.4 的 jbroot 与注入之上，装上 bootstrap 和包管理器，让 roothide 软件源里的包能直接安装。
 
 - [ ] bootstrap：Procursus 的 roothide 版（dpkg、apt 和常用命令行工具），装进 jbroot，构建或首次打开时下载。
 - [ ] 包管理器：Sileo 或 Zebra 的 roothide 版。先核对许可证：Sileo 的许可证需确认是否与 GPL-3.0 兼容，不兼容就只在运行时下载、不随包分发，或改用 Zebra。
-- [ ] 特权操作照 #1381 的模式：包管理器经套接字请 `idroid-installd` 代办，`LOCAL_PEERPID` 核实调用者，只允许白名单里的操作；App 的安装、卸载经 0.3 的原子安装。
+- [ ] 特权操作照 #1381 的模式：包管理器经套接字请 `idroid-installd` 代办，`LOCAL_PEERPID` 核实调用者，只允许白名单里的操作；App 的安装、卸载经 0.2.x 的原子安装。
 - [ ] 内核：`#!` 脚本执行（dpkg 的维护脚本需要）、jbroot 下的文件归属（参考 #1381 与它的后续修正）。
 - [ ] 许可证审查：Procursus 各包逐个核对；默认软件源只放开源源，不预置商业 tweak 源。
 - 边界：只在本环境内使用。jbroot 只对开启的进程可见，用途是隔离，让没开插件的 App 保持原厂环境；不专门做对付 App 越狱检测（银行、游戏反作弊等）的功能。不收录针对真机的漏洞利用；不搬运现成的越狱工具，除非其许可证与 GPL-3.0 兼容并注明来源。

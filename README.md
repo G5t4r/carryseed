@@ -116,10 +116,9 @@ it helps others find the project.
 | Version | Goal |
 | --- | --- |
 | 0.1.x | First public release: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
-| **0.2.x** | **The Mac's GPU** (current): iOS draws with Metal and OpenGL ES on the Mac's GPU, video goes through the Mac's VideoToolbox, one libkrun VM on macOS 27 |
-| 0.3 | Installing apps: better compatibility, a queue with progress, a clear message for encrypted App Store apps, a list of installed apps with uninstall and update, and a proper iOS shutdown |
-| 0.4 | Metal straight to Metal: iOS's Metal runs on the Mac's Metal with no Vulkan in between, for fewer rendering bugs and shorter first-open pauses ([plan](docs/metal-backend-plan.md)) |
-| 0.5 | Loading plugins into apps, for learning how tweaks work, the roothide way: each app opts in, and apps that do not see a stock iOS |
+| **0.2.x** | **The Mac's GPU** (current): iOS draws with Metal and OpenGL ES on the Mac's GPU, video goes through the Mac's VideoToolbox, one libkrun VM on macOS 27. Patch releases also check every built-in app on the GPU and make installing apps better: compatibility, a queue with progress, a clear message for encrypted App Store apps, a list of installed apps with uninstall and update, and a proper iOS shutdown |
+| 0.3 | Metal straight to Metal: iOS's Metal runs on the Mac's Metal with no Vulkan in between, for fewer rendering bugs and shorter first-open pauses ([plan](docs/metal-backend-plan.md)) |
+| 0.4 | Loading plugins into apps, for learning how tweaks work, the roothide way: each app opts in, and apps that do not see a stock iOS |
 | Later | A package manager for roothide packages; ARM Linux and Windows |
 
 Details are in section 8 of [PLAN.md](PLAN.md).

@@ -1,6 +1,6 @@
-# Plan: a Metal backend for the Mac GPU (0.4)
+# Plan: a Metal backend for the Mac GPU (0.3)
 
-Status: planned for 0.4 (PLAN.md, section 8), not started; developed on a branch alongside 0.3.
+Status: planned for 0.3 (PLAN.md, section 8), not started; developed on a branch alongside the 0.2.x patch releases.
 
 ## Why
 
@@ -103,7 +103,7 @@ Exit: no app worse than on Vulkan; the list of apps that got better.
 
 **M5: Hardening and release (about 2 weeks).** Fault injection with the testkit's `Faults`; guest
 values Metal aborts on never end gpu-host; memory pressure; M1 (Apple7) and a newer Mac both
-tested. Release as 0.4 with Metal the default and Vulkan selectable; drop Vulkan in a later 0.4.x
+tested. Release as 0.3 with Metal the default and Vulkan selectable; drop Vulkan in a later 0.3.x
 once nothing needs it.
 
 Total: about two to three months of steady work.
