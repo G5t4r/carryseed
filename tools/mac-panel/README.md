@@ -18,6 +18,7 @@ deletes the built-in system and user data after confirmation. Linux output is in
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `CARRYSEED_KEEP_CONNECTED` | unset | `1`: keep the panel link while the window is covered by other windows |
+| `CARRYSEED_AUTOSTART` | unset | `1`: start iOS at launch instead of waiting for the Start iOS button |
 
 While waiting for the first frame, Carryseed polls `/api/setup` once a second. On first run it shows
 the iPhone firmware download, preparation and first boot.
@@ -30,6 +31,8 @@ Each link retries once a second after disconnecting. The panel pauses while its 
 | --- | --- |
 | Left click or drag | Single-finger touch |
 | Hold Option when starting a drag, or turn on Device > Two-Finger Drag | Two-finger pinch mirrored around the panel center |
+| Swipe on a Magic Mouse or trackpad | One-finger drag from the pointer (Maps pans, lists scroll, pages turn) |
+| Option + swipe on a Magic Mouse or trackpad, or pinch on a trackpad | Two-finger pinch about the pointer (swipe up to zoom in) |
 | Scroll wheel or trackpad scroll | Send scroll deltas |
 | Type in the active panel window | Forward physical keys and shortcuts to iOS, including Command-A, Command-C, and Command-V |
 | ⇧⌘H | Home (a swipe up from the bottom edge) |

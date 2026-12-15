@@ -50,7 +50,7 @@ app's window.
 ## What it can do
 
 - iOS 27.2.1 (iPhone 14) boots to the Home Screen in under 10 seconds after the first setup.
-- A native Mac window (`mac-panel`): touch with the mouse, pinch with Option-drag, scroll,
+- A native Mac window (`mac-panel`): touch with the mouse, drag and pinch with a Magic Mouse or trackpad (or Option-drag),
   your Mac's keyboard as a hardware keyboard, Home / power / volume buttons, sound through the
   Mac's speakers, and a settings window for the battery level and charging.
 - Install your own unencrypted `.ipa` apps by dropping them on the window.

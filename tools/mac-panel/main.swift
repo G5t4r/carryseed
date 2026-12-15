@@ -921,12 +921,49 @@ private final class SetupView: NSView {
     }
 }
 
+// What the window shows until iOS is started: Carryseed does not start the VM by itself.
+private final class StartView: NSView {
+    var start: (() -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+        let name = NSTextField(labelWithString: "Carryseed")
+        name.font = .systemFont(ofSize: 20, weight: .bold)
+        let device = NSTextField(labelWithString: "iPhone 14 · iOS 27.2.1")
+        device.font = .systemFont(ofSize: 13)
+        device.textColor = .secondaryLabelColor
+        let button = NSButton(title: "Start iOS", target: self, action: #selector(pressed))
+        button.bezelStyle = .push
+        button.controlSize = .large
+        button.keyEquivalent = "\r"
+        let stack = column([appIcon(size: 96), name, device, button], spacing: 12)
+        stack.setCustomSpacing(24, after: device)
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        dirtyRect.fill()
+    }
+
+    @objc private func pressed() { start?() }
+}
+
 private final class PanelView: NSView {
     var wake: (() -> Bool)?  // true: the click woke a screen that was off, and is spent
     private struct Gesture {
         let session: UInt64
         let pinch: Bool
         var point: CGPoint
+        var second: CGPoint? = nil  // a second finger of its own, in place of the mirrored one
     }
 
     private let link: PanelLink
@@ -946,6 +983,7 @@ private final class PanelView: NSView {
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
     private let setup = SetupView()
+    let startPage = StartView()
     var acceptingDrops = true
     var dropIPA: ((URL) -> Bool)?
 
@@ -1004,6 +1042,13 @@ private final class PanelView: NSView {
             banner.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
             banner.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24).isActive = true
         }
+        addSubview(startPage)
+        NSLayoutConstraint.activate([
+            startPage.leadingAnchor.constraint(equalTo: leadingAnchor),
+            startPage.trailingAnchor.constraint(equalTo: trailingAnchor),
+            startPage.topAnchor.constraint(equalTo: topAnchor),
+            startPage.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
         NSLayoutConstraint.activate([
             setup.leadingAnchor.constraint(equalTo: leadingAnchor),
             setup.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1022,6 +1067,11 @@ private final class PanelView: NSView {
     func showSetup(_ visible: Bool) {
         if !visible && !setup.isHidden { window?.makeFirstResponder(self) }
         setup.show(visible)
+    }
+
+    func showStart(_ visible: Bool) {
+        if !visible && !startPage.isHidden { window?.makeFirstResponder(self) }
+        startPage.isHidden = !visible
     }
 
     required init?(coder: NSCoder) { nil }
@@ -1195,7 +1245,7 @@ private final class PanelView: NSView {
     override func mouseDown(with event: NSEvent) {
         // A click on a screen that is off wakes it, as the side button does.
         if wake?() == true { return }
-        guard let session, let point = position(event, clamp: false) else { return }
+        guard swipe == nil, let session, let point = position(event, clamp: false) else { return }
         // Option as the event has it, or as this window's own key events left it.
         let pinch = pinchDrags || event.modifierFlags.contains(.option)
             || heldKeys.contains(kVK_Option) || heldKeys.contains(kVK_RightOption)
@@ -1217,6 +1267,10 @@ private final class PanelView: NSView {
     }
 
     func cancelTouch() {
+        if let swipe {
+            self.swipe = nil
+            _ = sendTouch(swipe, phase: 3)
+        }
         guard let gesture else { return }
         self.gesture = nil
         _ = sendTouch(gesture, phase: 3)
@@ -1239,10 +1293,76 @@ private final class PanelView: NSView {
         }
     }
 
+    // A swipe on a Magic Mouse or a trackpad is a finger dragged from the pointer, as on the
+    // phone's glass: an iPhone app takes no scroll wheel, so Maps pans and lists scroll. The
+    // fling after the lift is iOS's own, from the drag's speed, so the Mac's momentum is not
+    // sent. With Option held the swipe is a pinch about the pointer instead (up spreads the
+    // fingers): a Magic Mouse has no pinch of its own. A wheel's notches stay a wheel.
+    private var swipe: Gesture?
+    private var swipeOrigin = CGPoint.zero
+    private var swipeSpread: CGFloat = 0
+
     override func scrollWheel(with event: NSEvent) {
         guard let session else { return }
-        _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern,
-                                  Float(event.scrollingDeltaX).bitPattern, 0, 0), session: session)
+        if !event.hasPreciseScrollingDeltas || (event.phase.isEmpty && event.momentumPhase.isEmpty) {
+            _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern,
+                                      Float(event.scrollingDeltaX).bitPattern, 0, 0), session: session)
+            return
+        }
+        guard event.momentumPhase.isEmpty, gesture == nil else { return }
+        if event.phase.contains(.began) {
+            guard swipe == nil, let point = position(event, clamp: false) else { return }
+            let pinch = event.modifierFlags.contains(.option) || heldKeys.contains(kVK_Option)
+                || heldKeys.contains(kVK_RightOption)
+            swipeOrigin = point
+            swipeSpread = 0.08
+            var touch = Gesture(session: session, pinch: pinch, point: point)
+            if pinch { placePinch(&touch, about: point, spread: swipeSpread) }
+            guard sendTouch(touch, phase: 0) else { return }
+            swipe = touch
+        }
+        guard var touch = swipe, touch.session == session else { return }
+        let rect = AVMakeRect(aspectRatio: panelSize, insideRect: bounds)
+        guard rect.width > 0, rect.height > 0 else { return }
+        // The deltas follow the Mac's scroll direction setting, so the content moves as it
+        // would in a Mac app.
+        let dx = event.scrollingDeltaX / rect.width, dy = event.scrollingDeltaY / rect.height
+        if touch.pinch {
+            // The fingers' own direction, whatever the scroll direction setting: up spreads them.
+            let fingersDown = event.isDirectionInvertedFromDevice ? dy : -dy
+            swipeSpread = min(0.45, max(0.02, swipeSpread - fingersDown))
+            placePinch(&touch, about: swipeOrigin, spread: swipeSpread)
+        } else {
+            touch.point = CGPoint(x: min(1, max(0, touch.point.x + dx)), y: min(1, max(0, touch.point.y + dy)))
+        }
+        let ended = event.phase.contains(.ended), cancelled = event.phase.contains(.cancelled)
+        let phase: UInt32 = cancelled ? 3 : ended ? 2 : 1
+        if sendTouch(touch, phase: phase), phase == 1 { swipe = touch } else { swipe = nil }
+    }
+
+    // A trackpad's pinch: two fingers about the pointer, apart as the pinch scales.
+    override func magnify(with event: NSEvent) {
+        guard let session, gesture == nil else { return }
+        if event.phase.contains(.began) {
+            guard swipe == nil, let point = position(event, clamp: false) else { return }
+            swipeOrigin = point
+            swipeSpread = 0.1
+            var touch = Gesture(session: session, pinch: true, point: point)
+            placePinch(&touch, about: point, spread: swipeSpread)
+            guard sendTouch(touch, phase: 0) else { return }
+            swipe = touch
+        }
+        guard var touch = swipe, touch.pinch, touch.session == session else { return }
+        swipeSpread = min(0.45, max(0.02, swipeSpread * (1 + event.magnification)))
+        placePinch(&touch, about: swipeOrigin, spread: swipeSpread)
+        let phase: UInt32 = event.phase.contains(.cancelled) ? 3 : event.phase.contains(.ended) ? 2 : 1
+        if sendTouch(touch, phase: phase), phase == 1 { swipe = touch } else { swipe = nil }
+    }
+
+    private func placePinch(_ touch: inout Gesture, about center: CGPoint, spread: CGFloat) {
+        let half = spread / 2
+        touch.point = CGPoint(x: min(1, max(0, center.x - half)), y: min(1, max(0, center.y - half)))
+        touch.second = CGPoint(x: min(1, max(0, center.x + half)), y: min(1, max(0, center.y + half)))
     }
 
     private func position(_ event: NSEvent, clamp: Bool) -> CGPoint? {
@@ -1264,7 +1384,9 @@ private final class PanelView: NSView {
             packet.append(inputRecord(touchMagic, finger, phase, Float(x).bitPattern, Float(y).bitPattern))
         }
         appendContact(1, x: gesture.point.x, y: gesture.point.y)
-        if gesture.pinch {
+        if let second = gesture.second {
+            appendContact(2, x: second.x, y: second.y)
+        } else if gesture.pinch {
             appendContact(2, x: 1 - gesture.point.x, y: 1 - gesture.point.y)
         }
         return link.send(packet, session: gesture.session)
@@ -1998,6 +2120,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var pinchItem: NSMenuItem?
     private var settings: Settings?
     private let hostDisplay = HostDisplay()
+    private var started = false
+    // `1`: start iOS at launch, as before 0.2.6, for scripts that drive the app.
+    private let autoStart = ProcessInfo.processInfo.environment["CARRYSEED_AUTOSTART"] == "1"
     private let keepConnected = ["CARRYSEED_KEEP_CONNECTED", "PIPSILL_KEEP_CONNECTED"]  // the latter: the name before 0.2
         .contains { ProcessInfo.processInfo.environment[$0] == "1" }
 
@@ -2052,8 +2177,18 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         updateVisibility()
         scheduleDisplay(hz: 0)
         vm.changed = { [weak self] in self?.vmChanged() }
-        vm.start()
+        view.startPage.start = { [weak self] in self?.startVM() }
+        if autoStart { startVM() } else if !started { view.showStart(true) }
         updates.checkAtLaunch()
+    }
+
+    // iOS starts when asked: the Start iOS button, or an app to install.
+    private func startVM() {
+        guard !started else { return }
+        started = true
+        view.showStart(false)
+        vm.start()
+        present()
     }
 
     private func connect(panelPort: UInt16, audioPort: UInt16, volumePort: UInt16, cameraPort: UInt16) {
@@ -2075,6 +2210,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func vmChanged() {
+        if vm.active && !started {  // started some other way, as by Reset iOS
+            started = true
+            view.showStart(false)
+        }
         view.showSetup(false)
         if vm.running, vm.ports.count == 5 {
             connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3],
@@ -2179,13 +2318,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             presented = 0
             fpsStart = now
         }
-        let state = !visible ? "Paused" : snapshot.session == nil ? "Waiting for the Carryseed service…"
+        let state = !started ? "Not started" : !visible ? "Paused" : snapshot.session == nil ? "Waiting for the Carryseed service…"
             : latestImage == nil ? "Starting iOS…" : "Connected"
         if connection != state {
             connection = state
             settings?.connection.stringValue = state
         }
-        view.showSetup(latestImage == nil && visible)
+        view.showSetup(started && latestImage == nil && visible)
         if showHUD, let image = latestImage {
             let text = "\(image.width) × \(image.height)   \(fps) fps"
             if view.hud.label.stringValue != text { view.hud.label.stringValue = text }
@@ -2306,6 +2445,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
             }
             // Finder can deliver a document before applicationDidFinishLaunching.
+            startVM()
             let deadline = ProcessInfo.processInfo.systemUptime + 60
             showInstall("Waiting for Linux…")
             while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {

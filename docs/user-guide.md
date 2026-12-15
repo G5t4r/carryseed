@@ -17,7 +17,7 @@ Open **Carryseed.app**. The app includes Linux and the helpers for networking,
 sound and app installation. Docker and Xcode are only needed to build it yourself.
 To build your own copy, follow the [Mac build guide](vm.md).
 
-Carryseed starts Linux, downloads about 11 GB of firmware from Apple, prepares
+Click **Start iOS** in the window. Carryseed starts Linux, downloads about 11 GB of firmware from Apple, prepares
 iOS and boots the iPhone. An interrupted download can resume. The first boot
 migrates the system apps and takes several minutes. The window switches to
 the phone screen automatically. Later starts reuse the prepared system.
@@ -28,7 +28,9 @@ the phone screen automatically. Later starts reuse the prepared system.
 | --- | --- |
 | Click, drag | Tap, swipe |
 | Option-drag, or Device > Two-Finger Drag | Pinch and rotate |
-| Scroll | Scroll |
+| Swipe on a Magic Mouse or trackpad | Drag a finger from the pointer: pan a map, scroll a list, turn a page |
+| Option-swipe on a Magic Mouse or trackpad, or pinch on a trackpad | Pinch about the pointer (up zooms in) |
+| A mouse's scroll wheel | Scroll |
 | Typing | The keyboard, including Command-C/V/A |
 | Shift-Command-H | Home |
 | Command-L | Side button: lock, and turn the screen off |
