@@ -1060,6 +1060,12 @@ bool matches(int i, const Value& m) {
   const Node& n = g_nodes[i];
   // A program kept from the GPU finds no accelerator, and Metal gives it no device.
   if (n.cls == "RgfxAccelerator" && gpu::kept_from_here()) return false;
+  // The device's scaler (fwprep's camera services) is there for cameracaptured, which is told it
+  // runs on the device and does not capture without it; nothing here does its work. A program
+  // told it runs in a virtual machine (vt::told_virtual) finds none, as in one. Otherwise its
+  // IOSurfaceAccelerator finds the scaler and fails to open it, and Core Animation in backboardd,
+  // which then sends a scaled video's frames to it, aborts and restarts the Home Screen.
+  if (n.cls == "AppleM2ScalerCSCDriver" && vt::told_virtual()) return false;
   if (const Value* v = m.get("IOProviderClass"))
     if (!conforms(n, v->s)) return false;
   if (const Value* v = m.get("IOClass"))

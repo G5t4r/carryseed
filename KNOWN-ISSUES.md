@@ -58,10 +58,6 @@ Also known:
 - Encrypted App Store apps do not run; install unencrypted `.ipa` files. Since 0.2.9 Carryseed
   says so and does not install them.
 - An app opened while iOS is locked does not come up; unlock first (swipe up on the Lock Screen).
-- Playing a video in a Safari page restarts the Home Screen a few seconds in (iOS's display
-  server, backboardd, stops itself), and Safari reopens without the page. This happens with
-  both GPU paths and is not new in 0.3. Videos in apps (Freeform's welcome, the Camera preview)
-  play.
 
 The rest of this file is iDroid's, about its Android app.
 

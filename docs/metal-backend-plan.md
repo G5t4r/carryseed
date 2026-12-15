@@ -72,6 +72,11 @@ the bundle carries Mesa, KosmicKrisp and the Vulkan loader only for this.
     on, which the wire does not carry (0042): opening Camera ended gpu-host.
   - CPU: in the app, gpu-host on Metal takes about 1.9% at rest on the Home Screen (Vulkan:
     4.4%), 3.2 s in the 20 s after opening Health (4.6 s) and 0.8 s for News (1.8 s).
+- **0.3.1 (2026-12-15).** A video in a Safari page restarted the Home Screen on both backends:
+  Core Animation in backboardd found the device scaler (AppleM2ScalerCSCDriver) that fwprep lists
+  for cameracaptured, sent the scaled video's frames to it, and aborted when IOSurfaceAccelerator
+  could not open it. ikernel now shows that scaler only to programs told they run on the device
+  (kernel/iokit.cpp, vt::told_virtual).
 
 ## The design
 

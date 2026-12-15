@@ -91,16 +91,14 @@ const Entry kEntries[] = {
     // bluetoothd looks here whether to start its chip. There is none, and answered 0 it gives up
     // ("chip boot failure"), exits, and launchd starts it again, for as long as the system runs, with
     // securityd, runningboardd and its clients busy each time. In a virtual machine it stays, idle.
-    // Where the GPU's host has VideoToolbox's paravirtual codecs (kernel/vt.cpp), every process is
-    // told it runs in one, as a guest of a Mac host is: the Camera's recordings then come out of
-    // the Mac's encoder and play, where told otherwise they did not. But cameracaptured, told so,
-    // waits for the paravirtual scaler (AppleM2ScalerParavirtDriver), which nothing here offers,
-    // and never starts a capture: it is told what the device is (its VideoToolbox opens the
-    // service all the same).
+    // Where the GPU's host has VideoToolbox's paravirtual codecs, the other programs are told so
+    // as vt::told_virtual() says: the Camera's recordings then come out of the Mac's encoder and
+    // play, where told otherwise they did not (cameracaptured's VideoToolbox opens the service
+    // all the same).
     {"kern.hv_vmm_present", {0}, [] {
        if (!identity::ios()) return i32(0);
        if (strcmp(g_exe_path, "/usr/sbin/bluetoothd") == 0) return i32(1);
-       return i32(vt::offered() && strcmp(g_exe_path, "/usr/libexec/cameracaptured") != 0);
+       return i32(vt::told_virtual());
      }},
     {"kern.willshutdown", {0}, [] { return i32(0); }},
     {"kern.development", {0}, [] { return i32(0); }},

@@ -31,11 +31,16 @@
 
 #include "gpu.h"
 #include "gpu_link.h"
+#include "identity.h"
 #include "ipc.h"
 #include "iosurface.h"
 #include "log.h"
 #include "signals.h"
 #include "vm.h"
+
+namespace idroid {
+extern char g_exe_path[1024];
+}
 
 namespace idroid::vt {
 namespace {
@@ -308,6 +313,10 @@ int32_t send(Client& c, const std::vector<uint64_t>& in, std::vector<uint64_t>& 
 }  // namespace
 
 bool offered() { return gpu::present() && gpu::vt_offered(); }
+
+bool told_virtual() {
+  return identity::ios() && offered() && strcmp(g_exe_path, "/usr/libexec/cameracaptured") != 0;
+}
 
 int32_t open(uint32_t conn) {
   if (!offered()) return kIOReturnUnsupported;

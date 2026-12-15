@@ -15,6 +15,13 @@ inline constexpr const char* kServiceClass = "AppleVideoToolboxParavirtualizatio
 // Whether the service is published: the GPU's host took the messages.
 bool offered();
 
+// Whether this program is told it runs in a virtual machine (kern.hv_vmm_present), as a guest of
+// a Mac host is: where the service is offered, every iOS program but cameracaptured. Its
+// VideoToolbox then sends the codecs' work to the host. cameracaptured, told so, waits for the
+// paravirtual scaler (AppleM2ScalerParavirtDriver), which nothing here offers, and never starts
+// a capture: it is told what the device is, and finds the device's scaler (iokit.cpp).
+bool told_virtual();
+
 // The connection `conn` (iokit.cpp's index) opened, its notification port set (type 0, once),
 // one of its methods, and its close.
 int32_t open(uint32_t conn);
