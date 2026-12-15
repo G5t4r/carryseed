@@ -53,7 +53,8 @@ Signed-off-by: Xingjian <xingjian.zhang@qq.com>
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
  crates/metal2vulkan/src/pipeline/own.rs       |  10 +-
  .../metal2vulkan/src/pipeline/own/samples.rs  | 228 +++++++++++++++++-
- 12 files changed, 546 insertions(+), 73 deletions(-)
+ crates/metal2vulkan/tests/api_signatures.tsv  |   3 +
+ 13 files changed, 549 insertions(+), 73 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
 index 42ce4f2c405cd22bf1cf8b20501a7b6aa8e17bfa..23ae3f369de5fc4a27f8d8ed1ea2164dd107763f 100644
@@ -999,3 +1000,18 @@ index 40246afc2c67c163f6dbdc6430b795e339c4fdd7..cd2fc6437755f34c5b8e177745704382
  /// The modules of the copy in that writes as `write` says, for a device of `profile`.
  ///
  /// Err: what the verifier finds the profile lacks: `sampleRateShading`, the 8- or 16-bit storage
+diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
+index 348a45a7181ecb1cc53f78c0a82f19dbcbdf5fe5..68586dee52c26e808944f904c0b2fbcd372dda0a 100644
+--- a/crates/metal2vulkan/tests/api_signatures.tsv
++++ b/crates/metal2vulkan/tests/api_signatures.tsv
+@@ -10556,7 +10556,10 @@ variant	metal2vulkan::pipeline::VertexStride::PerBind	PerBind
+ variant	metal2vulkan::pipeline::VertexStride::Static	Static(u32)
+ variant	metal2vulkan::pipeline::Window::Bounded	Bounded { start: i64, len: u64 }
+ variant	metal2vulkan::pipeline::Window::Whole	Whole
++variant	metal2vulkan::pipeline::YCbCrDraw::LoadRgb84202p	LoadRgb84202p
+ variant	metal2vulkan::pipeline::YCbCrDraw::LoadRgb84442p	LoadRgb84442p
++variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb84202pChroma	StoreRgb84202pChroma
++variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb84202pLuma	StoreRgb84202pLuma
+ variant	metal2vulkan::pipeline::YCbCrDraw::StoreRgb84442p	StoreRgb84442p
+ variant	metal2vulkan::reflection::LinkedUseGap::EndlessLoop	EndlessLoop
+ variant	metal2vulkan::reflection::LinkedUseGap::GatedOffMeshBuiltin	GatedOffMeshBuiltin

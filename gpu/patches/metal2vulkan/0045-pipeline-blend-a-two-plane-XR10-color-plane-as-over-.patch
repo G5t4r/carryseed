@@ -1,0 +1,722 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 14 Dec 2026 23:50:32 -0800
+Subject: [PATCH] pipeline: blend a two-plane XR10 color plane as over an
+ opaque destination without ordered reads
+
+On a device without rasterization-order attachment access the color plane of RGB10A8_2P_XR10
+cannot read the destination alpha in the other plane, so a blend whose RGB factors read it (Core
+Animation's XOR, in backboardd's fixed_frag_lph_cph) was refused and backboardd aborted. Take the
+destination alpha as 1 in the RGB factors where the resulting blend is covered, keep Metal's alpha
+equation on the alpha plane, and note it (PrecisionNote::TwoPlaneOpaqueDestination).
+
+Upstream-Status: Pending
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../src/degradation.rs                        |  5 ++
+ crates/metal2vulkan-runtime/README.md         | 12 ++-
+ .../src/observation_contract/comparison.rs    |  3 +
+ .../observation_contract/comparison/tests.rs  |  1 +
+ .../src/observation_contract/words.rs         |  1 +
+ crates/metal2vulkan/src/cache/codec.rs        |  1 +
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ .../metal2vulkan/src/lower/fragment/color.rs  |  3 +-
+ .../lower/stage_io/extended_unorm_color.rs    | 14 +++-
+ crates/metal2vulkan/src/pipeline/artifact.rs  |  7 ++
+ .../metal2vulkan/src/pipeline/color_writes.rs | 13 ++-
+ .../src/pipeline/extended_blend.rs            | 48 ++++++++++-
+ .../src/pipeline/extended_blend/tests.rs      | 45 +++++++++++
+ .../blended_pipelines.rs                      | 43 +++++-----
+ .../tests/engine_extended_range/targets.rs    | 80 +++++++++++++++----
+ crates/metal2vulkan/tests/api_signatures.tsv  |  2 +
+ docs/API.md                                   | 16 +++-
+ 17 files changed, 240 insertions(+), 56 deletions(-)
+
+diff --git a/crates/metal2vulkan-conformance/src/degradation.rs b/crates/metal2vulkan-conformance/src/degradation.rs
+index c52ffd018e10417384c8a56bd36f467b81e5acf9..01994ce02a0d2db0b681daf9cd7b4b3995ab8cbb 100644
+--- a/crates/metal2vulkan-conformance/src/degradation.rs
++++ b/crates/metal2vulkan-conformance/src/degradation.rs
+@@ -182,6 +182,8 @@ pub enum Degradation {
+     ExtendedRangeFetch,
+     /// [`PrecisionNote::UndefinedFetchInHelpers`].
+     UndefinedFetchInHelpers,
++    /// [`PrecisionNote::TwoPlaneOpaqueDestination`].
++    TwoPlaneOpaqueDestination,
+ }
+ 
+ impl Degradation {
+@@ -272,6 +274,7 @@ impl Degradation {
+         Degradation::PlaneSampleConversion,
+         Degradation::ExtendedRangeFetch,
+         Degradation::UndefinedFetchInHelpers,
++        Degradation::TwoPlaneOpaqueDestination,
+     ];
+ 
+     /// The kind's code, `metal2vulkan-degrade-<kind>`: its precision note's, which the translator
+@@ -370,6 +373,7 @@ impl Degradation {
+             Degradation::PlaneSampleConversion => PrecisionNote::PlaneSampleConversion,
+             Degradation::ExtendedRangeFetch => PrecisionNote::ExtendedRangeFetch,
+             Degradation::UndefinedFetchInHelpers => PrecisionNote::UndefinedFetchInHelpers,
++            Degradation::TwoPlaneOpaqueDestination => PrecisionNote::TwoPlaneOpaqueDestination,
+         }
+     }
+ 
+@@ -463,6 +467,7 @@ impl Degradation {
+             PrecisionNote::PlaneSampleConversion => Degradation::PlaneSampleConversion,
+             PrecisionNote::ExtendedRangeFetch => Degradation::ExtendedRangeFetch,
+             PrecisionNote::UndefinedFetchInHelpers => Degradation::UndefinedFetchInHelpers,
++            PrecisionNote::TwoPlaneOpaqueDestination => Degradation::TwoPlaneOpaqueDestination,
+         }
+     }
+ }
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 8961543bb5890251476abd3aa48a7495840a2c0a..5d7fb04cce7e510fe5ed85a6922e32581760f2f4 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -2540,10 +2540,14 @@ that may reach one through a handle (`Metrics::two_plane_contents`,
+ - An `RGB10A8_2P_XR10` attachment's colour plane blends as `BGR10_XR`'s, reading the source's
+   alpha from the first output (Vulkan takes no dual-source factor past colour attachment 0), and
+   its alpha plane blends its byte in the device's precision, rounded at every draw
+-  (`PrecisionNote::ExtendedRangeBlend`). Refused, at the attachment, on every device: a blend
+-  whose colour terms read the destination alpha, which the other plane holds (a factor of it, or
+-  the saturated source alpha), the source's colour as a destination factor, the destination or
+-  blend colour, a second output, or a reverse subtraction (`NotImplemented(Format)` naming
++  (`PrecisionNote::ExtendedRangeBlend`). Without rasterization-order attachment access, the
++  colour plane takes destination alpha as 1 in either RGB factor when the resulting blend is
++  supported. It can differ from Metal's where destination alpha is below 1
++  (`PrecisionNote::TwoPlaneOpaqueDestination`). The alpha plane keeps Metal's equation.
++  Where ordered shader blending is unavailable, the remaining refusals include saturated
++  source alpha, the source's colour as a destination factor outside screen, the destination
++  colour outside multiply, the blend colour, a second output and reverse subtraction
++  (`NotImplemented(Format)` naming
+   `FormatCause::TwoPlaneBlend`); a pipeline of more than one raster sample
+   (`FormatCause::TwoPlaneSamples`: the alpha plane is an image of one sample, and Metal's
+   multisampled two-plane target is unmeasured); and one whose planes pass the device's
+diff --git a/crates/metal2vulkan-validation/src/observation_contract/comparison.rs b/crates/metal2vulkan-validation/src/observation_contract/comparison.rs
+index a86c8a9ecb0f291d5fa9ec4786b43bf84cfe85f0..f81b3d9125812365787aaff6e222e7351137021f 100644
+--- a/crates/metal2vulkan-validation/src/observation_contract/comparison.rs
++++ b/crates/metal2vulkan-validation/src/observation_contract/comparison.rs
+@@ -267,6 +267,8 @@ impl UlpTable {
+ ///   `BGR10_XR` or `BGRA10_XR` channel rounds to the field at each draw, a code from Metal's value
+ ///   where its source term lies in the code range and up to 384 codes outside it: a difference is
+ ///   a mismatch for review.
++/// - `TwoPlaneOpaqueDestination`: [`Allowance::Recorded`]. The color plane assumes an opaque
++///   destination. A difference at lower destination alpha stays a mismatch for review.
+ /// - `ExtendedRangeFetch`: [`Allowance::Recorded`]. A `[[color(n)]]` read of a `BGR10_XR`,
+ ///   `BGRA10_XR` or `RGB10A8_2P_XR10` attachment reads the stored code's value where Metal's tile
+ ///   holds the draw's `half`, within half a code but at a NaN: a difference is a mismatch for
+@@ -347,6 +349,7 @@ pub fn allowance(note: PrecisionNote) -> Allowance {
+         | N::RotatedBlendRounding
+         | N::ExtendedRangeBlend
+         | N::ExtendedRangeBlendWindow
++        | N::TwoPlaneOpaqueDestination
+         | N::ExtendedRangeFetch
+         | N::HalfOutputPrecision
+         | N::DevicePointSize
+diff --git a/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs b/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs
+index 24e5ee5ff8ad5c8ddeb3bf68f82e428931a53ff1..3a980c09b742772e52a46b38a51ee80cd2c1780f 100644
+--- a/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs
++++ b/crates/metal2vulkan-validation/src/observation_contract/comparison/tests.rs
+@@ -67,6 +67,7 @@ fn every_precision_note_has_its_table_row() {
+         (N::RotatedBlendRounding, Allowance::Recorded),
+         (N::ExtendedRangeBlend, Allowance::Recorded),
+         (N::ExtendedRangeBlendWindow, Allowance::Recorded),
++        (N::TwoPlaneOpaqueDestination, Allowance::Recorded),
+         (N::ExtendedRangeFetch, Allowance::Recorded),
+         (N::UnorderedFetchWithinDraw, Allowance::Recorded),
+         (N::UndefinedFetchInHelpers, Allowance::Recorded),
+diff --git a/crates/metal2vulkan-validation/src/observation_contract/words.rs b/crates/metal2vulkan-validation/src/observation_contract/words.rs
+index 122340b37a05393dd4495d91ecb1f32fcd580bfa..a04db0e635959b0d1edcfd22b09e1aa17389883e 100644
+--- a/crates/metal2vulkan-validation/src/observation_contract/words.rs
++++ b/crates/metal2vulkan-validation/src/observation_contract/words.rs
+@@ -314,6 +314,7 @@ pub fn reach(note: PrecisionNote) -> Reach {
+         | N::RotatedBlendRounding
+         | N::ExtendedRangeBlend
+         | N::ExtendedRangeBlendWindow
++        | N::TwoPlaneOpaqueDestination
+         | N::ExtendedRangeFetch
+         | N::HalfOutputPrecision
+         | N::HalfOutputFastMathBlend
+diff --git a/crates/metal2vulkan/src/cache/codec.rs b/crates/metal2vulkan/src/cache/codec.rs
+index 06bfeb4a1eabfeb45eb6615a058b7432078c3d3c..1481b7c7076e9b2cd0bcd5e1c7726c344ba241cf 100644
+--- a/crates/metal2vulkan/src/cache/codec.rs
++++ b/crates/metal2vulkan/src/cache/codec.rs
+@@ -1424,6 +1424,7 @@ codec_enum! {
+         PlaneSampleConversion,
+         ExtendedRangeFetch,
+         UndefinedFetchInHelpers,
++        TwoPlaneOpaqueDestination,
+     }
+     BindingSource {
+         Buffer(f0), Synthetic { stage, binding }, IdentityArray,
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 5dc6062fb52282b3385d6a45d54ae0652eae86d7..a504fe69d49e3200fcdc370b31aa57a17ce601b3 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -60,7 +60,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2436;
++pub const SEMANTICS_VERSION: u32 = 2437;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/fragment/color.rs b/crates/metal2vulkan/src/lower/fragment/color.rs
+index 084286dd9c5f5229c965559f3a190cf4e9aedd21..b307f73c9424c229ce9499e1273ba3fac9e6addd 100644
+--- a/crates/metal2vulkan/src/lower/fragment/color.rs
++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
+@@ -321,7 +321,8 @@ fn extended_unorm_read(
+     }
+     cx.precision.insert(PrecisionNote::ExtendedRangeFetch);
+     let io = &mut cx.families.stage_io.interface;
+-    io.extended_unorm_colors.insert(color, e);
++    // A write may already have recorded its substituted RGB factors.
++    io.extended_unorm_colors.entry(color).or_insert(e);
+     Ok((fields, plane, plane_input))
+ }
+ 
+diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+index f92da0cab0bfd33f30a17b6edb90e87cada9569a..602c84da065d69851b96c4a99084355cfdfd11f6 100644
+--- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
+@@ -46,9 +46,8 @@ use crate::metal::format::{extended_unorm_field, ExtendedRange};
+ use crate::metal::{BlendFactor, BlendOperation, PixelFormat};
+ use crate::pipeline::artifact::PrecisionNote;
+ use crate::pipeline::extended_blend::{
+-    covered, fixed_plane_multiply, fixed_plane_screen, notes, plane_multiply, plane_screen,
+-    shader_blend_needs_dst_alpha,
+-    shader_blend_supported,
++    covered, fixed_plane_multiply, fixed_plane_opaque_destination, fixed_plane_screen, notes,
++    plane_multiply, plane_screen, shader_blend_needs_dst_alpha, shader_blend_supported,
+ };
+ use crate::pipeline::facts::RuntimeFact;
+ use crate::pipeline::lower_inputs::{ExtendedUnormBlend, ExtendedUnormColor};
+@@ -92,7 +91,7 @@ pub(super) fn plan(
+     if cx.stage != Stage::Fragment || index != 0 {
+         return Ok(None);
+     }
+-    let Some(e) = cx.inputs.extended_unorm_colors.get(&color).copied() else {
++    let Some(mut e) = cx.inputs.extended_unorm_colors.get(&color).copied() else {
+         return Ok(None);
+     };
+     let Some(fmt) = f.float_fmt() else {
+@@ -107,6 +106,13 @@ pub(super) fn plan(
+             || fixed_plane_screen(e.pixel_format, &b, cx.profile)
+         {
+             cx.precision.extend(notes(e.pixel_format, &b));
++        } else if let Some(substituted) =
++            fixed_plane_opaque_destination(e.pixel_format, &b, cx.profile)
++        {
++            e.blend = Some(substituted);
++            cx.precision.extend(notes(e.pixel_format, &substituted));
++            cx.precision
++                .insert(PrecisionNote::TwoPlaneOpaqueDestination);
+         } else if shader_blend_supported(e.pixel_format, &b) {
+             plan_shader_blend(cx, color, e, &b)?;
+         } else {
+diff --git a/crates/metal2vulkan/src/pipeline/artifact.rs b/crates/metal2vulkan/src/pipeline/artifact.rs
+index 8659a50f26cf66327fd0b671d8ff781c50dd746e..5e8b30e3e1efaf1a755913ad219b77a9e367a5de 100644
+--- a/crates/metal2vulkan/src/pipeline/artifact.rs
++++ b/crates/metal2vulkan/src/pipeline/artifact.rs
+@@ -2131,6 +2131,10 @@ pub enum PrecisionNote {
+     /// Validation derives no tolerance from it: a difference stays a mismatch, which the note
+     /// explains.
+     UndefinedFetchInHelpers,
++    /// Without ordered attachment reads, the color plane of `RGB10A8_2P_XR10` blends as if the
++    /// destination alpha were 1. Its result can differ from Metal's where the destination alpha
++    /// is below 1. The alpha plane keeps Metal's alpha equation.
++    TwoPlaneOpaqueDestination,
+ }
+ 
+ impl PrecisionNote {
+@@ -2272,6 +2276,9 @@ impl PrecisionNote {
+             }
+             PrecisionNote::PlaneSampleConversion => "metal2vulkan-degrade-plane-sample-conversion",
+             PrecisionNote::ExtendedRangeFetch => "metal2vulkan-degrade-extended-range-fetch",
++            PrecisionNote::TwoPlaneOpaqueDestination => {
++                "metal2vulkan-degrade-two-plane-opaque-destination"
++            }
+             PrecisionNote::UndefinedFetchInHelpers => {
+                 "metal2vulkan-degrade-undefined-fetch-in-helpers"
+             }
+diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
+index b05ec2bd41adbe9062f844bcf31192177bd63a73..c2ad1dca826c84393bd464a61610b7303f239513 100644
+--- a/crates/metal2vulkan/src/pipeline/color_writes.rs
++++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
+@@ -410,8 +410,19 @@ pub(crate) fn wanted_extended_unorm(
+     colors: &[Option<ColorAttachmentDescriptor>],
+     p: &DeviceProfile,
+ ) -> BTreeMap<u32, ExtendedUnormColor> {
+-    let used: BTreeSet<u32> = written(fragment).chain(fetched(fragment)).collect();
++    use crate::pipeline::extended_blend::fixed_plane_opaque_destination;
++    let mut used: BTreeSet<u32> = fetched(fragment).collect();
+     let mut out = extended_unorm_colors(colors, p);
++    // A write records the factors the function encoded. A fetch alone keeps the descriptor's.
++    for color in written(fragment) {
++        used.insert(color);
++        let Some(e) = out.get_mut(&color) else {
++            continue;
++        };
++        if let Some(b) = e.blend {
++            e.blend = Some(fixed_plane_opaque_destination(e.pixel_format, &b, p).unwrap_or(b));
++        }
++    }
+     out.retain(|a, _| used.contains(a));
+     out
+ }
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+index 7184fe68b7be49d0cc571b994683fa3d33e5eeeb..eb4f620fde4ce91966cbd1944f571a220f6c28ce 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
+@@ -32,9 +32,10 @@
+ //! Vulkan takes no `SRC1` factor once an output lies past color attachment 0, so the color plane's
+ //! destination factors that read the source's alpha read the first output's alpha lane, where the
+ //! function writes Metal's clamped source alpha (`SRC_ALPHA`), and its alpha bits blend to zeros
+-//! (factors zero), as Metal writes them. A destination alpha (the alpha plane's, a source or
+-//! destination factor, or the saturated source alpha) and the source's color as a destination
+-//! factor are refused there too, naming `FormatCause::TwoPlaneBlend`. The alpha plane blends
++//! (factors zero), as Metal writes them. Without ordered reads, [`plane_opaque_destination`]
++//! takes the destination alpha as 1 in either RGB factor where the resulting blend is covered
++//! (`PrecisionNote::TwoPlaneOpaqueDestination`). Saturated source alpha still needs ordered reads
++//! or is refused naming `FormatCause::TwoPlaneBlend`. The alpha plane blends
+ //! Metal's alpha equation natively ([`plane_blend`]): an `R8_UNORM` image whose red is Metal's
+ //! alpha, the function writing the source's alpha in every lane, so Vulkan's color factors read
+ //! Metal's alpha factors (the destination alpha as `DST_COLOR`, the blend color's alpha as
+@@ -49,7 +50,7 @@
+ //! in `half` with a fused multiply-add, clamps the result to codes 0 to 1023, and rounds it to
+ //! nearest even; the function clamps the source alike (`lower::stage_io::extended_unorm_color`).
+ //! A blend that stores the source as it is (one and zero, added) is then Metal's exactly, and takes
+-//! no Vulkan blend. Every other blend carries two static notes of the pipeline, from its factors and
++//! no Vulkan blend. Other blends carry static notes of the pipeline, from its factors and
+ //! operations alone ([`notes`]):
+ //!
+ //! - `PrecisionNote::ExtendedRangeBlend`, on each: Vulkan blends the codes in its own precision and
+@@ -363,6 +364,44 @@ pub(crate) fn fixed_plane_screen(
+             .contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
+ }
+ 
++/// The color plane cannot read the alpha plane. Taking the destination as opaque changes only
++/// the RGB factors, leaving the alpha plane to blend with the actual destination alpha.
++pub(crate) fn plane_opaque_destination(
++    pf: PixelFormat,
++    b: &ExtendedUnormBlend,
++) -> Option<ExtendedUnormBlend> {
++    if pf != PixelFormat::RGB10A82PXR10 || !weighs(b.rgb_operation) {
++        return None;
++    }
++    let opaque = |f| match f {
++        BlendFactor::DestinationAlpha => BlendFactor::One,
++        BlendFactor::OneMinusDestinationAlpha => BlendFactor::Zero,
++        _ => f,
++    };
++    let substituted = ExtendedUnormBlend {
++        source_rgb: opaque(b.source_rgb),
++        destination_rgb: opaque(b.destination_rgb),
++        ..*b
++    };
++    (substituted != *b && covered(pf, &substituted)).then_some(substituted)
++}
++
++/// With ordered reads the fragment function can read both planes and use Metal's factors.
++pub(crate) fn fixed_plane_opaque_destination(
++    pf: PixelFormat,
++    b: &ExtendedUnormBlend,
++    p: &DeviceProfile,
++) -> Option<ExtendedUnormBlend> {
++    if p.fields()
++        .enabled
++        .features
++        .contains(&VkFeature::RasterizationOrderColorAttachmentAccess)
++    {
++        return None;
++    }
++    plane_opaque_destination(pf, b)
++}
++
+ /// Whether `f` is a blend factor shader-emulated extended-range blending evaluates in the
+ /// fragment shader (every factor reading only source or destination channels, no blend-constant
+ /// push field or second dual-source output).
+@@ -566,6 +605,7 @@ pub(crate) fn extended_blend_for(
+             lanes: None,
+         }));
+     }
++    let b = fixed_plane_opaque_destination(pf, &b, p).unwrap_or(b);
+     let (reads, [rgb_op, alpha_op]) = reads(pf, &b, first_alpha).ok_or_else(refused)?;
+     let synthesized = reads.iter().any(|r| matches!(r, Read::Synthesized(..)));
+     let factor = |r: Read| match r {
+diff --git a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
+index 564ebcf796019b3cd8fab4e64785077f910ddc50..adfb34a906867a022ea47ddbb3ae29276b6735e2 100644
+--- a/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
++++ b/crates/metal2vulkan/src/pipeline/extended_blend/tests.rs
+@@ -218,6 +218,51 @@ fn two_plane(src: BlendFactor, dst: BlendFactor, op: BlendOperation) -> ColorAtt
+     c
+ }
+ 
++#[test]
++fn opaque_destination_changes_only_weighed_two_plane_rgb_factors() {
++    use BlendFactor as F;
++    use BlendOperation as O;
++    let pf = PixelFormat::RGB10A82PXR10;
++    let unordered = crate::pipeline::testing::profile("moltenvk-m3").expect("profile");
++    let ordered = crate::pipeline::testing::profile("lavapipe").expect("profile");
++    for (src, dst, rgb) in [
++        (
++            F::OneMinusDestinationAlpha,
++            F::OneMinusSourceAlpha,
++            (F::Zero, F::OneMinusSourceAlpha),
++        ),
++        (
++            F::SourceAlpha,
++            F::DestinationAlpha,
++            (F::SourceAlpha, F::One),
++        ),
++        (
++            F::DestinationAlpha,
++            F::OneMinusDestinationAlpha,
++            (F::One, F::Zero),
++        ),
++    ] {
++        let b = ExtendedUnormBlend::of(&two_plane(src, dst, O::Add));
++        let fixed = fixed_plane_opaque_destination(pf, &b, &unordered).expect("opaque");
++        assert_eq!((fixed.source_rgb, fixed.destination_rgb), rgb);
++        assert_eq!((fixed.source_alpha, fixed.destination_alpha), (src, dst));
++        assert_eq!(fixed_plane_opaque_destination(pf, &b, &ordered), None);
++        assert_eq!(plane_opaque_destination(PixelFormat::BGRA10XR, &b), None);
++    }
++    for c in [
++        two_plane(F::DestinationAlpha, F::One, O::Min),
++        two_plane(F::DestinationAlpha, F::One, O::ReverseSubtract),
++        two_plane(F::SourceAlphaSaturated, F::DestinationAlpha, O::Add),
++        two_plane(F::DestinationAlpha, F::DestinationColor, O::Add),
++        two_plane(F::One, F::OneMinusSourceAlpha, O::Add),
++    ] {
++        assert_eq!(
++            plane_opaque_destination(pf, &ExtendedUnormBlend::of(&c)),
++            None
++        );
++    }
++}
++
+ /// `RGB10A8_2P_XR10`'s color plane blends as `BGR10_XR`'s where its destination factors read the
+ /// source's alpha (`SRC_ALPHA` from the first output, no second output), one or zero, its alpha
+ /// bits blended to zeros; a destination alpha, the source color as a destination factor and a
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs b/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
+index 7fc9fcea40457bbcd0aee496a9803f1254b2c855..9cd05e23860886b2fc49be208fb6a68bb341f23c 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/blended_pipelines.rs
+@@ -16,7 +16,7 @@
+ //!   alpha (destination-over, source-in, source-out, source-atop, xor) is refused
+ //!   `NotImplemented(Format)`, and so is one whose `SRC1` factors a device without `dualSrcBlend`
+ //!   lacks, naming the feature. The floor does not require `R16G16B16A16_UNORM` as a blended color
+-//!   attachment, so on its description a covered blend is refused naming those two usages
++//!   attachment, so with dual-source blending a covered blend is refused naming both usages
+ //!   ([`floor_lacks_the_image`]), and is made on the floor's description with them.
+ //! - A written blended `BGRA10_XR_sRGB` attachment is refused `NotImplemented(Format)`: Metal's
+ //!   tile holds the attachment as `half` through the pass, which the raw codes it holds do not keep
+@@ -52,13 +52,22 @@ const VENUES: [&str; 4] = [
+ /// The formats a wide-gamut layer asks for.
+ const FORMATS: [PixelFormat; 2] = [PixelFormat::BGRA10XR, PixelFormat::BGRA10XRSRGB];
+ 
+-/// The device of committed profile `stem`.
+-fn device(stem: &str) -> Device {
++fn description(stem: &str) -> DeviceDescription {
+     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+         .join("../metal2vulkan-validation/profiles")
+         .join(format!("{stem}.json"));
+     let text = std::fs::read_to_string(path).expect("profile");
+-    let desc = DeviceDescription::from_khronos_json(&text, None).expect("description");
++    DeviceDescription::from_khronos_json(&text, None).expect("description")
++}
++
++fn device(stem: &str) -> Device {
++    Device::from_queries(description(stem)).expect("device")
++}
++
++/// Supply the dual-source factors so the blend reaches the attachment format check.
++fn with_dual_source(mut desc: DeviceDescription) -> Device {
++    desc.features.insert(crate::device::requirements::VkFeature::DualSrcBlend);
++    desc.limits.max_fragment_dual_src_attachments = 1;
+     Device::from_queries(desc).expect("device")
+ }
+ 
+@@ -176,8 +185,8 @@ fn with_the_unorm_image(mut desc: DeviceDescription) -> DeviceDescription {
+ /// mask of every channel and of none alike, a `BGRA10_XR` one is made where the blend is covered,
+ /// with Vulkan's source factors one and the destination factors read as Metal's (`SRC1` where they
+ /// read the source), and refused where its factors read the destination's alpha; a
+-/// `BGRA10_XR_sRGB` one is refused. On the floor's description a covered blend is refused naming
+-/// the image it lacks ([`floor_lacks_the_image`]).
++/// `BGRA10_XR_sRGB` one is refused. On the floor with dual-source blending a covered blend is refused
++/// naming the image it lacks ([`floor_lacks_the_image`]).
+ #[test]
+ fn wide_gamut_client_pipelines_blend_the_codes_or_are_refused() {
+     let Some(library) = library() else {
+@@ -234,7 +243,10 @@ fn wide_gamut_client_pipelines_blend_the_codes_or_are_refused() {
+     ];
+     let (mut made_count, mut refused_count, mut floor_count) = (0, 0, 0);
+     for stem in VENUES.into_iter().chain(["runtime-floor"]) {
+-        let dev = device(stem);
++        let dev = match stem {
++            "runtime-floor" => with_dual_source(description(stem)),
++            _ => device(stem),
++        };
+         for pf in FORMATS {
+             for (name, factors, codes) in blends {
+                 for mask in [ColorWriteMask::ALL, ColorWriteMask::NONE] {
+@@ -436,20 +448,11 @@ fn the_floor_blends_bgra10_xr_codes_and_refuses_its_twin() {
+     ];
+     let plus = [F::One; 4];
+     let stem = "runtime-floor";
+-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+-        .join("../metal2vulkan-validation/profiles")
+-        .join(format!("{stem}.json"));
+-    let text = std::fs::read_to_string(path).expect("profile");
+-    let floor = DeviceDescription::from_khronos_json(&text, None).expect("description");
+-    let mut image_floor = floor.clone();
+-    image_floor.features.insert(VkFeature::DualSrcBlend);
+-    image_floor.limits.max_fragment_dual_src_attachments = 1;
+-    let image_floor = Device::from_queries(image_floor).expect("device");
+-    let mut desc = with_the_unorm_image(floor);
++    let floor = description(stem);
++    let image_floor = with_dual_source(floor.clone());
++    let desc = with_the_unorm_image(floor);
+     let single = Device::from_queries(desc.clone()).expect("device");
+-    desc.features.insert(VkFeature::DualSrcBlend);
+-    desc.limits.max_fragment_dual_src_attachments = 1;
+-    let paired = Device::from_queries(desc).expect("device");
++    let paired = with_dual_source(desc);
+     let compile = |dev: &Device, pf: PixelFormat, factors: [F; 4], fill: Option<&str>| {
+         let mut d = RenderPipelineDescriptor::new(function("rt6_fill_vertex"));
+         d.fragment = fill.map(function);
+diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+index dba9a5ec9c7e3cf32d8da02df5584d14bdc5efe0..4754f7ee2767efaa7a7c46c124136d918ab1876d 100644
+--- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
++++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
+@@ -223,9 +223,10 @@ fn fragment_outputs_to_extended_range_targets_write_raw_texels() {
+ /// `BGR10_XR`'s alpha bits written as ones, and `RGB10A8_2P_XR10`'s color plane from its first
+ /// output's alpha lane, its alpha bits blended to zeros, its alpha plane blending Metal's alpha
+ /// equation in red; a blend reading `BGRA10_XR`'s destination alpha is refused
+-/// `NotImplemented(Format)`, and `RGB10A8_2P_XR10`'s naming `FormatCause::TwoPlaneBlend`.
++/// `NotImplemented(Format)`, and on ordered devices `RGB10A8_2P_XR10` needs both plane inputs.
+ #[test]
+ fn fragment_outputs_to_unorm_targets_write_codes() {
++    use crate::device::requirements::VkFeature;
+     use crate::metal::BlendFactor as F;
+     use crate::pipeline::lower_inputs::{ExtendedUnormBlend, ExtendedUnormColor, FactorLane};
+     use vk::BlendFactor as V;
+@@ -330,7 +331,12 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                     c.destination_alpha_blend_factor = factors[1];
+                     let inputs = fragment_inputs(&r, &p);
+                     let compiled = compile_with(&bc, entry, &p, &inputs);
+-                    if (four || planes) && name == "destination-over" {
++                    let opaque = planes
++                        && name == "destination-over"
++                        && !p.fields().enabled.features.contains(
++                            &VkFeature::RasterizationOrderColorAttachmentAccess,
++                        );
++                    if (four || planes) && name == "destination-over" && !opaque {
+                         let e = compiled.expect_err("refused");
+                         assert!(is_format_refusal(&e), "{what}: {e:?}");
+                         if planes {
+@@ -343,7 +349,11 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                         continue;
+                     }
+                     let f = compiled.unwrap_or_else(|e| panic!("{what}: {e}"));
+-                    let blend = ExtendedUnormBlend::of(r.color_attachments[0].as_ref().unwrap());
++                    let mut blend =
++                        ExtendedUnormBlend::of(r.color_attachments[0].as_ref().unwrap());
++                    if opaque {
++                        blend.source_rgb = F::Zero;
++                    }
+                     assert_eq!(
+                         f.interface.io.extended_unorm_colors,
+                         BTreeMap::from([(
+@@ -365,6 +375,7 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                         ),
+                         // The color plane reads the source alpha from the first output's alpha
+                         // lane, its alpha bits blended to zeros.
++                        (false, true, "destination-over") => (V::ONE, None),
+                         (false, true, _) => (V::ONE_MINUS_SRC_ALPHA, None),
+                         (false, false, "over") => (
+                             V::ONE_MINUS_SRC1_ALPHA,
+@@ -381,7 +392,11 @@ fn fragment_outputs_to_unorm_targets_write_codes() {
+                         let pb = plane.blend.expect("the alpha plane's blend");
+                         assert_eq!(
+                             (pb.src_color, pb.dst_color, pb.color_op),
+-                            (V::ONE, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD),
++                            if opaque {
++                                (V::ONE_MINUS_DST_COLOR, V::ONE, vk::BlendOp::ADD)
++                            } else {
++                                (V::ONE, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD)
++                            },
+                             "{what}"
+                         );
+                     }
+@@ -738,8 +753,8 @@ fn unmodelled_extended_range_targets_are_refused() {
+ /// keeps, attachment 0's blended by Metal's alpha equation under premultiplied source-over and
+ /// attachment 2's unblended, and both modules pass L3. Refused, typed: more than one raster sample
+ /// (`FormatCause::TwoPlaneSamples`, at link), a plane past the device's `maxColorAttachments` (an
+-/// `RGB10A8_2P_XR10` attachment at the last index, at link), and a blend reading the destination
+-/// alpha (destination-over, `FormatCause::TwoPlaneBlend`, in the lowering).
++/// `RGB10A8_2P_XR10` attachment at the last index, at link), and a saturated source alpha
++/// (`FormatCause::TwoPlaneBlend`, in the lowering).
+ #[test]
+ fn two_plane_targets_render_their_alpha_planes_past_the_last_attachment() {
+     use crate::device::requirements::VkLimit;
+@@ -871,9 +886,9 @@ fn two_plane_targets_render_their_alpha_planes_past_the_last_attachment() {
+             ),
+             other => panic!("{stem}: a plane past the attachments: {other:?}"),
+         }
+-        // Destination-over reads the destination alpha, which the alpha plane holds.
++        // Saturated source alpha needs the actual destination alpha.
+         let mut under = r.clone();
+-        under.color_attachments[0] = Some(blended([F::OneMinusDestinationAlpha, F::One]));
++        under.color_attachments[0] = Some(blended([F::SourceAlphaSaturated, F::One]));
+         let e = compile_with(&groups, "cg_five", &p, &inputs(&under, &p)).expect_err(stem);
+         assert!(is_cause(&e, FormatCause::TwoPlaneBlend), "{stem}: {e}");
+     }
+@@ -889,7 +904,7 @@ fn two_plane_targets_render_their_alpha_planes_past_the_last_attachment() {
+ /// Paths without that ordering guarantee — dynamic rendering / feedback-loop paths with empty
+ /// `input_attachments`, devices lacking `RasterizationOrderColorAttachmentAccess`, arrayed
+ /// fetches, or alpha planes past `IN_PLACE_COLORS` — refuse shader blending. Devices lacking
+-/// the feature can still multiply or screen a two-plane target using fixed-function blending.
++/// the feature can still multiply, screen or take the destination alpha as 1 in RGB factors.
+ #[test]
+ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+     use crate::device::requirements::VkFeature;
+@@ -950,6 +965,14 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+             true,
+             (V::ONE_MINUS_DST_COLOR, V::ONE_MINUS_SRC_COLOR, vk::BlendOp::ADD),
+         ),
++        (
++            "destination-color",
++            F::DestinationColor,
++            F::One,
++            O::Add,
++            false,
++            (V::DST_COLOR, V::ONE, vk::BlendOp::ADD),
++        ),
+         (
+             "source-alpha-saturated",
+             F::SourceAlphaSaturated,
+@@ -996,6 +1019,9 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+         let f = compile_with(&bc, "rt6_fill_rgba16float", &ordered, &inputs)
+             .unwrap_or_else(|e| panic!("ordered {name}: {e}"));
+         assert_eq!(f.interface.in_place_colors, [0u32], "ordered {name}");
++        assert!(!f
++            .precision
++            .contains(&PrecisionNote::TwoPlaneOpaqueDestination));
+         assert!(
+             !f.interface.push.fields.iter().any(|p| matches!(
+                 p.field,
+@@ -1143,22 +1169,42 @@ fn uncovered_two_plane_and_bgr10_blends_require_ordered_input_attachments() {
+             false,
+             &unordered,
+         );
+-        if name == "multiply" || name == "screen" {
++        let fixed = match name {
++            "multiply" | "screen" => Some((V::SRC_ALPHA, V::ONE_MINUS_SRC_COLOR)),
++            "destination-over" => Some((V::ONE, V::ONE)),
++            "source-atop" | "xor" => Some((V::ONE, V::ONE_MINUS_SRC_ALPHA)),
++            _ => None,
++        };
++        if let Some(expected) = fixed {
+             inputs.input_attachments.clear();
+             let v = compile(&bc, "rt6_fill_vertex", &unordered).expect("vertex");
+             let f = compile_with(&bc, "rt6_fill_rgba16float", &unordered, &inputs)
+                 .unwrap_or_else(|e| panic!("fixed-function {name}: {e:?}"));
+             assert!(f.interface.in_place_colors.is_empty());
+-            assert!(f
+-                .precision
+-                .contains(&PrecisionNote::ExtendedRangeBlendWindow));
++            assert_eq!(
++                f.precision
++                    .contains(&PrecisionNote::ExtendedRangeBlendWindow),
++                matches!(name, "multiply" | "screen" | "source-atop"),
++                "{name}"
++            );
++            assert_eq!(
++                f.precision
++                    .contains(&PrecisionNote::TwoPlaneOpaqueDestination),
++                matches!(name, "destination-over" | "source-atop" | "xor"),
++                "{name}"
++            );
++            if name == "xor" {
++                let b = f.interface.io.extended_unorm_colors[&0].blend.unwrap();
++                assert_eq!(
++                    (b.source_rgb, b.destination_rgb),
++                    (F::Zero, F::OneMinusSourceAlpha)
++                );
++                assert_eq!((b.source_alpha, b.destination_alpha), (src, dst));
++            }
+             let l = link(&[&v, &f], &render(&r), &unordered).expect("fixed-function link");
+             let states = &l.graphics.as_ref().unwrap().color_attachments;
+             let rgb = states[0].unwrap().blend.unwrap();
+-            assert_eq!(
+-                (rgb.src_color, rgb.dst_color),
+-                (V::SRC_ALPHA, V::ONE_MINUS_SRC_COLOR)
+-            );
++            assert_eq!((rgb.src_color, rgb.dst_color), expected);
+             assert_eq!((rgb.src_alpha, rgb.dst_alpha), (V::ZERO, V::ZERO));
+             let alpha = states[1].unwrap().blend.unwrap();
+             assert_eq!((alpha.src_color, alpha.dst_color), (plane.0, plane.1));
+diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
+index 68586dee52c26e808944f904c0b2fbcd372dda0a..9e2f2acb427546ca05a919a3b108b88443cb567c 100644
+--- a/crates/metal2vulkan/tests/api_signatures.tsv
++++ b/crates/metal2vulkan/tests/api_signatures.tsv
+@@ -8901,6 +8901,7 @@ variant	metal2vulkan-runtime::PrecisionNote::TessellationFactorScale	Tessellatio
+ variant	metal2vulkan-runtime::PrecisionNote::TessellationFractionalSpacing	TessellationFractionalSpacing
+ variant	metal2vulkan-runtime::PrecisionNote::TessellationTriangleOrder	TessellationTriangleOrder
+ variant	metal2vulkan-runtime::PrecisionNote::TessellationWinding	TessellationWinding
++variant	metal2vulkan-runtime::PrecisionNote::TwoPlaneOpaqueDestination	TwoPlaneOpaqueDestination
+ variant	metal2vulkan-runtime::PrecisionNote::UndefinedFetchInHelpers	UndefinedFetchInHelpers
+ variant	metal2vulkan-runtime::PrecisionNote::UnmeasuredGroupSpeculation	UnmeasuredGroupSpeculation
+ variant	metal2vulkan-runtime::PrecisionNote::UnorderedFetchWithinDraw	UnorderedFetchWithinDraw
+@@ -10368,6 +10369,7 @@ variant	metal2vulkan::pipeline::PrecisionNote::TessellationFactorScale	Tessellat
+ variant	metal2vulkan::pipeline::PrecisionNote::TessellationFractionalSpacing	TessellationFractionalSpacing
+ variant	metal2vulkan::pipeline::PrecisionNote::TessellationTriangleOrder	TessellationTriangleOrder
+ variant	metal2vulkan::pipeline::PrecisionNote::TessellationWinding	TessellationWinding
++variant	metal2vulkan::pipeline::PrecisionNote::TwoPlaneOpaqueDestination	TwoPlaneOpaqueDestination
+ variant	metal2vulkan::pipeline::PrecisionNote::UndefinedFetchInHelpers	UndefinedFetchInHelpers
+ variant	metal2vulkan::pipeline::PrecisionNote::UnmeasuredGroupSpeculation	UnmeasuredGroupSpeculation
+ variant	metal2vulkan::pipeline::PrecisionNote::UnorderedFetchWithinDraw	UnorderedFetchWithinDraw
+diff --git a/docs/API.md b/docs/API.md
+index 6629a67ee877a876007399f35277ea6a9a48c0d8..af0a36ee4a96aaa843e39f51153da4457181bde8 100644
+--- a/docs/API.md
++++ b/docs/API.md
+@@ -1106,14 +1106,18 @@ Where Metal's rules differ from Vulkan's, the pipeline gives Metal's answer:
+   mask and applies the alpha equation separately. For RGB screen (`One`, `OneMinusSourceColor`,
+   `Add`) without that access, the first output carries the source clamped to `[0, 1]` and, in its
+   alpha lane, the code scale `894 / 1023`, so `SRC_ALPHA` and `ONE_MINUS_SRC_COLOR` give Metal's
+-  `s + (1 - s) d` in codes. A blend that needs the source's alpha reads it from
++  `s + (1 - s) d` in codes. Without ordered access, the color plane takes
++  `DestinationAlpha` as `One` and `OneMinusDestinationAlpha` as `Zero` in either RGB factor
++  when it can blend the result (`PrecisionNote::TwoPlaneOpaqueDestination`). With ordered
++  access, the shader reads the actual destination alpha when both plane inputs are available.
++  A blend that needs the source's alpha reads it from
+   the first output's alpha lane (`SRC_ALPHA`: Vulkan takes no dual-source factor past color
+   attachment 0) and blends the two top bits to zeros, with the notes above; the alpha plane blends
+   Metal's alpha equation natively in red, a factor of the source's or the destination's colour
+   reading its alpha and the blend colour's its alpha (`CONSTANT_ALPHA`), its byte rounded at every
+-  draw (`PrecisionNote::ExtendedRangeBlend`). Refused at the attachment: a blend whose color terms
+-  read the destination alpha (a factor of it, or the saturated source alpha), the source's colour
+-  as a destination factor outside that screen, the destination colour outside that multiply, the blend colour,
++  draw (`PrecisionNote::ExtendedRangeBlend`). Where ordered shader blending is unavailable,
++  the remaining refusals include saturated source alpha, the source's colour as a destination
++  factor outside that screen, the destination colour outside that multiply, the blend colour,
+   a second output, or reverse subtraction (`Unsupported{Format}` naming
+   `FormatCause::TwoPlaneBlend`); a pipeline of more than one raster sample
+   (`FormatCause::TwoPlaneSamples`); and a plane past the device's
+@@ -2499,6 +2503,10 @@ category, and says what makes an operation carry the note and what may differ. E
+   lavapipe's replay's to within 11 of 32,768; the conformance ledger's rows). Straight alpha-over, a
+   source factor of zero, a minimum and a maximum hold by construction, and premultiplied
+   source-over of a premultiplied extended-range source stays inside the window.
++- `metal2vulkan-degrade-two-plane-opaque-destination` (precision).
++  `PrecisionNote::TwoPlaneOpaqueDestination` records an `RGB10A8_2P_XR10` color plane blending
++  as if the destination alpha were 1. The RGB factors match Metal's on opaque destinations
++  and can differ below alpha 1. The alpha plane uses Metal's original factors.
+ - `metal2vulkan-degrade-extended-range-fetch` (precision). `PrecisionNote::ExtendedRangeFetch`: A
+   fragment function reads (`[[color(n)]]`) a `BGR10_XR`, `BGRA10_XR` or `RGB10A8_2P_XR10` color
+   attachment. The read decodes the code the attachment's image holds and rounds its value to

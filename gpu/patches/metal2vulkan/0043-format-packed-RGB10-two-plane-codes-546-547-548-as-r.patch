@@ -1,23 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Everett <everettjf@live.com>
 Date: Mon, 14 Dec 2026 09:31:27 -0800
-Subject: [PATCH] format: RGB10_420_2P_PACKED (546) as a refused-pass YCbCr
- format
+Subject: [PATCH] format: packed RGB10 two-plane codes (546, 547, 548) as
+ refused-pass YCbCr formats
 
-Map MTLPixelFormatRGB10_420_2P_PACKED to the existing YCbCrPassRefused
-representation instead of NotImplemented, so pipelines that name it (Core
-Animation's fragmentTransformYUV) can be created; texture and render use
-of the format stays refused.
+On the Mac host, map MTLPixelFormatRGB10_420_2P_PACKED, _422_2P_PACKED and
+_444_2P_PACKED to the existing YCbCrPassRefused representation instead of
+NotImplemented, so pipelines that name them (Core Animation's
+fragmentTransformYUV) can be created; texture and render use of the
+formats stays refused. backboardd ends ("Metal failed to build render
+pipeline") when the 4:2:2 one is refused, and all of iOS restarts with it.
 
 Upstream-Status: Pending
 Signed-off-by: Everett <everettjf@live.com>
 ---
- crates/metal2vulkan/src/metal/format/mod.rs   | 18 +++++++--
- crates/metal2vulkan/src/metal/format/tests.rs | 39 ++++++++++++++++++-
- 2 files changed, 52 insertions(+), 5 deletions(-)
+ crates/metal2vulkan/src/metal/format/mod.rs   | 26 ++++++++--
+ crates/metal2vulkan/src/metal/format/tests.rs | 49 ++++++++++++++++++-
+ 2 files changed, 70 insertions(+), 5 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/metal/format/mod.rs b/crates/metal2vulkan/src/metal/format/mod.rs
-index bdfdb9da5e30610715771a7433b24f7385de29a5..f1da52111e1433d146fcd64c4eb5eef696b8ee7b 100644
+index bdfdb9da5e30610715771a7433b24f7385de29a5..e46f5a2e92a44eaec5d1ec61762de9fb75489ccd 100644
 --- a/crates/metal2vulkan/src/metal/format/mod.rs
 +++ b/crates/metal2vulkan/src/metal/format/mod.rs
 @@ -943,6 +943,14 @@ fn ycbcr_repr(pf: PixelFormat) -> Repr {
@@ -49,20 +51,28 @@ index bdfdb9da5e30610715771a7433b24f7385de29a5..f1da52111e1433d146fcd64c4eb5eef6
  /// the pass (an Apple M4 under macOS 27.0.1, a clear and a draw of each over its packed surface, 16
  /// x 8, plain; the consumer's runs of the same probe on an Apple M3 Max under macOS 26.7): the
  /// command buffer ends in an error, `Hang` in most runs and `InnocentVictim` in the rest, which
-@@ -2147,6 +2154,11 @@ pub fn ycbcr_renders(pf: PixelFormat) -> bool {
+@@ -2147,6 +2154,19 @@ pub fn ycbcr_renders(pf: PixelFormat) -> bool {
  /// such failure in a process has Metal ignore the queue's later command buffers. No rule gives
  /// those bytes or that code, so no exact form exists: the runtime's refusal is its gap.
  pub fn ycbcr_pass_refused(pf: PixelFormat) -> bool {
-+    // On the Mac host also compile the 4:2:0 code variant (546) requested by
-+    // fragmentTransformYUV. Only the attachment is modelled, not its texture.
-+    if cfg!(target_os = "macos") && pf == PixelFormat::RGB104202PPACKED {
++    // On the Mac host also compile the packed code variants (546, 547, 548) that Core
++    // Animation's fragmentTransformYUV is asked for: backboardd ends when one is refused.
++    // Only the attachment is modelled, not its texture.
++    if cfg!(target_os = "macos")
++        && matches!(
++            pf,
++            PixelFormat::RGB104202PPACKED
++                | PixelFormat::RGB104222PPACKED
++                | PixelFormat::RGB104442PPACKED
++        )
++    {
 +        return true;
 +    }
      // Held: read converted or through the sRGB curve (`bind::YCbCrCodes::of`).
      ycbcr_format(pf)
          .is_some_and(|f| f.packed && f.bits == 10 && crate::bind::YCbCrCodes::of(f).is_some())
 diff --git a/crates/metal2vulkan/src/metal/format/tests.rs b/crates/metal2vulkan/src/metal/format/tests.rs
-index ab0bef8bb25ba96a4c7271e162fc41e9aa36bff8..3ff7cbb9d9b92bf88f1efccf0865ef99f4b9431e 100644
+index ab0bef8bb25ba96a4c7271e162fc41e9aa36bff8..d28e70d514526d9a64924162989130e7c97f0e09 100644
 --- a/crates/metal2vulkan/src/metal/format/tests.rs
 +++ b/crates/metal2vulkan/src/metal/format/tests.rs
 @@ -90,7 +90,11 @@ fn refused_formats_are_exactly_the_documented_set() {
@@ -72,7 +82,7 @@ index ab0bef8bb25ba96a4c7271e162fc41e9aa36bff8..3ff7cbb9d9b92bf88f1efccf0865ef99
 -    assert_eq!(count("not_implemented"), 45 + 3 + 40 - 2, "{refused:?}");
 +    assert_eq!(
 +        count("not_implemented"),
-+        45 + 3 + 40 - 2 - usize::from(cfg!(target_os = "macos")),
++        45 + 3 + 40 - 2 - 3 * usize::from(cfg!(target_os = "macos")),
 +        "{refused:?}"
 +    );
      assert!(refused["not_implemented"].iter().all(|&pf| {
@@ -89,14 +99,20 @@ index ab0bef8bb25ba96a4c7271e162fc41e9aa36bff8..3ff7cbb9d9b92bf88f1efccf0865ef99
              // An RGBX format's bytes are its RGBA twin's, which converts in the shader.
              FormatEmulation::XChannel => assert!(x_channel(pf), "{pf:?}"),
              // A bfloat format's codes are held raw, as an extended-range format's are.
-@@ -2088,6 +2096,31 @@ fn out_of_bounds_alpha_follows_the_measured_formats() {
+@@ -2088,6 +2096,37 @@ fn out_of_bounds_alpha_follows_the_measured_formats() {
      }
  }
  
 +#[test]
-+fn packed_rgb10_420_is_only_a_pipeline_attachment_on_mac() {
-+    let pf = PixelFormat::RGB104202PPACKED;
-+    for (stem, dev) in committed_devices() {
++fn packed_rgb10_codes_are_only_pipeline_attachments_on_mac() {
++    for (pf, (stem, dev)) in [
++        PixelFormat::RGB104202PPACKED,
++        PixelFormat::RGB104222PPACKED,
++        PixelFormat::RGB104442PPACKED,
++    ]
++    .into_iter()
++    .flat_map(|pf| committed_devices().into_iter().map(move |d| (pf, d)))
++    {
 +        let mapping = |u| vk_format(pf, &usages(&[u]), dev.profile());
 +        for u in [
 +            FormatUsage::SampledImage,
@@ -121,7 +137,7 @@ index ab0bef8bb25ba96a4c7271e162fc41e9aa36bff8..3ff7cbb9d9b92bf88f1efccf0865ef99
  /// `imageblock_sample_length` answers what Metal answered for each measured list of color
  /// formats on an M3 Max and an M4: texels in index order at their component's alignment, unrounded;
  /// unset and `Invalid` formats take no room.
-@@ -2340,7 +2373,9 @@ fn a_pass_renders_only_the_ycbcr_formats_whose_store_is_matched() {
+@@ -2340,7 +2379,13 @@ fn a_pass_renders_only_the_ycbcr_formats_whose_store_is_matched() {
              P::YCBCR104442PPACKED,
              P::YCBCR104202PPACKEDSRGB,
              P::YCBCR104222PPACKEDSRGB,
@@ -129,6 +145,10 @@ index ab0bef8bb25ba96a4c7271e162fc41e9aa36bff8..3ff7cbb9d9b92bf88f1efccf0865ef99
 +            P::YCBCR104442PPACKEDSRGB,
 +            #[cfg(target_os = "macos")]
 +            P::RGB104202PPACKED,
++            #[cfg(target_os = "macos")]
++            P::RGB104222PPACKED,
++            #[cfg(target_os = "macos")]
++            P::RGB104442PPACKED,
          ]
      );
      for (stem, dev) in committed_devices() {
