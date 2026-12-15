@@ -348,7 +348,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 M1–M4 完成后的方向（2026-12-13 定）。
 
-**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定）：0.3 装 App 好用，0.4 Metal 直连，0.5 插件加载；越狱生态再往后。0.4 工作量最大，从 0.3 起在分支上并行推进。
+**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定）：0.3 装 App 好用，0.4 Metal 直连，0.5 插件加载（roothide 方式）；包管理再往后。0.4 工作量最大，从 0.3 起在分支上并行推进。
 
 顺序：
 
@@ -431,31 +431,44 @@ IPA 安装在 0.0.3 已经打通（拖入窗口、Command-O、Finder 打开、�
 - [ ] 发布时 Metal 为默认，Vulkan 保留一个小版本作备用，之后连同 Mesa、KosmicKrisp、Vulkan loader 一起删掉。
 - 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
 
-### 0.5 插件加载（学习用途）
+### 0.5 插件加载（学习用途，roothide 方式）
 
-原定 0.2.0，2026-12-14 定为 0.5：它复用 0.3 加固过的安装通道和 `idroid-installd`。
+原定 0.2.0，2026-12-14 定为 0.5：它复用 0.3 加固过的安装通道和 `idroid-installd`。同日定为照 [roothide](https://github.com/roothide/Developer) 的方式做，不用 `/var/jb`。
 
-这里不需要越狱：内核是自己的，没有要攻破的东西，只需要一个加载机制。
+这里不需要越狱：内核是自己的，没有要攻破的东西。真机上的 roothide（Dopamine-roothide、Bootstrap）要靠漏洞或 TrollStore、launchd 注入才能运行，这些我们都不需要也不搬；只取它的目录布局、路径约定和按 App 开启的做法。
 
-- [ ] 用 `ikernel` 的 `--guest-env` 给指定进程注入动态库（`DYLD_INSERT_LIBRARIES`），临时签名即可。
-- [ ] 最小加载器：按 App 标识符过滤，从固定目录加载插件，约定一个简单的 hook 写法。
+roothide 与 rootless（#1381 的 `/var/jb`）的区别：
+
+- 越狱根目录（jbroot）不在固定的 `/var/jb`，而是一个随机命名的目录。
+- 依赖库经 `@loader_path/.jbroot/...` 符号链接来链接；代码用 libroothide 的 `jbroot()`、`rootfs()` 访问越狱文件。
+- bootstrap 的命令行工具以 jbroot 为根，原系统经 jbroot 里的 `rootfs` 链接访问。
+- 插件按 App 开启，没开启的 App 看到的是原厂系统。
+
+我们比真机多一层：ikernel 自己做路径解析（`kernel/path.cpp`），可以让 jbroot 只对开启了插件的进程可见，其他进程连这个目录都看不到，不必靠 hook 隐藏。
+
 - [x] 验证原理（2026-12-13）：`ikernel` 已替 AMFI 回答 dyld"全部允许"（`kernel/bsd.cpp` 的 `__mac_syscall` AMFI 90），`--only Calculator --guest-env DYLD_INSERT_LIBRARIES=...` 把一个临时签名的测试库注入了系统计算器，构造函数成功执行。
-- [ ] 两三个教学示例：改状态栏文字、拦截一个方法并打日志、给某个 App 加一个按钮。
-- [ ] 默认关闭，用户明确打开才注入（参数或开关文件）；只对被注入的进程放宽 `csops` 报的签名状态，其他进程不变。
-- [ ] 安全模式：SpringBoard 带着插件连续崩溃时自动停用注入，并告诉用户是哪个插件。
-- [ ] 安装入口：插件也能拖进 mac-panel 窗口安装，复用 IPA 的安装通道；装完不必重启 iOS。
-- [ ] 从 #1381 取与越狱无关的部分：内核的 `LOCAL_PEERPID`（installd 核实调用者）、安全模式的做法。
-- 参考：上游 [tiann/iDroid#1381](https://github.com/tiann/iDroid/pull/1381)（未合并）把整套越狱生态搬进 iDroid：Procursus rootless bootstrap（`/var/jb`，dpkg/apt）、Sileo 包管理器、ElleKit 注入，Sileo 的特权操作经套接字交给 `idroid-installd` 代办（`LOCAL_PEERPID` 验证调用者），内核支持 `#!` 脚本，连续崩溃进安全模式。原理与本节相同，规模大得多；上面"默认关闭""只放宽被注入进程""安全模式"三点借鉴自它。
+- [ ] arm64e：roothide 的包都是 arm64e。确认 libkrun 虚拟机里 PAuth 的状态（Docker 时没有暴露，`fwprep` 走 `-nopauth`），专门测一个 arm64e 插件能否加载。
+- [ ] jbroot：用户打开插件功能时才创建，随机命名；ikernel 只对开启插件的进程显示它（及 `.jbroot` 链接）。关掉后不留痕迹。
+- [ ] 运行库：libroothide（`jbroot()`、`rootfs()`）与 roothide 版 ElleKit（注入和 hook），在构建或首次打开时下载。
+- [ ] 注入：ikernel 按 App 标识符给开启的进程加载 ElleKit，再由它加载该 App 的插件；只对这些进程放宽 `csops` 报的签名状态，其他进程不变。
+- [ ] Mac App 里按 App 开关插件；默认全部关闭。
+- [ ] 安全模式：SpringBoard 带着插件连续崩溃时自动停用注入，并告诉用户是哪个插件（借鉴 #1381）。
+- [ ] 安装入口：`.deb`（roothide 包）或 dylib 拖进窗口安装，复用 0.3 的安装通道；装完不必重启 iOS。
+- [ ] 两三个教学示例，用 roothide 的 theos（`THEOS_PACKAGE_SCHEME=roothide`）或其 Xcode devkit 编写：改状态栏文字、拦截一个方法并打日志、给某个 App 加一个按钮。面向 iOS 15–17 的旧插件大多 hook 了 SpringBoard 内部类，在 iOS 27 上会失效，示例用我们自己写的。
+- [ ] 从 #1381 取与 `/var/jb` 无关的部分：内核的 `LOCAL_PEERPID`（installd 核实调用者）、安全模式的做法。
+- 许可证（2026-12-14 查）：libroothide、Bootstrap、Dopamine-roothide 是 MIT，roothide 的 ellekit 是 BSD 风格，都与 GPL-3.0 兼容；二进制不进仓库。
+- 参考：上游 [tiann/iDroid#1381](https://github.com/tiann/iDroid/pull/1381)（未合并）用 rootless 方式把整套越狱生态搬进 iDroid：Procursus rootless bootstrap（`/var/jb`，dpkg/apt）、Sileo、ElleKit 注入，Sileo 的特权操作经套接字交给 `idroid-installd` 代办（`LOCAL_PEERPID` 验证调用者），内核支持 `#!` 脚本，连续崩溃进安全模式。
 
-### 之后（待定）：越狱生态兼容
+### 之后（待定）：包管理（roothide 生态）
 
-原定 0.3.0，现排在 0.5 之后。在上面插件加载器之上，评估是否兼容现有越狱生态，让已有的 rootless tweak 和 .deb 包能直接用。
+原定 0.3.0，现排在 0.5 之后。在 0.5 的 jbroot 与注入之上，装上 bootstrap 和包管理器，让 roothide 软件源里的包能直接安装。
 
-- [ ] 许可证审查：Procursus 各包、Sileo、ElleKit 的许可证是否与 GPL-3.0 兼容；只在构建或首次运行时下载，二进制不进仓库。
-- [ ] 跟进上游 #1381 的进展；若上游合并，按需挑选与 Mac 相关的部分（内核的 `LOCAL_PEERPID`、`#!` 脚本执行、`/var/jb` 的文件归属），Android 专用部分不取。
-- [ ] 默认软件源只放开源源，不预置商业 tweak 源。
-- [ ] `/var/jb` 只在用户打开越狱环境后才出现，平时保持原厂环境（#1381 评审里的意见：有些系统 App 会检测越狱）。
-- 边界：只在本环境内使用；不收录针对真机的漏洞利用；不搬运现成的越狱工具，除非其许可证与 GPL-3.0 兼容并注明来源。
+- [ ] bootstrap：Procursus 的 roothide 版（dpkg、apt 和常用命令行工具），装进 jbroot，构建或首次打开时下载。
+- [ ] 包管理器：Sileo 或 Zebra 的 roothide 版。先核对许可证：Sileo 的许可证需确认是否与 GPL-3.0 兼容，不兼容就只在运行时下载、不随包分发，或改用 Zebra。
+- [ ] 特权操作照 #1381 的模式：包管理器经套接字请 `idroid-installd` 代办，`LOCAL_PEERPID` 核实调用者，只允许白名单里的操作；App 的安装、卸载经 0.3 的原子安装。
+- [ ] 内核：`#!` 脚本执行（dpkg 的维护脚本需要）、jbroot 下的文件归属（参考 #1381 与它的后续修正）。
+- [ ] 许可证审查：Procursus 各包逐个核对；默认软件源只放开源源，不预置商业 tweak 源。
+- 边界：只在本环境内使用。jbroot 只对开启的进程可见，用途是隔离，让没开插件的 App 保持原厂环境；不专门做对付 App 越狱检测（银行、游戏反作弊等）的功能。不收录针对真机的漏洞利用；不搬运现成的越狱工具，除非其许可证与 GPL-3.0 兼容并注明来源。
 
 ### 贯穿各版本
 
