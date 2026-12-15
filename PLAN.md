@@ -348,7 +348,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 M1–M4 完成后的方向（2026-12-13 定）。
 
-**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）；插件加载和越狱生态顺延到之后，不再占用 0.2、0.3 的版本号。
+**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定）：0.3 装 App 好用，0.4 Metal 直连，0.5 插件加载；越狱生态再往后。0.4 工作量最大，从 0.3 起在分支上并行推进。
 
 顺序：
 
@@ -408,10 +408,32 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 进程连 GPU 主机慢时重试，不再丢掉 GPU（ScriptWidget 编辑器发黑）（0.2.4）。
 - [x] 墙纸白条：IOSurface 的 bulk attachments 跨进程保留，非预乘图层不再被当成预乘混合（移植上游 [tiann/iDroid#1605](https://github.com/tiann/iDroid/pull/1605)）（0.2.5）。
 - [ ] 余项见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)：相机录制不稳、天气预报（FairPlay 签名，不做）、运动与定位等硬件。
+- [x] 数据盘安全：App 结束时虚拟机随之关机，同一块数据盘不会被两个虚拟机同时使用（0.2.7）；每次启动先检查并修复数据盘（0.2.8）。
+- [ ] 之后的 0.2.x 只修 bug：用 GPU 把 49 个系统 App 重新逐个检查一遍（上面的 App 表还是 0.1.5 用 CPU 时查的）。
 
-### 之后：插件加载（学习用途）
+### 0.3 装 App 好用
 
-原定 0.2.0，顺延到 0.2.x 之后，版本号到时再定。
+IPA 安装在 0.0.3 已经打通（拖入窗口、Command-O、Finder 打开、网页上传），Aidoku、Delta、UTM Remote、ScriptWidget 能用。0.3 补齐兼容性、体验和管理。
+
+- [ ] 兼容性：查清并修 [#1](https://github.com/everettjf/carryseed/issues/1)（解密的微信一打开就在 `brk` 崩溃）；开源 App 与 Flutter App 的兼容表（上游记录过 Flutter 黑屏，tiann/iDroid#341）；App 扩展（小组件、分享扩展）、App Group 和钥匙串权限。
+- [ ] 体验：多个 IPA 排队安装、显示进度；上传前检查 FairPlay 加密（`LC_ENCRYPTION_INFO` 的 `cryptid`），直接说明"App Store 的加密包无法运行"，不再装完才崩；失败时给出具体原因。
+- [ ] 管理：Mac App 的菜单里列出已装的 App，能卸载，能覆盖更新并保留数据。
+- [ ] 原子安装：安装失败时回滚，不留半装的 App；卸载时同时清掉 LaunchServices 里的记录（借鉴 #1381 的做法）。
+- [ ] iOS 正常关机：`idroid-installd` 加一个关机命令，App 退出时让 launchd 按 iOS 自己的流程停掉服务再调 `reboot()`（ikernel 已支持）。现在关机时 iOS 进程是被 Linux 的 TERM 直接结束的，相当于崩溃（0.2.8 的记录）。0.3 本来就要改 installd，一并做。
+- 边界不变：只面向未加密的 IPA；解密工具和绕过手段不进仓库。
+
+### 0.4 Metal 直连
+
+方案、里程碑和风险见 [docs/metal-backend-plan.md](docs/metal-backend-plan.md)：在 reims-vgpu 里新写 `MetalPlatform`，直接调 Mac 的 Metal，取代 metal2vulkan 与 KosmicKrisp 的两次翻译；iOS、协议、ikernel 不变。
+
+- [x] 可行性（2026-12-14）：协议传的就是 Metal 调用和 iOS 的 metallib；reims-vgpu 的核心对一个照着 Metal 定义的 `Platform` trait 泛型；iOS 编译的 metallib 在 macOS 的 Metal 上能直接加载并算对。
+- [ ] M0 基准数据（与 0.3 同时做）、M1 compute 原型（验证 render 等着色器能否加载）、M2 进主屏幕、M3 显示与性能、M4 补齐功能并逐个 App 对比、M5 加固后发布。
+- [ ] 发布时 Metal 为默认，Vulkan 保留一个小版本作备用，之后连同 Mesa、KosmicKrisp、Vulkan loader 一起删掉。
+- 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
+
+### 0.5 插件加载（学习用途）
+
+原定 0.2.0，2026-12-14 定为 0.5：它复用 0.3 加固过的安装通道和 `idroid-installd`。
 
 这里不需要越狱：内核是自己的，没有要攻破的东西，只需要一个加载机制。
 
@@ -422,15 +444,17 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [ ] 默认关闭，用户明确打开才注入（参数或开关文件）；只对被注入的进程放宽 `csops` 报的签名状态，其他进程不变。
 - [ ] 安全模式：SpringBoard 带着插件连续崩溃时自动停用注入，并告诉用户是哪个插件。
 - [ ] 安装入口：插件也能拖进 mac-panel 窗口安装，复用 IPA 的安装通道；装完不必重启 iOS。
+- [ ] 从 #1381 取与越狱无关的部分：内核的 `LOCAL_PEERPID`（installd 核实调用者）、安全模式的做法。
 - 参考：上游 [tiann/iDroid#1381](https://github.com/tiann/iDroid/pull/1381)（未合并）把整套越狱生态搬进 iDroid：Procursus rootless bootstrap（`/var/jb`，dpkg/apt）、Sileo 包管理器、ElleKit 注入，Sileo 的特权操作经套接字交给 `idroid-installd` 代办（`LOCAL_PEERPID` 验证调用者），内核支持 `#!` 脚本，连续崩溃进安全模式。原理与本节相同，规模大得多；上面"默认关闭""只放宽被注入进程""安全模式"三点借鉴自它。
 
 ### 之后（待定）：越狱生态兼容
 
-原定 0.3.0。在上面插件加载器之上，评估是否兼容现有越狱生态，让已有的 rootless tweak 和 .deb 包能直接用。
+原定 0.3.0，现排在 0.5 之后。在上面插件加载器之上，评估是否兼容现有越狱生态，让已有的 rootless tweak 和 .deb 包能直接用。
 
 - [ ] 许可证审查：Procursus 各包、Sileo、ElleKit 的许可证是否与 GPL-3.0 兼容；只在构建或首次运行时下载，二进制不进仓库。
 - [ ] 跟进上游 #1381 的进展；若上游合并，按需挑选与 Mac 相关的部分（内核的 `LOCAL_PEERPID`、`#!` 脚本执行、`/var/jb` 的文件归属），Android 专用部分不取。
 - [ ] 默认软件源只放开源源，不预置商业 tweak 源。
+- [ ] `/var/jb` 只在用户打开越狱环境后才出现，平时保持原厂环境（#1381 评审里的意见：有些系统 App 会检测越狱）。
 - 边界：只在本环境内使用；不收录针对真机的漏洞利用；不搬运现成的越狱工具，除非其许可证与 GPL-3.0 兼容并注明来源。
 
 ### 贯穿各版本
