@@ -21,8 +21,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+#include <sys/event.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -30,6 +35,36 @@ extern char** environ;
 
 #define RAM_BASE "0x80000000"  // libkrun's aarch64 RAM, without firmware
 static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080};
+
+// The VM lasts no longer than the process that started it (Carryseed.app): when that ends, by
+// a crash, a kill or a Force Quit, the guest is asked to shut down (port 27044, as the app asks)
+// and the VM ends at its power-off, or after 15 seconds regardless. A VM left behind would keep
+// DATA open, and the app started again would start a second VM on it: two Linux kernels on one
+// ext4, which ruined a data disk.
+static const char* sockets_dir;
+static pid_t starter;
+static void* watch_starter(void* unused) {
+  int kq = kqueue();
+  struct kevent change;
+  EV_SET(&change, starter, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+  // A starter gone before the watch is set up (or never there) counts as gone.
+  if (kq >= 0 && kevent(kq, &change, 1, NULL, 0, NULL) == 0 && getppid() == starter) {
+    struct kevent event;
+    while (kevent(kq, NULL, 0, &event, 1, NULL) < 0 && errno == EINTR) {
+    }
+  }
+  fprintf(stderr, "krun-vm: the app that started the VM has ended; shutting the guest down\n");
+  struct sockaddr_un addr = {.sun_family = AF_UNIX};
+  snprintf(addr.sun_path, sizeof addr.sun_path, "%s/27044.sock", sockets_dir);
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd >= 0) {
+    connect(fd, (struct sockaddr*)&addr, sizeof addr);
+    close(fd);
+  }
+  sleep(15);
+  fprintf(stderr, "krun-vm: the guest did not power off in 15 seconds; ending the VM\n");
+  _exit(1);
+}
 
 static void* krun;
 static void* sym(const char* name) {
@@ -61,6 +96,20 @@ int main(int argc, char** argv) {
   if (cpus < 1 || cpus > 64 || ram_mib < 4096 || ram_mib % 1024) {
     fprintf(stderr, "krun-vm: CPUS 1-64, RAM-MIB whole GiB from 4096\n");
     return 2;
+  }
+  sockets_dir = dir;
+  starter = getppid();
+
+  // One VM a data disk: DATA is locked for as long as this process lives (gpu-host and gvproxy
+  // do not inherit the lock; the watcher below lets it go).
+  int lock = open(data, O_RDONLY | O_CLOEXEC);
+  if (lock < 0) {
+    perror("krun-vm: DATA");
+    return 1;
+  }
+  if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
+    fprintf(stderr, "krun-vm: %s is in use by another VM\n", data);
+    return 1;
   }
 
   // The RAM: named only for the moment it takes to open it.
@@ -139,6 +188,7 @@ int main(int argc, char** argv) {
   pid_t watcher = fork();
   if (watcher == 0) {
     close(alive[1]);
+    close(lock);
     char byte;
     while (read(alive[0], &byte, 1) != 0 && errno == EINTR) {
     }
@@ -151,6 +201,8 @@ int main(int argc, char** argv) {
   }
   close(alive[0]);
   fcntl(alive[1], F_SETFD, FD_CLOEXEC);
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, watch_starter, NULL) != 0) return 1;
 
   // libkrun writes to the Mac side's sockets, which hang up at will: a write to one that has
   // must fail, not end the VM (SIGPIPE's default).
