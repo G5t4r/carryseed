@@ -10,6 +10,14 @@ export IDROID_PANEL_PORT=27042 IDROID_WEB_PORT=8080 IDROID_REFRESH=60
 
 power_signal=30 # SIGPWR on Linux arm64, including shells without a PWR name
 log() { echo "[carryseed-vm] $*"; }
+# Whether a process other than this one, a kernel thread or one already ended (a zombie) is left;
+# the ps and awk asking do not count.
+# shellcheck disable=SC2329 # invoked by shutdown, a trap
+others() {
+    ps -eo pid=,ppid=,stat=,args= |
+        awk '$1 != 1 && $1 != 2 && $2 != 2 && $3 !~ /^Z/ && $4 != "ps" && $4 != "awk" { n++; if (list) print }
+             END { exit n == 0 }' list="${1:-}"
+}
 # shellcheck disable=SC2329 # invoked by trap
 shutdown() {
     trap - EXIT
@@ -17,7 +25,18 @@ shutdown() {
     set +e
     log "Stopping guest processes"
     kill -TERM -1
-    sleep 2
+    # Most processes end at once. Give the rest up to 3 seconds, going on as soon as they have
+    # all ended; whatever still runs is killed. (iOS's processes end here as on a crash, not as
+    # at an iOS shutdown: launchd does not shut iOS down on a TERM.)
+    for _ in $(seq 1 15); do
+        others || break
+        sleep 0.2
+    done
+    left=$(others list)
+    if [ -n "$left" ]; then
+        log "Processes still running after 3 seconds; killing them:"
+        echo "$left"
+    fi
     kill -KILL -1
     wait
     sync
@@ -76,6 +95,23 @@ if ! dumpe2fs -h /dev/vdb >/dev/null 2>&1; then
     log "Formatting new data disk"
     mkfs.ext4 -F -L carryseed-data /dev/vdb
 fi
+# A VM that ended without shutting down (the Mac lost power, the VM was killed) can leave the
+# filesystem needing repair: e2fsck mends what it safely can by itself (-p, quick on a clean
+# disk), and what it cannot, answering yes (-y). 1 and 2 mean it fixed something.
+set +e
+e2fsck -p /dev/vdb
+status=$?
+if [ "$status" -ge 4 ]; then
+    log "Data disk needs repair beyond the automatic one (e2fsck $status); repairing"
+    e2fsck -fy /dev/vdb
+    status=$?
+fi
+set -e
+case $status in
+0) ;;
+1|2|3) log "Data disk repaired" ;;
+*) log "Data disk could not be fully repaired (e2fsck $status)" ;;
+esac
 mount -t ext4 /dev/vdb /data
 [ -z "$gpu_host" ] || export IDROID_GPU_HOST="$gpu_host"
 [ -z "$kernel_args" ] || export IDROID_ARGS="$kernel_args"

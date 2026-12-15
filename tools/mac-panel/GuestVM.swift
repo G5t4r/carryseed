@@ -338,7 +338,8 @@ private final class GPUBoot {
         bridges.forEach { $0.forward = nil }
         HostDisplaySocket.shared.path = nil
         if vm.isRunning {
-            // The guest's own shutdown (vm/init: port 27044), then krun-vm's end.
+            // The guest's own shutdown (vm/init: port 27044, which also checks the data disk at
+            // the next start), then krun-vm's end.
             let shutdown = "\(sockets)/27044.sock"
             await Task.detached { if let fd = connectUnix(shutdown) { close(fd) } }.value
             await wait(seconds: 15)
