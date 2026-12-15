@@ -197,18 +197,14 @@ and never captures). Checked: at boot the processes that list codecs get the hos
 - Camera: a few compute kernels are still refused (`StyleEngine::Apply`, …), as on lavapipe.
 - A movie under `~/Desktop`, `~/Documents` or `~/Downloads` needs the app's folder permission:
   macOS asks once, and until it is answered the read waits and the preview stays black.
-- Recording is not reliable yet: `cameracaptured` does not always choose the Mac's encoder. In 2
-  of 5 recordings it did and the movie played; in the others it took iOS's software H.264 encoder
-  (`H264SW.videocodec`), which faults in `cameracaptured` or `videocodecd` (a null read) or
-  leaves a movie Photos cannot play. That fault is older than the paravirtual codecs: on the
-  commit before them, 3 recordings of 3 in the GPU mode faulted at the same two addresses and
-  none was saved (10 faults, `cameracaptured` restarted each time). A later recording in the
-  same `cameracaptured` did not open a session on the host at all. Why it chooses, and why the
-  software encoder faults here, are the next things to find.
+- Recording: on 0.3.1 every recording went to the Mac's encoder and played in Photos (8 of 8,
+  over two Camera launches, 4 to 10 s each). Before, `cameracaptured` often took iOS's software
+  H.264 encoder (`H264SW.videocodec`), which faulted or left a movie Photos could not play. The
+  recordings were not counted between 0.2.x and 0.3.1, so which change ended it is not known.
 - gpu-host trusts the VM to name its own RAM (loopback TCP or the VM's own socket).
-- The GPU mode is 2 GiB more memory (the huge pages) and ~53 MB more app (`Resources/gpu`);
-  libkrun (Apache-2.0), Mesa (MIT) and their libraries' licenses are listed in the bundle's
-  `LICENSES.txt`.
+- The GPU mode is 2 GiB more memory (the huge pages). Since 0.3.1 `Resources/gpu` holds only
+  gpu-host on the Metal platform, krun-vm, libkrun and gvproxy (no Mesa or Vulkan loader); their
+  licenses are listed in the bundle's `LICENSES.txt`.
 - **The VMM.** libkrun with our patch carries it now (`spikes/mac-gpu/libkrun/0001`, on
   `stable-1.19.x`). The same feature ported to libkrun's `main` (2.0, a builder API) is ready to
   send upstream: `spikes/mac-gpu/libkrun/main/0001`, `VmmBuilder::guest_ram_fd`; it builds, its

@@ -76,7 +76,8 @@ the bundle carries Mesa, KosmicKrisp and the Vulkan loader only for this.
   Core Animation in backboardd found the device scaler (AppleM2ScalerCSCDriver) that fwprep lists
   for cameracaptured, sent the scaled video's frames to it, and aborted when IOSurfaceAccelerator
   could not open it. ikernel now shows that scaler only to programs told they run on the device
-  (kernel/iokit.cpp, vt::told_virtual).
+  (kernel/iokit.cpp, vt::told_virtual). The app carries only the Metal backend now: the Vulkan
+  one, Mesa, KosmicKrisp and the Vulkan loader are gone from `Resources/gpu`.
 
 ## The design
 

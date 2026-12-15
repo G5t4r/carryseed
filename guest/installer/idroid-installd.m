@@ -583,6 +583,30 @@ static void runAction(char command) {
   }
 }
 
+// Open an app as the Mac's "Open" asks, unlocking iOS first as a phone does for an app opened
+// from outside while it is locked (LSApplicationWorkspace's open leaves it behind the Lock
+// Screen, where it never comes up): FrontBoard's system service with its unlock option. NO when
+// FrontBoardServices is not there to ask; the result is only logged.
+@interface FBSSystemService : NSObject
++ (instancetype)sharedService;
+- (void)openApplication:(NSString *)bundleID options:(NSDictionary *)options
+             withResult:(void (^)(NSError *))result;
+@end
+
+static BOOL openUnlocking(NSString *bid) {
+  static void *framework;
+  if (!framework)
+    framework = dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_LAZY);
+  NSString *__unsafe_unretained const *unlock = framework
+      ? (NSString *__unsafe_unretained const *)dlsym(framework, "FBSOpenApplicationOptionKeyUnlockDevice") : NULL;
+  Class service = NSClassFromString(@"FBSSystemService");
+  if (!unlock || !*unlock || ![service respondsToSelector:@selector(sharedService)]) return NO;
+  [[service sharedService] openApplication:bid options:@{*unlock: @YES} withResult:^(NSError *error) {
+    if (error) NSLog(@"open %@: %@", bid, error);
+  }];
+  return YES;
+}
+
 // A single reader feeds this parser. Keep partial lines across reads and discard
 // the rest of a bad line through its newline, even if its suffix is a valid ID.
 // "-location LATITUDE LONGITUDE ACCURACY" (degrees, metres) or "-location off". The position
@@ -670,6 +694,8 @@ static void openAppByte(char c) {
   LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   if (![ws applicationIsInstalled:bid])
     NSLog(@"open %@: not installed", bid);
+  else if (openUnlocking(bid))
+    NSLog(@"open %@: asked FrontBoard", bid);
   else
     NSLog(@"open %@: %@", bid, [ws openApplicationWithBundleID:bid] ? @"opened" : @"failed");
 }

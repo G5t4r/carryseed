@@ -7,6 +7,8 @@
   <!-- Launch the guest Settings app for the fixed navigation shortcuts. -->
   <key>com.apple.springboard.opensensitiveurl</key><true/>
   <key>com.apple.springboard.deliveropenurlusingworkspace</key><true/>
+  <!-- Open an app for the Mac's "Open", unlocking iOS first (FBSSystemService). -->
+  <key>com.apple.frontboard.launchapplications</key><true/>
   <!-- Give locationd the host's position (CLSimulationManager). -->
   <key>com.apple.locationd.simulation</key><true/>
   <key>platform-application</key><true/>

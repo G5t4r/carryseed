@@ -4,10 +4,9 @@
 
 Carryseed draws iOS with Metal on the Mac's GPU (since 0.2.1 the only way; there is no CPU
 renderer any more). Since 0.3.0 iOS's Metal calls run on the Mac's Metal directly; before, they
-were translated to Vulkan and back to Metal (metal2vulkan and KosmicKrisp). That path stays in
-0.3 as a fallback: `defaults write dev.carryseed.panel GPUBackend vulkan`, then restart the app
-(`defaults delete dev.carryseed.panel GPUBackend` goes back). Every app below was opened again
-on 0.3.0 with both: all 49 open, none crashes, and none takes the Home Screen down (before 0.2.9,
+were translated to Vulkan and back to Metal (metal2vulkan and KosmicKrisp). Since 0.3.1 that is
+the only path: the Vulkan one and its libraries are gone from the app. Every app below was opened
+again on 0.3.1: all 49 open, none crashes, and none takes the Home Screen down (before 0.2.9,
 opening Contacts restarted iOS).
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
@@ -47,9 +46,9 @@ drawing it had failed to reach the Mac's GPU.
 Also known:
 
 - Camera: preview and photos come from the Mac's camera or a movie (Settings > Device > Camera),
-  one 1280 × 720 picture for the front and back cameras. A recording is sometimes encoded by
-  the Mac and plays, but often the camera service takes iOS's software encoder, which crashes,
-  and nothing is saved.
+  one 1280 × 720 picture for the front and back cameras. Recordings are encoded by the Mac and
+  play in Photos (since 0.3.1; before, the camera service often took iOS's software encoder,
+  which crashed, and nothing was saved).
 - No motion: iOS sees a phone held still, tilted up a little. Compass follows the heading set in
   Settings > Device.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
@@ -57,7 +56,6 @@ Also known:
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
 - Encrypted App Store apps do not run; install unencrypted `.ipa` files. Since 0.2.9 Carryseed
   says so and does not install them.
-- An app opened while iOS is locked does not come up; unlock first (swipe up on the Lock Screen).
 
 The rest of this file is iDroid's, about its Android app.
 

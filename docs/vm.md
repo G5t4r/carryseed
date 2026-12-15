@@ -11,8 +11,7 @@ firmware.
 Use an Apple silicon Mac with Xcode and the iOS SDK used by the guest helpers,
 plus a running Docker engine with native linux/arm64 builds. Allow several GiB
 in Docker for kernel extraction and compilation. The Mac's GPU side also needs Rust (with the
-`aarch64-unknown-linux-musl` target), Go, and Homebrew's `llvm`, `lld`, `xz`, `mesa` (its
-KosmicKrisp Vulkan driver) and `vulkan-loader`.
+`aarch64-unknown-linux-musl` target), Go, and Homebrew's `llvm`, `lld` and `xz`.
 
 ```sh
 scripts/build-dns.sh

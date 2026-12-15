@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-labelledby="title desc">
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <title id="title">How Carryseed works</title>
-<desc id="desc">Carryseed.app on the Mac starts krun-vm, which boots a Linux VM with libkrun on Hypervisor.framework. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. iOS's Metal calls go from ikernel over vsock to gpu-host on the Mac, which translates them to Vulkan and runs them on the Mac's GPU through KosmicKrisp; the screen goes straight into the app's window. Input and sound cross over vsock, and the network goes through gvproxy.</desc>
+<desc id="desc">Carryseed.app on the Mac starts krun-vm, which boots a Linux VM with libkrun on Hypervisor.framework. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. iOS's Metal calls go from ikernel over vsock to gpu-host on the Mac, which runs them on the Mac's own Metal; the screen goes straight into the app's window. Input and sound cross over vsock, and the network goes through gvproxy.</desc>
 <defs>
 <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1f1c"/><stop offset=".55" stop-color="#111a2b"/><stop offset="1" stop-color="#1c1430"/></linearGradient>
 <radialGradient id="glow1" cx=".15" cy=".1" r=".6"><stop offset="0" stop-color="#2dd4bf" stop-opacity=".16"/><stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/></radialGradient>
@@ -40,11 +40,11 @@
 <text x="176" y="467" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bbf7d0" text-anchor="start">network (NAT)</text>
 <rect x="96" y="494" width="260" height="118" rx="12" fill="#60a5fa22" stroke="#60a5fa" stroke-opacity=".85" stroke-width="1.5"/>
 <text x="114" y="518" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#f3f7f5" text-anchor="start">gpu-host</text>
-<text x="338" y="518" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="500" fill="#bfdbfe" text-anchor="end">Metal → Vulkan</text>
-<text x="114" y="539" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#dbe7e3" text-anchor="start">reims-vgpu + metal2vulkan</text>
+<text x="338" y="518" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="500" fill="#bfdbfe" text-anchor="end">Metal → Metal</text>
+<text x="114" y="539" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#dbe7e3" text-anchor="start">reims-vgpu</text>
 <text x="114" y="557" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#dbe7e3" text-anchor="start">video through VideoToolbox</text>
 <rect x="114" y="570" width="224" height="28" rx="14.0" fill="#60a5fa26" stroke="#60a5fa" stroke-opacity=".85" stroke-width="1.2"/>
-<text x="226.0" y="588.32" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="500" fill="#f3f7f5" text-anchor="middle">KosmicKrisp: Vulkan on Metal</text>
+<text x="226.0" y="588.32" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="500" fill="#f3f7f5" text-anchor="middle">the Mac’s own Metal</text>
 <path d="M 96 540 H 76 V 348" fill="none" stroke="#60a5fa" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a-60a5fa)"/>
 <text x="64" y="446" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#93c5fd" text-anchor="middle" transform="rotate(-90 64 446)">screen</text>
 <rect x="56" y="636" width="364" height="68" rx="16" fill="#60a5fa1f" stroke="#60a5fa" stroke-opacity=".9" stroke-width="1.5"/>

@@ -134,9 +134,8 @@ iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel 
 - **Real processes.** Each iOS process is a Linux process in the VM, sharing kernel
   state through shared memory.
 - **Metal on the Mac's GPU.** iOS's Metal driver hands its work to `ikernel`, which passes it
-  over vsock to `gpu-host` on the Mac. `gpu-host` translates Metal to Vulkan (`reims-vgpu` and
-  `metal2vulkan`), runs it on the Mac's GPU through KosmicKrisp (Mesa's Vulkan on Metal) and
-  draws the screen straight into the app's window. OpenGL ES runs on top of Metal, and video
+  over vsock to `gpu-host` on the Mac. `gpu-host` (`reims-vgpu`) runs those calls on the Mac's
+  own Metal and draws the screen straight into the app's window. OpenGL ES runs on top of Metal, and video
   goes through the Mac's VideoToolbox.
 - **Hardware described, not emulated.** The display, touch, keys, speaker and battery are
   exposed to iOS as its own devices and connected to the Mac over local links.

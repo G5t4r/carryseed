@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # gpu-host for the Mac (the GPU mode): reims-vgpu's own dist (cargo xtask dist, with
 # gpu/patches/reims-vgpu applied by scripts/gpu-sources.sh), and gpu-host over it with the Mac's
-# display out (gpu/host/display_out_mac.mm), into reims-vgpu's target/dist-vulkan/bin, where
-# tools/mac-panel/bundle-gpu.sh takes it from. With `metal` as its argument, the same over the
-# library's Metal platform (`cargo xtask dist --platform metal`), into target/dist-metal/bin.
+# display out (gpu/host/display_out_mac.mm), over the library's Metal platform (`cargo xtask
+# dist --platform metal`), into reims-vgpu's target/dist-metal/bin, where
+# tools/mac-panel/bundle-gpu.sh takes it from. `vulkan` as its argument builds the old Vulkan one
+# (through KosmicKrisp) into target/dist-vulkan/bin, which the app no longer carries.
 set -eu
-platform=${1:-vulkan}
+platform=${1:-metal}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 R="$repo/work/src/reims-vgpu"
 D="$R/target/dist-$platform"

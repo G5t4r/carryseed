@@ -304,7 +304,7 @@ private final class GPUBoot {
             // Two 1 GiB huge pages (the GPU region, the surface RAM) come out of the guest's RAM.
             vm.arguments = [
                 bin.deletingLastPathComponent().appendingPathComponent("lib/libkrun.dylib").path,
-                bin.appendingPathComponent(GPUBackend.hostName(in: bin)).path,
+                bin.appendingPathComponent("gpu-host").path,
                 resources.appendingPathComponent("Image").path,
                 resources.appendingPathComponent("rootfs.img").path,
                 disk.path, sockets, String(cpu), String(memory + 2048), log.path,
@@ -375,17 +375,3 @@ private extension FileHandle {
     }
 }
 
-// Which gpu-host draws (0.3): Metal's (gpu-host-metal, the library on the Mac's own Metal) where
-// the bundle has it, else Vulkan's (gpu-host, through KosmicKrisp). CARRYSEED_GPU_BACKEND=vulkan,
-// or the defaults key GPUBackend set to "vulkan", keeps Vulkan's for comparisons.
-enum GPUBackend {
-    static func hostName(in bin: URL) -> String {
-        let asked = ProcessInfo.processInfo.environment["CARRYSEED_GPU_BACKEND"]
-            ?? UserDefaults.standard.string(forKey: "GPUBackend") ?? "metal"
-        let metal = bin.appendingPathComponent("gpu-host-metal")
-        if asked != "vulkan" && FileManager.default.isExecutableFile(atPath: metal.path) {
-            return "gpu-host-metal"
-        }
-        return "gpu-host"
-    }
-}

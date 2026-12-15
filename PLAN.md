@@ -430,7 +430,9 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 可行性（2026-12-14）：协议传的就是 Metal 调用和 iOS 的 metallib；reims-vgpu 的核心对一个照着 Metal 定义的 `Platform` trait 泛型；iOS 编译的 metallib 在 macOS 的 Metal 上能直接加载并算对。
 - [x] M0 基准数据（`tools/mac-gpu-bench.py`）、M1 compute 原型、M2 进主屏幕、M3 显示与性能、M4 补齐功能并逐个 App 对比（49 个系统 App 和 13 个装的 App 两个后端都能打开；相机、照片、地图、Safari 在 Mac App 里实测），0.3.0 发布（2026-12-15）。
 - [x] 发布时 Metal 为默认，Vulkan 保留一个小版本作备用（`defaults write dev.carryseed.panel GPUBackend vulkan`）。
-- [ ] 之后连同 Mesa、KosmicKrisp、Vulkan loader 一起删掉。
+- [x] 之后连同 Mesa、KosmicKrisp、Vulkan loader 一起删掉（0.3.1：应用只带 Metal 后端）。
+- [x] 录像：0.3.1 上 8 次录像都由 Mac 的编码器编码，照片里能播放。
+- [x] iOS 锁屏时从 Mac 的菜单打开 App 不出现（0.3.1）：idroid-installd 改用 FrontBoard 的解锁选项打开，像手机上从外部打开 App 一样先解锁。
 - [x] Safari 网页里播放视频几秒后 backboardd 自己 abort、主屏幕重启（0.3.1）：Core Animation 在 IOKit 里找到为 cameracaptured 放的设备缩放器（AppleM2ScalerCSCDriver），把缩放的视频帧交给它，打不开就 abort。ikernel 现在只让被告知是真机的程序（cameracaptured）看到它。
 - 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
 
