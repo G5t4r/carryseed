@@ -680,8 +680,9 @@ private final class SetupView: NSView {
         Device(name: "Apple Watch", symbol: "applewatch"),
     ]
     private enum State: Equatable {
-        case starting, setup(Int), unresponsive
+        case ready, starting, setup(Int), unresponsive
     }
+    private var start: (() -> Void)?
 
     private let progress = NSProgressIndicator()
     private let amount = NSTextField(labelWithString: "")
@@ -708,9 +709,21 @@ private final class SetupView: NSView {
         dirtyRect.fill()
     }
 
+    // The page before iOS is started: the devices and a Start iOS button. Carryseed does not
+    // start the VM by itself; pressing it turns the page into the setup's progress.
+    func showReady(_ start: @escaping () -> Void) {
+        self.start = start
+        polling?.cancel()
+        polling = nil
+        isHidden = false
+        render(.ready)
+    }
+
+    @objc private func pressedStart() { start?() }
+
     func show(_ visible: Bool) {
         let hidden = !visible
-        guard isHidden != hidden else { return }
+        guard isHidden != hidden || (visible && state == .ready) else { return }
         isHidden = hidden
         polling?.cancel()
         polling = nil
@@ -794,23 +807,26 @@ private final class SetupView: NSView {
         switch newState {
         case .starting:
             stack.addArrangedSubview(NSStackView(views: [spinner(), title("Starting iOS…")]))
+        case .ready:
+            add(title("Carryseed"))
+            add(deviceGrid())
+            let button = NSButton(title: "Start iOS", target: self, action: #selector(pressedStart))
+            button.bezelStyle = .push
+            button.controlSize = .large
+            button.keyEquivalent = "\r"
+            stack.addArrangedSubview(button)
+            let note = NSTextField(wrappingLabelWithString:
+                "The first start downloads about 11 GB of iOS firmware from Apple and takes a while. Later starts take seconds.")
+            note.font = .systemFont(ofSize: 12)
+            note.textColor = .secondaryLabelColor
+            note.alignment = .center
+            add(note)
         case .setup, .unresponsive:
             let step: Int
             if case .setup(let current) = newState { step = current } else { step = -1 }
             let error = newState == .unresponsive ? "Linux hasn’t answered for 45 seconds. Carryseed will keep trying." : GuestVM.shared.failure
             add(title(error == nil ? "Setting up Carryseed" : "Linux unavailable"))
-            let heading = NSTextField(labelWithString: "Device")
-            heading.font = .systemFont(ofSize: 13, weight: .semibold)
-            let grid = column([heading], spacing: 8)
-            grid.alignment = .leading
-            add(grid)
-            for index in stride(from: 0, to: devices.count, by: 2) {
-                let row = NSStackView(views: devices[index...].prefix(2).map(card))
-                row.distribution = .fillEqually
-                row.spacing = 8
-                grid.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
-            }
+            add(deviceGrid())
             let steps = column([], spacing: 10)
             steps.alignment = .leading
             add(steps)
@@ -857,6 +873,21 @@ private final class SetupView: NSView {
             note.textColor = .secondaryLabelColor
             add(note)
         }
+    }
+
+    private func deviceGrid() -> NSView {
+        let heading = NSTextField(labelWithString: "Device")
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        let grid = column([heading], spacing: 8)
+        grid.alignment = .leading
+        for index in stride(from: 0, to: devices.count, by: 2) {
+            let row = NSStackView(views: devices[index...].prefix(2).map(card))
+            row.distribution = .fillEqually
+            row.spacing = 8
+            grid.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+        }
+        return grid
     }
 
     private func spinner() -> NSProgressIndicator {
@@ -921,42 +952,6 @@ private final class SetupView: NSView {
     }
 }
 
-// What the window shows until iOS is started: Carryseed does not start the VM by itself.
-private final class StartView: NSView {
-    var start: (() -> Void)?
-
-    init() {
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        isHidden = true
-        let name = NSTextField(labelWithString: "Carryseed")
-        name.font = .systemFont(ofSize: 20, weight: .bold)
-        let device = NSTextField(labelWithString: "iPhone 14 · iOS 27.2.1")
-        device.font = .systemFont(ofSize: 13)
-        device.textColor = .secondaryLabelColor
-        let button = NSButton(title: "Start iOS", target: self, action: #selector(pressed))
-        button.bezelStyle = .push
-        button.controlSize = .large
-        button.keyEquivalent = "\r"
-        let stack = column([appIcon(size: 96), name, device, button], spacing: 12)
-        stack.setCustomSpacing(24, after: device)
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
-        dirtyRect.fill()
-    }
-
-    @objc private func pressed() { start?() }
-}
-
 private final class PanelView: NSView {
     var wake: (() -> Bool)?  // true: the click woke a screen that was off, and is spent
     private struct Gesture {
@@ -983,7 +978,6 @@ private final class PanelView: NSView {
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
     private let setup = SetupView()
-    let startPage = StartView()
     var acceptingDrops = true
     var dropIPA: ((URL) -> Bool)?
 
@@ -1042,13 +1036,6 @@ private final class PanelView: NSView {
             banner.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
             banner.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24).isActive = true
         }
-        addSubview(startPage)
-        NSLayoutConstraint.activate([
-            startPage.leadingAnchor.constraint(equalTo: leadingAnchor),
-            startPage.trailingAnchor.constraint(equalTo: trailingAnchor),
-            startPage.topAnchor.constraint(equalTo: topAnchor),
-            startPage.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
         NSLayoutConstraint.activate([
             setup.leadingAnchor.constraint(equalTo: leadingAnchor),
             setup.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1069,10 +1056,8 @@ private final class PanelView: NSView {
         setup.show(visible)
     }
 
-    func showStart(_ visible: Bool) {
-        if !visible && !startPage.isHidden { window?.makeFirstResponder(self) }
-        startPage.isHidden = !visible
-    }
+    // Before iOS is started: the setup page, with its Start iOS button.
+    func showStart(_ start: @escaping () -> Void) { setup.showReady(start) }
 
     required init?(coder: NSCoder) { nil }
 
@@ -2177,8 +2162,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         updateVisibility()
         scheduleDisplay(hz: 0)
         vm.changed = { [weak self] in self?.vmChanged() }
-        view.startPage.start = { [weak self] in self?.startVM() }
-        if autoStart { startVM() } else if !started { view.showStart(true) }
+        if autoStart { startVM() } else if !started { view.showStart { [weak self] in self?.startVM() } }
         updates.checkAtLaunch()
     }
 
@@ -2186,7 +2170,6 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private func startVM() {
         guard !started else { return }
         started = true
-        view.showStart(false)
         vm.start()
         present()
     }
@@ -2210,10 +2193,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func vmChanged() {
-        if vm.active && !started {  // started some other way, as by Reset iOS
-            started = true
-            view.showStart(false)
-        }
+        if vm.active && !started { started = true }  // started some other way, as by Reset iOS
         view.showSetup(false)
         if vm.running, vm.ports.count == 5 {
             connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3],
@@ -2324,7 +2304,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             connection = state
             settings?.connection.stringValue = state
         }
-        view.showSetup(started && latestImage == nil && visible)
+        if started { view.showSetup(latestImage == nil && visible) }  // before: the page with Start iOS
         if showHUD, let image = latestImage {
             let text = "\(image.width) × \(image.height)   \(fps) fps"
             if view.hud.label.stringValue != text { view.hud.label.stringValue = text }
