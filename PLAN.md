@@ -416,7 +416,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 - [x] 兼容性一（0.2.9）：微信 8.0.81 能打开（#1 的 `brk` 没再出现）；QQ（exec 字符串按 XNU 排布）、Goodnotes（`memorystatus_available_memory`）修好；微博、小红书、X、Reddit、Obsidian 等 11 个解密 App 能打开；GPU 回复慢时 vsock 不再卡死所有连接（libkrun 补丁）。
 - [x] Flutter（0.2.10 检查）：微博、World Clock 能打开并画出界面，没有上游记录的黑屏（tiann/iDroid#341）。
-- [ ] 兼容性二：App 扩展（小组件、分享扩展）、App Group 和钥匙串权限，还没逐个验证。
+- [x] 兼容性二（0.2.11）：App 扩展注册（PluginKit 的数据容器、小组件出现在小组件库并能放到主屏，如微博）、App Group 容器（微信写入 `group.com.tencent.xin`）、App 与扩展共用钥匙串访问组，都已验证；`guest/extprobe`（`scripts/build-extprobe.sh`）是带小组件的探针 App，可重复检查。更新或卸载时先结束 App 及其扩展的进程，不再继续跑旧版本。
 - [x] 体验（0.2.9）：多个 IPA 排队安装、显示进度；上传前检查 FairPlay 加密（`LC_ENCRYPTION_INFO` 的 `cryptid`），直接说明"App Store 的加密包无法运行"，不再装完才崩；失败时给出具体原因。
 - [x] 管理：Mac App 的菜单里列出已装的 App，能卸载（0.2.9）；覆盖安装即更新，数据容器保留（0.2.10 验证）。
 - [x] 原子安装：安装失败时回滚，不留半装的 App（安装日志 `.install.plist`，上游 #759）；卸载时同时清掉 LaunchServices 里的记录（0.2.9）。

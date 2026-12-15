@@ -28,7 +28,11 @@ Measure and Apple Vision Pro open; Measure has no camera depth to measure with.
 **Apps you install** (unencrypted `.ipa`): Aidoku, Delta, UTM Remote and ScriptWidget open and
 work (checked on 0.2.4). On 0.2.9 these open to their first screen: WeChat, QQ, Weibo,
 Xiaohongshu, X, Reddit, Obsidian, Goodnotes, Runestone, One Markdown, Remoboard, the game
-Foxwick and World Clock. Flutter apps work (Weibo and World Clock are built with it). Before 0.2.9,
+Foxwick and World Clock. Flutter apps work (Weibo and World Clock are built with it).
+App extensions work: widgets from installed apps appear in the widget gallery and on the Home
+Screen (Weibo's, for one), and an app shares its App Group container and keychain access group
+with its extensions. They keep the entitlements of a signed `.ipa`; an unsigned one gets only
+its own keychain access group, so it has no App Group. Before 0.2.9,
 QQ crashed at launch (the strings iOS puts above a new process's stack were laid out unlike
 XNU's), Goodnotes stopped at launch (`os_proc_available_memory()` failed), and a slow GPU
 reply could freeze the web panel and every other link to iOS for minutes. OpenGL ES works since
