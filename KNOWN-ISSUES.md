@@ -3,8 +3,12 @@
 ## Carryseed on the Mac
 
 Carryseed draws iOS with Metal on the Mac's GPU (since 0.2.1 the only way; there is no CPU
-renderer any more). Every app below was opened again with the GPU on 0.2.9: all 49 open, none
-crashes, and none takes the Home Screen down (before 0.2.9, opening Contacts restarted iOS).
+renderer any more). Since 0.3.0 iOS's Metal calls run on the Mac's Metal directly; before, they
+were translated to Vulkan and back to Metal (metal2vulkan and KosmicKrisp). That path stays in
+0.3 as a fallback: `defaults write dev.carryseed.panel GPUBackend vulkan`, then restart the app
+(`defaults delete dev.carryseed.panel GPUBackend` goes back). Every app below was opened again
+on 0.3.0 with both: all 49 open, none crashes, and none takes the Home Screen down (before 0.2.9,
+opening Contacts restarted iOS).
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
 App Store (browsing; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
@@ -54,6 +58,10 @@ Also known:
 - Encrypted App Store apps do not run; install unencrypted `.ipa` files. Since 0.2.9 Carryseed
   says so and does not install them.
 - An app opened while iOS is locked does not come up; unlock first (swipe up on the Lock Screen).
+- Playing a video in a Safari page restarts the Home Screen a few seconds in (iOS's display
+  server, backboardd, stops itself), and Safari reopens without the page. This happens with
+  both GPU paths and is not new in 0.3. Videos in apps (Freeform's welcome, the Camera preview)
+  play.
 
 The rest of this file is iDroid's, about its Android app.
 

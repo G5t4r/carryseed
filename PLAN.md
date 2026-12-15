@@ -428,8 +428,10 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 方案、里程碑和风险见 [docs/metal-backend-plan.md](docs/metal-backend-plan.md)：在 reims-vgpu 里新写 `MetalPlatform`，直接调 Mac 的 Metal，取代 metal2vulkan 与 KosmicKrisp 的两次翻译；iOS、协议、ikernel 不变。
 
 - [x] 可行性（2026-12-14）：协议传的就是 Metal 调用和 iOS 的 metallib；reims-vgpu 的核心对一个照着 Metal 定义的 `Platform` trait 泛型；iOS 编译的 metallib 在 macOS 的 Metal 上能直接加载并算对。
-- [ ] M0 基准数据（与 0.2.x 同时做）、M1 compute 原型（验证 render 等着色器能否加载）、M2 进主屏幕、M3 显示与性能、M4 补齐功能并逐个 App 对比、M5 加固后发布。
-- [ ] 发布时 Metal 为默认，Vulkan 保留一个小版本作备用，之后连同 Mesa、KosmicKrisp、Vulkan loader 一起删掉。
+- [x] M0 基准数据（`tools/mac-gpu-bench.py`）、M1 compute 原型、M2 进主屏幕、M3 显示与性能、M4 补齐功能并逐个 App 对比（49 个系统 App 和 13 个装的 App 两个后端都能打开；相机、照片、地图、Safari 在 Mac App 里实测），0.3.0 发布（2026-12-15）。
+- [x] 发布时 Metal 为默认，Vulkan 保留一个小版本作备用（`defaults write dev.carryseed.panel GPUBackend vulkan`）。
+- [ ] 之后连同 Mesa、KosmicKrisp、Vulkan loader 一起删掉。
+- [ ] Safari 网页里播放视频几秒后 backboardd 自己 abort、主屏幕重启；两个后端都有，0.3 之前就存在。
 - 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
 
 ### 0.4 插件加载（学习用途，roothide 方式）

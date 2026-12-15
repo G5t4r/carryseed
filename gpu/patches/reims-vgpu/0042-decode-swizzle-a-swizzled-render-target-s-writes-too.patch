@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 11:48:18 -0800
+Subject: [PATCH] decode: swizzle a swizzled render target's writes too
+
+A texture the guest makes with a swizzle other than the identity and the
+render-target usage is one the guest's Metal took. Metal on macOS takes
+it only with writeSwizzleEnabled, and its descriptor check otherwise ends
+the process ("Texture swizzling is not compatable with
+MTLTextureUsageRenderTarget"): the Camera app's preview ended gpu-host on
+the Metal platform. The wire carries no write-swizzle field, so the
+decoder sets it for such a descriptor; the rt platform ignores it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu/src/graphics/decode/mod.rs | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index e2d3815e78e146c4c37d963df3de656225c5de7f..6e0b801916565c0a8cc57f9e9888d8d2c5f9ac15 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -8854,10 +8854,25 @@ fn texture_desc(d: &RgfxTextureDescriptor, resource_id: u64) -> TextureDesc {
+             }
+         }),
+         resource_index: Some((resource_id, true)),
++        // A render target with a swizzle other than the identity: the guest's Metal took it, and
++        // Metal on macOS takes it only with the swizzle on writes too (its descriptor check ends
++        // the process otherwise: "Texture swizzling is not compatable with
++        // MTLTextureUsageRenderTarget"). The camera's preview textures are such. The wire has no
++        // write-swizzle field; the rt platform ignores it.
++        write_swizzle_enabled: (d.usage & RENDER_TARGET_USAGE != 0
++            && d.swizzle != 0
++            && d.swizzle != IDENTITY_SWIZZLE)
++            .then_some(true),
+         ..TextureDesc::default()
+     }
+ }
+ 
++/// `MTLTextureUsageRenderTarget`.
++const RENDER_TARGET_USAGE: u32 = 0x4;
++/// The identity swizzle, packed as [`texture_desc`] reads it: red, green, blue, alpha
++/// (`MTLTextureSwizzleRed` 2 .. `MTLTextureSwizzleAlpha` 5), red lowest.
++const IDENTITY_SWIZZLE: u32 = 0x0504_0302;
++
+ /// A texture over a buffer as its create asked for it (`TEXTURE_FROM_BUFFER`,
+ /// `LINEAR_TEXTURE_FROM_BUFFER`, `TEXTURE_FROM_IOSURFACE`), for the line that logs its refusal
+ /// ([`log_refused_texture`]).

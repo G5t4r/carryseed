@@ -58,6 +58,20 @@ the bundle carries Mesa, KosmicKrisp and the Vulkan loader only for this.
   (patch 0037). The guest bundle takes its range from OpenContext, so it is unchanged.
 - **M2 reached (2026-12-15).** With those, iOS boots on `gpu-host-metal` to the Lock Screen,
   the Home Screen and the App Library, and Stocks and Calendar open and draw.
+- **0.3.0 released on Metal (2026-12-15).** The 49 system apps and 13 installed apps open on
+  both backends with no gpu-host crash; the camera, Photos, Maps and Safari were checked in the
+  app. What the app matrix found and patches 0038 to 0042 fix:
+  - Metal makes a two-plane YCbCr or XR10 texture only over an IOSurface. An IOSurface made
+    with the address-ranges key lies on the buffer's own bytes, with no copy (0039), and the
+    IOSurface device caches are Shared on Metal so such a surface can lie on one (0040):
+    Freeform's welcome video drew nothing before.
+  - Metal on macOS refuses a library of an older format that names no platform until the
+    device allows other platforms' libraries; the call had been lost with the old Metal
+    platform (0041). Flutter apps stopped at their first frame.
+  - Metal on macOS ends the process for a render target with a swizzle unless write swizzle is
+    on, which the wire does not carry (0042): opening Camera ended gpu-host.
+  - CPU: in the app, gpu-host on Metal takes about 1.9% at rest on the Home Screen (Vulkan:
+    4.4%), 3.2 s in the 20 s after opening Health (4.6 s) and 0.8 s for News (1.8 s).
 
 ## The design
 
