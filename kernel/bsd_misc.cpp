@@ -322,6 +322,14 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           return true;
       }
     }
+    case B_memorystatus_available_memory:
+      // os_proc_available_memory(): the bytes left under the process's dirty memory limit,
+      // task_vm_info.limit_bytes_remaining. ikernel keeps no per-process limit (task_info's
+      // TASK_VM_INFO answers zeros too), and XNU answers 0 for a process without one, as on
+      // macOS. Failing it made os_proc_available_memory() return SIZE_MAX, and Swift code
+      // converting that to Int traps (Goodnotes at launch).
+      *out = Sys::ok(0);
+      return true;
     case B_memorystatus_get_level:
       if (a[0]) { int32_t lvl = proc::memorystatus_level(); memcpy(gp<uint8_t>(a[0]), &lvl, 4); }
       *out = Sys::ok();
