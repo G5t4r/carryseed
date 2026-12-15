@@ -122,6 +122,10 @@ podman uses on macOS): with `CARRYSEED_GVPROXY=PATH`, `krun-vm` starts `gvproxy 
 unixgram://SOCK -ssh-port -1` and adds a virtio-net device over it (`krun_add_net_unixgram`,
 `NET_FLAG_VFKIT`); the guest's DHCP gets 192.168.127.2. Without it `vm/init` runs with no
 network device.
+For debugging, `CARRYSEED_KERNEL_ARGS` gives ikernel more arguments, separated by commas
+(`--log,trap,--only,GLCheck,--guest-env,OS_ACTIVITY_DT_MODE=1`): `krun-vm` puts them on the
+kernel command line as `carryseed.args=`, and `vm/init` hands them to the entrypoint as
+`IDROID_ARGS`.
 
 | Check (libkrun, Apple M6) | Result |
 | --- | --- |

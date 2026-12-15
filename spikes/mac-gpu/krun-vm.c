@@ -169,9 +169,19 @@ int main(int argc, char** argv) {
   CALL(krun_set_vm_config, ctx, (uint8_t)cpus, (uint32_t)ram_mib);
   CALL(krun_set_ram_fd, ctx, ram);
   // Two 1 GiB huge pages: the GPU region and the surface RAM.
-  CALL(krun_set_kernel, ctx, image, 0 /* KRUN_KERNEL_FORMAT_RAW */, NULL,
-       "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-       "hugepagesz=1G hugepages=2 carryseed.gpu=vsock:2:5555");
+  // CARRYSEED_KERNEL_ARGS (development): more ikernel arguments, separated by commas
+  // ("--log,missing"), which vm/init hands to ikernel as carryseed.args=.
+  char cmdline[1024];
+  const char* extra = getenv("CARRYSEED_KERNEL_ARGS");
+  int cl = snprintf(cmdline, sizeof cmdline,
+                    "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
+                    "hugepagesz=1G hugepages=2 carryseed.gpu=vsock:2:5555%s%s",
+                    extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "");
+  if (cl < 0 || (size_t)cl >= sizeof cmdline || (extra && strpbrk(extra, " \t\n"))) {
+    fprintf(stderr, "krun-vm: CARRYSEED_KERNEL_ARGS must be short and have no spaces (commas between)\n");
+    return 1;
+  }
+  CALL(krun_set_kernel, ctx, image, 0 /* KRUN_KERNEL_FORMAT_RAW */, NULL, cmdline);
   CALL(krun_disable_implicit_init, ctx);
   CALL(krun_add_disk2, ctx, "root", rootfs, 0 /* KRUN_DISK_FORMAT_RAW */, true);
   CALL(krun_add_disk2, ctx, "data", data, 0, false);

@@ -43,6 +43,9 @@ mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
 # libkrun's console is virtio's hvc0. carryseed.gpu= names the Mac's GPU host (vsock:2:PORT).
 gpu_host=$(sed -n 's/.*carryseed\.gpu=\([^ ]*\).*/\1/p' /proc/cmdline)
+# carryseed.args= (development, krun-vm's CARRYSEED_KERNEL_ARGS): more ikernel arguments, commas
+# between them.
+kernel_args=$(sed -n 's/.*carryseed\.args=\([^ ]*\).*/\1/p' /proc/cmdline | tr , ' ')
 exec >/dev/hvc0 2>&1
 log "Mounting writable directories"
 for dir in /run /tmp /var/tmp /var/log /root; do
@@ -75,6 +78,7 @@ if ! dumpe2fs -h /dev/vdb >/dev/null 2>&1; then
 fi
 mount -t ext4 /dev/vdb /data
 [ -z "$gpu_host" ] || export IDROID_GPU_HOST="$gpu_host"
+[ -z "$kernel_args" ] || export IDROID_ARGS="$kernel_args"
 log "Starting vsock relay"
 /usr/bin/python3 -I /sbin/carryseed-vsock-relay 27042 27043 8080 27045 27046 &
 log "Starting Carryseed"
