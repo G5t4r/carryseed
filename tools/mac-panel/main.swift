@@ -1018,21 +1018,21 @@ private final class PanelView: NSView {
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
     private let setup = SetupView()
-    var acceptingDrops = true
-    var dropIPA: ((URL) -> Bool)?
+    var dropIPAs: (([URL]) -> Bool)?
 
-    private func droppedFile(_ sender: NSDraggingInfo) -> URL? {
-        let board = sender.draggingPasteboard
-        guard board.pasteboardItems?.count == 1,
-              let path = board.string(forType: .fileURL), let url = URL(string: path),
-              url.isFileURL, url.pathExtension.lowercased() == "ipa",
-              (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-        else { return nil }
-        return url
+    // Every dragged item must be an .ipa file; they install one after another.
+    private func droppedFiles(_ sender: NSDraggingInfo) -> [URL] {
+        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                         options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let ipas = urls.filter {
+            $0.pathExtension.lowercased() == "ipa"
+                && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        return ipas.count == urls.count ? ipas : []
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard acceptingDrops, droppedFile(sender) != nil else { return [] }
+        guard !droppedFiles(sender).isEmpty else { return [] }
         dropTarget.isHidden = false
         return .copy
     }
@@ -1042,8 +1042,8 @@ private final class PanelView: NSView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         dropTarget.isHidden = true
-        guard let file = droppedFile(sender) else { return false }
-        return dropIPA?(file) == true
+        let files = droppedFiles(sender)
+        return !files.isEmpty && dropIPAs?(files) == true
     }
 
     init(link: PanelLink) {
@@ -2117,7 +2117,7 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
 }
 
 @MainActor
-private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate {
+private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, NSMenuDelegate {
     private let timeZone = TimeZoneSync()
     private let location = LocationSync()
     private var locationItems: [LocationSync.Mode: NSMenuItem] = [:]
@@ -2138,6 +2138,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var buttonsDown: [Int: UInt64] = [:]
     private var queuedPresses: [Int: Int] = [:]
     private var installing = false
+    private var installQueue: [URL] = []
+    private var installBatch = 0  // how many the current run of installs has taken, for "2 of 3"
+    private var installFailures: [String] = []
+    private let appsMenu = NSMenu(title: "Apps")
+    private var installedApps: [InstalledApp] = []
     private var hideStatus: Task<Void, Never>?
     private var hideConfirmation: Task<Void, Never>?
     private var connection = "Paused"
@@ -2164,10 +2169,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
-        view.dropIPA = { [weak self] file in
-            guard let self, !self.installing else { return false }
-            self.install(file)
-            return true
+        view.dropIPAs = { [weak self] files in
+            self?.install(files)
+            return self != nil
         }
         window.contentView = view
         window.delegate = self
@@ -2424,23 +2428,21 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func chooseApp() {
-        guard !installing else { return }
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [UTType(filenameExtension: "ipa")!]
-        picker.message = "Choose an unencrypted .ipa to install in iOS"
+        picker.allowsMultipleSelection = true
+        picker.message = "Choose unencrypted .ipa files to install in iOS"
         // Its own window: a sheet on the narrow phone-shaped window would not fit.
         picker.begin { [weak self] response in
-            if response == .OK, let file = picker.url, file.pathExtension.lowercased() == "ipa" {
-                self?.install(file)
+            if response == .OK {
+                self?.install(picker.urls.filter { $0.pathExtension.lowercased() == "ipa" })
             }
         }
     }
 
     // Finder's Open With, a double-click once the .ipa type is ours, or `open -a Carryseed X.ipa`.
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let file = urls.first(where: { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" }) {
-            install(file)
-        }
+        install(urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" })
     }
 
     private func showInstall(_ message: String) {
@@ -2450,70 +2452,204 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         view.installStatus.isHidden = false
     }
 
-    private func install(_ file: URL) {
-        guard !installing else { return }
+    // Files join a queue and install one at a time, in order; a failure does not stop the rest.
+    private func install(_ files: [URL]) {
+        let new = files.filter { file in !installQueue.contains(file) }
+        guard !new.isEmpty else { return }
+        installQueue += new
+        guard !installing else {
+            showInstall(installStatusText ?? "Queued \(new.count) more")
+            return
+        }
         installing = true
-        view.acceptingDrops = false
+        installBatch = 0
+        installFailures = []
         hideStatus?.cancel()
         Task {
-            defer {
-                installing = false
-                view.acceptingDrops = true
-                hideStatus = Task {
-                    try? await Task.sleep(nanoseconds: 8_000_000_000)
-                    if !Task.isCancelled { view.installStatus.isHidden = true }
-                }
+            while !installQueue.isEmpty {
+                let file = installQueue.removeFirst()
+                installBatch += 1
+                if let failure = await installOne(file) { installFailures.append(failure) }
             }
-            // Finder can deliver a document before applicationDidFinishLaunching.
-            startVM()
+            if installBatch > 1 {
+                showInstall(installFailures.isEmpty
+                    ? "Installed \(installBatch) apps"
+                    : "\(installBatch - installFailures.count) of \(installBatch) installed. Failed: "
+                        + installFailures.joined(separator: "; "))
+            }
+            installing = false
+            await refreshInstalledApps()
+            hideStatus = Task {
+                try? await Task.sleep(nanoseconds: installFailures.isEmpty ? 8_000_000_000 : 20_000_000_000)
+                if !Task.isCancelled { view.installStatus.isHidden = true }
+            }
+        }
+    }
+
+    // "(2 of 3)" while more than one install is in this run.
+    private var installCount: String {
+        let total = installBatch + installQueue.count
+        return total > 1 ? " (\(installBatch) of \(total))" : ""
+    }
+
+    private var installStatusText: String? {
+        view.installStatus.isHidden ? nil : view.installStatus.label.stringValue
+    }
+
+    // Installs one file; returns nil when it installed, else a short reason naming the file.
+    private func installOne(_ file: URL) async -> String? {
+        let name = file.deletingPathExtension().lastPathComponent
+        func fail(_ message: String) -> String {
+            showInstall(message + installCount)
+            return "\(name): \(message)"
+        }
+        // Finder can deliver a document before applicationDidFinishLaunching.
+        startVM()
+        let deadline = ProcessInfo.processInfo.systemUptime + 60
+        showInstall("Waiting for Linux…")
+        while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
+            if let base = webPanelURL {
+                let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
+                                       cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
+                if let (_, response) = try? await URLSession.shared.data(for: probe),
+                   (response as? HTTPURLResponse)?.statusCode == 200 { break }
+            }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        guard let base = webPanelURL else { return fail("Linux is unavailable.") }
+        let url = base.appendingPathComponent("api/install")
+        var request = URLRequest(url: url, timeoutInterval: 300)
+        request.httpMethod = "POST"
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        showInstall("Uploading \(file.lastPathComponent)…" + installCount)
+        do {
+            let decoder = JSONDecoder()
+            let (data, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                let problem = try? decoder.decode([String: String].self, from: data)
+                return fail(problem?["error"] ?? "Upload rejected by \(base.absoluteString)")
+            }
+            let job = try decoder.decode(InstallJob.self, from: data)
+            let poll = URLRequest(url: url.appendingPathComponent(job.entry),
+                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
             let deadline = ProcessInfo.processInfo.systemUptime + 60
-            showInstall("Waiting for Linux…")
-            while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
-                if let base = webPanelURL {
-                    let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
-                                           cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
-                    if let (_, response) = try? await URLSession.shared.data(for: probe),
-                       (response as? HTTPURLResponse)?.statusCode == 200 { break }
-                }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-            guard let base = webPanelURL else {
-                showInstall("Linux is unavailable.")
-                return
-            }
-            let url = base.appendingPathComponent("api/install")
-            var request = URLRequest(url: url, timeoutInterval: 300)
-            request.httpMethod = "POST"
-            request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            showInstall("Uploading \(file.lastPathComponent)…")
-            do {
-                let decoder = JSONDecoder()
-                let (data, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+            repeat {
+                let (data, response) = try await URLSession.shared.data(for: poll)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                    let problem = try? decoder.decode([String: String].self, from: data)
-                    showInstall(problem?["error"] ?? "Upload rejected by \(base.absoluteString)")
-                    return
+                    return fail("Cannot read installation status for \(job.app)")
                 }
-                let job = try decoder.decode(InstallJob.self, from: data)
-                let poll = URLRequest(url: url.appendingPathComponent(job.entry),
-                                      cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-                let deadline = ProcessInfo.processInfo.systemUptime + 60
-                repeat {
-                    let (data, response) = try await URLSession.shared.data(for: poll)
-                    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                        showInstall("Cannot read installation status for \(job.app)")
-                        return
-                    }
-                    let result = try decoder.decode(Receipt.self, from: data)
-                    let detail = result.detail ?? ""
-                    showInstall("\(job.app): \(result.state)" + (detail.isEmpty ? "" : " — " + detail))
-                    if result.done == true { return }
-                    try await Task.sleep(nanoseconds: 1_000_000_000)
-                } while ProcessInfo.processInfo.systemUptime < deadline
-                showInstall("Timed out waiting for \(job.app) (\(job.entry))")
-            } catch {
-                showInstall("Web panel \(base.absoluteString): \(error.localizedDescription)")
+                let result = try decoder.decode(Receipt.self, from: data)
+                let detail = result.detail ?? ""
+                let message = "\(job.app): \(result.state)" + (detail.isEmpty ? "" : " — " + detail)
+                if result.done == true {
+                    guard result.state == "installed" else { return fail(message) }
+                    showInstall(message + installCount)
+                    return nil
+                }
+                showInstall(message + installCount)
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            return fail("Timed out waiting for \(job.app) (\(job.entry))")
+        } catch {
+            return fail("Web panel \(base.absoluteString): \(error.localizedDescription)")
+        }
+    }
+
+    // ---- The apps installed in iOS (the Apps menu) ----
+
+    private struct InstalledApp: Decodable {
+        let bundle: String
+        let name: String
+        let version: String
+    }
+
+    private struct AppList: Decodable { let apps: [InstalledApp] }
+
+    // Built from the last list the web panel gave; each opening asks for a fresh one.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === appsMenu else { return }
+        menu.removeAllItems()
+        menu.addItem(withTitle: "Install App…", action: #selector(chooseApp), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        if installedApps.isEmpty {
+            menu.addItem(withTitle: webPanelURL == nil ? "iOS Is Not Running" : "No Apps Installed",
+                         action: nil, keyEquivalent: "").isEnabled = false
+        }
+        for app in installedApps {
+            let title = app.version.isEmpty ? app.name : "\(app.name) \(app.version)"
+            let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            let actions = NSMenu(title: app.name)
+            for (title, action) in [("Open", #selector(openInstalledApp(_:))),
+                                    ("Uninstall…", #selector(uninstallApp(_:)))] {
+                let entry = actions.addItem(withTitle: title, action: action, keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = app.bundle
             }
+            item.submenu = actions
+        }
+        Task { await refreshInstalledApps() }
+    }
+
+    @discardableResult
+    private func refreshInstalledApps() async -> [InstalledApp]? {
+        guard let base = webPanelURL else {
+            installedApps = []
+            return nil
+        }
+        let request = URLRequest(url: base.appendingPathComponent("api/apps"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let list = try? JSONDecoder().decode(AppList.self, from: data) else { return nil }
+        installedApps = list.apps
+        return list.apps
+    }
+
+    private func postGuest(_ path: String, bundle: String) async -> Bool {
+        guard let base = webPanelURL else { return false }
+        var request = URLRequest(url: base.appendingPathComponent(path), timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["bundle": bundle])
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    @objc private func openInstalledApp(_ sender: NSMenuItem) {
+        guard let bundle = sender.representedObject as? String else { return }
+        Task { _ = await postGuest("api/open", bundle: bundle) }
+    }
+
+    @objc private func uninstallApp(_ sender: NSMenuItem) {
+        guard let bundle = sender.representedObject as? String,
+              let app = installedApps.first(where: { $0.bundle == bundle }) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Uninstall “\(app.name)”?"
+        alert.informativeText = "The app and its data are removed from iOS."
+        alert.addButton(withTitle: "Uninstall").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self else { return }
+            Task { await self.uninstall(app) }
+        }
+    }
+
+    // installd removes it in the background; it is gone once the list no longer has it.
+    private func uninstall(_ app: InstalledApp) async {
+        hideStatus?.cancel()
+        showInstall("Uninstalling \(app.name)…")
+        var gone = false
+        if await postGuest("api/uninstall", bundle: app.bundle) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 30
+            while !gone && ProcessInfo.processInfo.systemUptime < deadline {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if let apps = await refreshInstalledApps() { gone = !apps.contains { $0.bundle == app.bundle } }
+            }
+        }
+        showInstall(gone ? "\(app.name) uninstalled" : "Could not uninstall \(app.name)")
+        hideStatus = Task {
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            if !Task.isCancelled { view.installStatus.isHidden = true }
         }
     }
 
@@ -2629,6 +2765,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             self?.settings?.refreshLocation()
         }
         showLocationChoice()
+
+        appsMenu.delegate = self
+        let appsItem = NSMenuItem()
+        appsItem.submenu = appsMenu
+        bar.addItem(appsItem)
 
         let display = menu("View")
         for (title, key, tag) in [("Actual Size", "0", 0), ("Zoom In", "+", 1), ("Zoom Out", "-", -1)] {

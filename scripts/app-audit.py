@@ -13,6 +13,10 @@ and one PNG per app. "opened" records whether the FIFO write succeeded.
 Talks to the panel link like tools/panel.py (IDROID_PANEL_PORT, default 27042) and reads
 the container's processes and log through Docker (CARRYSEED_CONTAINER, default
 carryseed-idroid-1; IDROID_AUDIT_WAIT seconds after launching, default 8).
+
+For the Mac's libkrun VM, set CARRYSEED_WEB to its web panel (http://127.0.0.1:PORT, which
+opens apps through POST /api/open) and CARRYSEED_CONSOLE to the VM's console log (ikernel's
+crash lines). "running" is then left unknown: the VM has no `docker exec`.
 """
 import json
 import os
@@ -22,6 +26,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 import panel  # noqa: E402
@@ -64,6 +69,8 @@ APPS = [
 
 CONTAINER = os.environ.get("CARRYSEED_CONTAINER", "carryseed-idroid-1")
 WAIT = float(os.environ.get("IDROID_AUDIT_WAIT", "8"))
+WEB = os.environ.get("CARRYSEED_WEB")
+CONSOLE = os.environ.get("CARRYSEED_CONSOLE")
 
 
 class Panel:
@@ -91,6 +98,14 @@ def docker(*args):
 
 
 def open_app(bid):
+    if WEB:
+        req = urllib.request.Request(WEB.rstrip("/") + "/api/open", json.dumps({"bundle": bid}).encode(),
+                                     {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return json.load(r).get("opened") is True
+        except (OSError, ValueError):
+            return False
     # Without the FIFO check, redirection could create a regular file before the daemon starts.
     command = 'test -p /data/open-app.fifo && printf "%s\\n" "$0" > /data/open-app.fifo'
     try:
@@ -102,14 +117,28 @@ def open_app(bid):
 
 def running():
     """Names (`comm`, at most 15 characters) of the container's processes."""
+    if WEB:
+        return None
     out = docker("exec", CONTAINER, "sh", "-c", "cat /proc/[0-9]*/comm 2>/dev/null")
     return set(out.split("\n"))
 
 
+def console_size():
+    try:
+        return os.path.getsize(CONSOLE) if CONSOLE else 0
+    except OSError:
+        return 0
+
+
 def crashes(since, exe):
-    lines = subprocess.run(["docker", "logs", "--since", since, CONTAINER],
-                           capture_output=True, text=True)
-    text = lines.stdout + lines.stderr
+    if CONSOLE:
+        with open(CONSOLE, "rb") as f:
+            f.seek(since)
+            text = f.read().decode("utf-8", "replace")
+    else:
+        lines = subprocess.run(["docker", "logs", "--since", since, CONTAINER],
+                               capture_output=True, text=True)
+        text = lines.stdout + lines.stderr
     short = exe[:15]
     # "ikernel: guest fault (/Applications/Games.app/Games pid 453): signal 11 ..."
     pat = re.compile(r"ikernel: guest .*\((?:\S*/)?(%s|%s) pid" % (re.escape(exe), re.escape(short)))
@@ -151,7 +180,8 @@ def audit(out, names):
         time.sleep(1.2)
         p.home()  # a second press leaves a folder or the search the first press left open
         time.sleep(1.0)
-        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)) + "Z"
+        since = (console_size() if CONSOLE else
+                 time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)) + "Z")
         opened = open_app(bid)
         time.sleep(WAIT)
         alert = alert_up(p.frames.settled(1.0))
@@ -160,7 +190,8 @@ def audit(out, names):
             time.sleep(0.08)
             panel.touch(p.s, 2, *ALERT_CANCEL)
             time.sleep(1.5)
-        alive = exe[:15] in running()
+        names = running()
+        alive = None if names is None else exe[:15] in names
         file = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") + ".png"
         px = p.shot(os.path.join(out, file))
         crash = crashes(since, exe)
@@ -178,7 +209,7 @@ def audit(out, names):
         f.write("| --- | --- | --- | --- | --- | --- |\n")
         for r in results:
             f.write(f"| {r['name']} | {'yes' if r['opened'] else 'no'} | "
-                    f"{'yes' if r['running'] else 'no'} | {len(r['crashes'])} | "
+                    f"{ {True: 'yes', False: 'no', None: '?'}[r['running']]} | {len(r['crashes'])} | "
                     f"{r['flat']} | {r['shot']} |\n")
     return results
 

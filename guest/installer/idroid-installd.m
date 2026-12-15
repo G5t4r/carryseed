@@ -8,8 +8,9 @@
 // entry of the inbox, oldest first; also when it starts, for what came while iOS was not
 // running. Tracked jobs report to Android. Other senders see failures in an iOS alert.
 // The host can also open installed apps through /dev/idroid-open-app, one bundle ID per line
-// (and announce a new time zone with the line "-timezone", or give the phone a position with
-// "-location LATITUDE LONGITUDE ACCURACY" and take it away with "-location off").
+// (and announce a new time zone with the line "-timezone", give the phone a position with
+// "-location LATITUDE LONGITUDE ACCURACY" and take it away with "-location off", or remove an
+// app installed here with "-uninstall BUNDLE_ID").
 //
 // How an app is installed: iOS 27's LaunchServices registers apps only for installd, and
 // installd checks the signature an app came with (an IPA's own, or none, does not pass).
@@ -71,6 +72,7 @@
 
 @interface MCMContainer : NSObject
 + (instancetype)containerWithIdentifier:(NSString*)ident createIfNecessary:(BOOL)create existed:(BOOL*)existed error:(NSError**)error;
+- (BOOL)destroyContainerWithError:(NSError**)error;
 @property(readonly) NSURL* url;
 @end
 
@@ -392,6 +394,77 @@ static void processClaim(NSString* entry, NSMutableSet* blocked) {
   if (why) alert([NSString stringWithFormat:@"Cannot install “%@”", name], why);
 }
 
+// Installs and uninstalls never overlap: they share the bundle containers and LaunchServices.
+static NSObject* installLock(void) {
+  static NSObject* lock;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ lock = [NSObject new]; });
+  return lock;
+}
+
+// Gives an emptied data container back the folders containermanagerd makes in a new one,
+// owned by mobile as the app expects.
+static BOOL emptyDataContainer(NSString* dir) {
+  NSFileManager* fm = NSFileManager.defaultManager;
+  for (NSString* name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+    if ([name hasPrefix:@".com.apple.mobile_container_manager"]) continue;
+    if (![fm removeItemAtPath:[dir stringByAppendingPathComponent:name] error:nil]) return NO;
+  }
+  for (NSString* sub in @[@"Documents", @"Library", @"Library/Caches", @"Library/Preferences", @"SystemData", @"tmp"]) {
+    NSString* path = [dir stringByAppendingPathComponent:sub];
+    if (mkdir(path.fileSystemRepresentation, 0755) != 0 || chown(path.fileSystemRepresentation, 501, 501) != 0)
+      return NO;
+  }
+  return YES;
+}
+
+// "-uninstall BUNDLE_ID": an app this daemon installed, one in a bundle container of
+// containermanagerd's (never a system app). Its .app leaves the container, LaunchServices
+// forgets it in the same rebuild that registers apps (the app goes back if it does not),
+// and its data container goes, or is emptied where containermanagerd cannot destroy it.
+static NSString* uninstallApp(NSString* ident) {
+  BOOL existed = NO;
+  MCMContainer* bundle = [NSClassFromString(@"MCMAppContainer") containerWithIdentifier:ident
+                             createIfNecessary:NO existed:&existed error:nil];
+  // realpath, not stringByResolvingSymlinksInPath, which drops the leading /private.
+  char resolved[PATH_MAX];
+  NSString* dir = bundle.url.path && realpath(bundle.url.path.fileSystemRepresentation, resolved)
+                      ? @(resolved) : nil;
+  if (!existed || ![dir hasPrefix:@"/private/var/containers/Bundle/Application/"] || !realDirectory(dir))
+    return @"It is not an app installed here.";
+  NSString* app = nil;
+  for (NSString* file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+    if (!appName(file) || !realDirectory([dir stringByAppendingPathComponent:file])) continue;
+    if (app) return @"Unexpected contents in the bundle container.";
+    app = file;
+  }
+  if (!app) return @"Its bundle container holds no app.";
+  if (mkdir(kTransactions.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) return @"No room to set it aside.";
+  NSString* from = [dir stringByAppendingPathComponent:app];
+  NSString* aside = [kTransactions stringByAppendingPathComponent:
+      [@".retired-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+  if (!moveAside(from, aside)) return @"Cannot move the app out of its container.";
+  if (!rebuildRegistration(ident, nil, NO, nil)) {
+    BOOL back = moveAside(aside, from);
+    NSDictionary* info = installDictionary([from stringByAppendingPathComponent:@"Info.plist"]);
+    if (back) rebuildRegistration(ident, from, YES, info);
+    return back ? @"LaunchServices did not forget it; it stays installed." : @"LaunchServices did not forget it.";
+  }
+  [NSFileManager.defaultManager removeItemAtPath:aside error:nil];
+  MCMContainer* data = [NSClassFromString(@"MCMAppDataContainer") containerWithIdentifier:ident
+                           createIfNecessary:NO existed:&existed error:nil];
+  if (existed && data) {
+    NSError* why = nil;
+    BOOL destroyed = [data respondsToSelector:@selector(destroyContainerWithError:)] &&
+                     [data destroyContainerWithError:&why];
+    if (!destroyed) {
+      NSLog(@"%@: data container not destroyed (%@); emptying it", ident, why.localizedDescription ?: @"no API");
+      if (!emptyDataContainer(data.url.path)) return @"The app is gone, but its data could not all be removed.";
+    }
+  }
+  return nil;
+}
+
 static void scan(void) {
   NSFileManager* fm = NSFileManager.defaultManager;
   if (mkdir(kTransactions.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) return;
@@ -546,6 +619,13 @@ static void openAppByte(char c) {
     setLocation(line + 10);
     return;
   }
+  if (!strncmp(line, "-uninstall ", 11)) {
+    NSString* ident = [NSString stringWithUTF8String:line + 11];
+    NSString* why;
+    @synchronized(installLock()) { why = uninstallApp(ident); }
+    NSLog(@"uninstall %@: %@", ident, why ?: @"removed");
+    return;
+  }
   NSString *bid = [NSString stringWithUTF8String:line];
   LSApplicationWorkspace *ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   if (![ws applicationIsInstalled:bid])
@@ -603,7 +683,7 @@ int main(void) {
     int fd = open(wake.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
     if (fd < 0) NSLog(@"%@: %s; looking every 10 s", wake, strerror(errno));
     while (true) {
-      scan();
+      @synchronized(installLock()) { scan(); }
       char buf[64];
       if (fd < 0) sleep(10);
       else {

@@ -19,6 +19,7 @@ import threading
 import time
 import zipfile
 import zlib
+from contextlib import ExitStack, contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -473,6 +474,97 @@ DATA = Path("/data")
 MAX_UPLOAD = 4 * 1024**3
 
 
+class EncryptedIPA(ValueError):
+    """The guest cannot launch App Store-encrypted code."""
+
+    def __init__(self, path=None):
+        message = ("This app is encrypted by the App Store and cannot run in Carryseed. "
+                   "Install an unencrypted (decrypted or self-built) .ipa.")
+        super().__init__(message if path is None else f"{message} Encrypted: {path}")
+
+
+def _read_fields(f, offset, end, fmt):
+    """Keep each fixed-size read inside its file, slice or load command."""
+    size = struct.calcsize(fmt)
+    if offset < 0 or offset + size > end:
+        raise struct.error("Truncated Mach-O")
+    f.seek(offset)
+    return struct.unpack(fmt, f.read(size))
+
+
+def _encrypted_slice(f, start, end):
+    """Read only the public Mach-O header and load command fields needed for cryptid."""
+    magic, = _read_fields(f, start, end, "<I")
+    header_size = {0xFEEDFACE: 28, 0xFEEDFACF: 32}.get(magic)
+    if not header_size:
+        return False
+    count, size = _read_fields(f, start + 16, end, "<II")
+    pos = start + header_size
+    commands_end = pos + size
+    if commands_end > end or count > size // 8:
+        return False
+    for _ in range(count):
+        cmd, length = _read_fields(f, pos, commands_end, "<II")
+        if length < 8 or pos + length > commands_end:
+            return False
+        # LC_ENCRYPTION_INFO and LC_ENCRYPTION_INFO_64 share the cryptid offset.
+        if cmd in (0x21, 0x2C):
+            cryptid, = _read_fields(f, pos + 16, pos + length, "<I")
+            if cryptid:
+                return True
+        pos += length
+    return False
+
+
+def _macho_slices(f, end):
+    """Yield file ranges without allocating a table based on an untrusted count."""
+    magic, = _read_fields(f, 0, end, ">I")
+    # Universal binaries use big-endian fat_arch or fat_arch_64 records.
+    fmt = {0xCAFEBABE: ">8xII4x", 0xCAFEBABF: ">8xQQ8x"}.get(magic)
+    if fmt is None:
+        yield 0, end
+        return
+    count, = _read_fields(f, 4, end, ">I")
+    stride = struct.calcsize(fmt)
+    table_end = 8 + count * stride
+    if table_end > end:
+        return
+    for pos in range(8, table_end, stride):
+        start, size = _read_fields(f, pos, end, fmt)
+        if table_end <= start and start + size <= end:
+            yield start, start + size
+
+
+def _encrypted_macho(path):
+    """Check every architecture. Leave unrelated files and malformed binaries to the guest."""
+    if not path.is_file():
+        return False
+    with path.open("rb") as f:
+        end = os.fstat(f.fileno()).st_size
+        if end < 8:  # Too short for even a fat header.
+            return False
+        for start, limit in _macho_slices(f, end):
+            try:
+                if _encrypted_slice(f, start, limit):
+                    return True
+            except struct.error:
+                continue  # A truncated slice says nothing about the next architecture.
+    return False
+
+
+def _check_encryption(app, executable):
+    # CFBundleExecutable is an untrusted filename, never a path outside the bundle.
+    if (not isinstance(executable, str) or executable in ("", ".", "..")
+            or "/" in executable or "\0" in executable):
+        executable = app.stem
+    if _encrypted_macho(app / executable):
+        raise EncryptedIPA()
+    for folder in ("Frameworks", "PlugIns"):
+        for path in (app / folder).rglob("*"):
+            if _encrypted_macho(path):
+                raise EncryptedIPA(path.relative_to(app))
+
+
 def extract_ipa(source, out: Path):
     """Extract into an empty staging directory. Never write through archive links."""
     links = []
@@ -519,14 +611,17 @@ def extract_ipa(source, out: Path):
             pass
         dest.unlink()
 
-    bundle = None
+    bundle = executable = None
     try:
         with (app / "Info.plist").open("rb") as f:
             metadata = plistlib.load(f)
-        if isinstance(metadata, dict) and isinstance(metadata.get("CFBundleIdentifier"), str):
-            bundle = metadata["CFBundleIdentifier"]
+        if isinstance(metadata, dict):
+            executable = metadata.get("CFBundleExecutable")
+            if isinstance(metadata.get("CFBundleIdentifier"), str):
+                bundle = metadata["CFBundleIdentifier"]
     except (OSError, ValueError, plistlib.InvalidFileException, ExpatError):
         pass  # The guest validates the bundle and reports any installation error.
+    _check_encryption(app, executable)
     return app.name, bundle
 
 
@@ -557,6 +652,98 @@ def set_time_zone(zone, root=None, saved=None):
     tmp.write_text(zone + "\n")
     tmp.replace(saved)
     return changed
+
+
+@contextmanager
+def _app_dir(*parts, parent=None):
+    # Keep each directory pinned while inspecting its children, even during an install.
+    with ExitStack() as stack:
+        for part in parts:
+            parent = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            stack.callback(os.close, parent)
+        yield parent
+
+
+def _container_app(container):
+    with os.scandir(container) as entries:
+        apps = [e.name for e in entries if e.name.endswith(".app") and e.is_dir(follow_symlinks=False)]
+    if len(apps) != 1:
+        return None
+    with _app_dir(apps[0], parent=container) as app:
+        fd = os.open("Info.plist", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=app)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+                return None
+            info = plistlib.loads(f.read(1024 * 1024))
+    if not isinstance(info, dict):
+        return None
+
+    def string(key):
+        value = info.get(key)
+        return value if isinstance(value, str) else ""
+
+    bundle = string("CFBundleIdentifier")
+    if not bundle:
+        return None
+    name = string("CFBundleDisplayName") or string("CFBundleName") or Path(apps[0]).stem
+    return dict(bundle=bundle, name=name, version=string("CFBundleShortVersionString"),
+                build=string("CFBundleVersion"))
+
+
+def installed_apps(root=None):
+    """Only user bundle containers are eligible for uninstall."""
+    base = (root or DATA / "root", "private", "var", "containers", "Bundle", "Application")
+    apps = []
+    try:
+        with _app_dir(*base) as directory, os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    with _app_dir(entry.name, parent=directory) as container:
+                        app = _container_app(container)
+                    if app:
+                        apps.append(app)
+                except Exception:
+                    # A malformed plist or disappearing container must not hide other apps.
+                    continue
+    except OSError:
+        return []
+    return sorted(apps, key=lambda app: app["name"].casefold())
+
+
+def _validate_bundle(bundle):
+    if not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,199}", bundle):
+        raise ValueError("expected a bundle identifier")
+
+
+def _send_app_command(line, fifo):
+    try:
+        fd = os.open(fifo or DATA / "open-app.fifo", os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        os.write(fd, line)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def open_app(bundle, fifo=None):
+    """Ask the running guest (idroid-installd) to open the app with this bundle identifier.
+    False when nothing reads the FIFO (iOS is not up yet)."""
+    _validate_bundle(bundle)
+    return _send_app_command(bundle.encode() + b"\n", fifo)
+
+
+def uninstall_app(bundle, fifo=None, root=None):
+    _validate_bundle(bundle)
+    if not any(app["bundle"] == bundle for app in installed_apps(root)):
+        raise ValueError("not an installed app")
+    return _send_app_command(b"-uninstall " + bundle.encode() + b"\n", fifo)
 
 
 def announce_time_zone(fifo=None):
@@ -794,6 +981,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self._json(install_result(self.path.rsplit("/", 1)[1]))
                 except (OSError, UnicodeError):
                     self._json({"error": "Cannot read receipt"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            elif self.path == "/api/apps":
+                self._json({"apps": installed_apps()})
             elif self.path == "/api/battery":
                 self._json(battery.snapshot())
             elif self.path == "/api/setup":
@@ -885,6 +1074,9 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                         remaining -= len(chunk)
                     upload.seek(0)
                     result = queue_ipa(upload, size)
+            except EncryptedIPA as e:
+                self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                return
             except (ValueError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error,
                     FileExistsError, NotADirectoryError, IsADirectoryError) as e:
                 self._json({"error": f"Invalid IPA: {e}"}, HTTPStatus.BAD_REQUEST)
@@ -937,6 +1129,19 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     return
                 self._json({"zone": data.get("zone"), "changed": changed,
                             "announced": changed and announce_time_zone()})
+                return
+            if self.path == "/api/open":
+                try:
+                    self._json({"opened": open_app(data.get("bundle"))})
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                return
+            if self.path == "/api/uninstall":
+                try:
+                    bundle = data.get("bundle") if isinstance(data, dict) else None
+                    self._json({"queued": uninstall_app(bundle)})
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 return
             if self.path == "/api/location":
                 if location is None:

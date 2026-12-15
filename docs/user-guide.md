@@ -80,12 +80,16 @@ saved empty).
 ## Install an app
 
 Carryseed installs unencrypted `.ipa` files: apps you build yourself or open-source apps. Apps
-downloaded from the App Store are encrypted and do not run.
+downloaded from the App Store are encrypted and do not run: Carryseed says so when you add one,
+before installing anything.
 
-- Drop the `.ipa` onto the window, or choose Device > Install App… (Command-O), or open the file
-  with Carryseed from Finder.
+- Drop one or more `.ipa` files onto the window, or choose Device > Install App… (Command-O), or
+  open the files with Carryseed from Finder. Several install one after another; the window shows
+  which one is installing ("2 of 3") and lists any that failed, with the reason.
+- Installing an app that is already installed updates it and keeps its data.
 
-The new icon appears on the Home Screen when installation finishes. `guest/hello` is a minimal
+The new icon appears on the Home Screen when installation finishes. The **Apps** menu lists the
+apps you installed: open one, or uninstall it (the app and its data are removed). `guest/hello` is a minimal
 sample app (`scripts/build-hello.sh` builds `build/hello/CarryseedHello.ipa`).
 
 ## Stop, restart, start over

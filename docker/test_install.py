@@ -5,6 +5,7 @@ import json
 import os
 import plistlib
 import stat
+import struct
 import sys
 import tempfile
 import unittest
@@ -92,7 +93,31 @@ class SetupTests(unittest.TestCase):
             self.assertFalse(get()["ready"])
 
 
+def macho(cryptid):
+    """Synthetic mach_header_64 followed by LC_ENCRYPTION_INFO_64."""
+    header = struct.pack("<8I", 0xFEEDFACF, 0x100000C, 0, 2, 1, 24, 0, 0)
+    return header + struct.pack("<6I", 0x2C, 24, 0, 0, cryptid, 0)
+
+
+def macho32(cryptid):
+    header = struct.pack("<7I", 0xFEEDFACE, 12, 0, 2, 1, 20, 0)
+    return header + struct.pack("<5I", 0x21, 20, 0, 0, cryptid)
+
+
+def fat_macho(first, second, wide=False):
+    """Wrap two synthetic slices in a big-endian universal header."""
+    fmt = ">IIQQ8x" if wide else ">IIII4x"
+    offset = 8 + 2 * struct.calcsize(fmt)
+    header = struct.pack(">II", 0xCAFEBABF if wide else 0xCAFEBABE, 2)
+    header += struct.pack(fmt, 12, 0, offset, len(first))
+    header += struct.pack(fmt, 0x100000C, 0, offset + len(first), len(second))
+    return header + first + second
+
+
 class InstallTests(unittest.TestCase):
+    encrypted_message = ("This app is encrypted by the App Store and cannot run in Carryseed. "
+                         "Install an unencrypted (decrypted or self-built) .ipa.")
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -116,8 +141,56 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((self.app / "__MACOSX").exists())
         self.assertFalse((self.out / "ignored").exists())
 
+    def test_encrypted_main(self):
+        data = ipa({"Payload/X.app/Info.plist": plistlib.dumps({"CFBundleExecutable": "Runner"}),
+                    "Payload/X.app/Runner": macho(1)})
+        with self.assertRaises(panel.EncryptedIPA) as error:
+            panel.extract_ipa(data, self.out)
+        self.assertEqual(str(error.exception), self.encrypted_message)
+
+    def test_encrypted_nested_code(self):
+        for path in ("Frameworks/X.framework/X", "PlugIns/Widget.appex/Widget"):
+            with self.subTest(path=path):
+                data = ipa({"Payload/X.app/X": macho(0), "Payload/X.app/" + path: macho(1)})
+                with self.assertRaises(panel.EncryptedIPA) as error:
+                    panel.extract_ipa(data, self.out / path)
+                self.assertEqual(str(error.exception), self.encrypted_message + " Encrypted: " + path)
+
+    def test_encrypted_fat_slice(self):
+        for wide in (False, True):
+            with self.subTest(wide=wide), self.assertRaises(panel.EncryptedIPA):
+                binary = fat_macho(macho32(0), macho(1), wide)
+                panel.extract_ipa(ipa({"Payload/X.app/X": binary}), self.out / str(wide))
+
+    def test_encrypted_32_bit(self):
+        with self.assertRaises(panel.EncryptedIPA):
+            panel.extract_ipa(ipa({"Payload/X.app/X": macho32(1)}), self.out)
+
+    def test_truncated_macho(self):
+        # The next slice's magic must not be read as the missing cryptid.
+        short = fat_macho(macho32(0)[:-4], macho(0), wide=True)
+        data = ipa({"Payload/X.app/X": macho(1)[:-1],
+                    "Payload/X.app/Frameworks/bad": b"garbage",
+                    "Payload/X.app/Frameworks/short": short,
+                    "Payload/X.app/Frameworks/past-end": fat_macho(macho32(0), macho(1))[:-1]})
+        self.assertEqual(panel.extract_ipa(data, self.out), ("X.app", None))
+
+    def test_encrypted_upload(self):
+        body = ipa({"Payload/X.app/X": macho(1)}).getvalue()
+        sock = Mock()
+        sock.makefile.return_value = io.BytesIO(
+            b"POST /api/install HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/octet-stream\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        with patch.object(panel, "DATA", self.out):
+            panel.make_handler(None, None)(sock, ("127.0.0.1", 1234), None)
+            self.assertEqual(list(panel.inbox().iterdir()), [])
+        response = b"".join(call.args[0] for call in sock.sendall.call_args_list)
+        self.assertTrue(response.startswith(b"HTTP/1.1 400"))
+        self.assertEqual(json.loads(response.split(b"\r\n\r\n", 1)[1]), {"error": self.encrypted_message})
+
     def test_tracked_install(self):
-        data = ipa({"Payload/X.app/Info.plist": plistlib.dumps({"CFBundleIdentifier": "dev.test.x"})})
+        data = ipa({"Payload/X.app/Info.plist": plistlib.dumps({"CFBundleIdentifier": "dev.test.x"}),
+                    "Payload/X.app/X": macho(0)})
         with patch.object(panel, "DATA", self.out):
             inbox = panel.inbox()
             inbox.mkdir(parents=True)
@@ -188,6 +261,108 @@ class TimeZoneTests(unittest.TestCase):
         fifo = Path(self.tmp.name) / "fifo"
         os.mkfifo(fifo)
         self.assertFalse(panel.announce_time_zone(fifo))
+
+class OpenAppTests(unittest.TestCase):
+    def test_writes_one_line_to_a_reader(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo = Path(d) / "fifo"
+            os.mkfifo(fifo)
+            self.assertFalse(panel.open_app("com.apple.calculator", fifo))
+            r = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                self.assertTrue(panel.open_app("com.apple.calculator", fifo))
+                self.assertEqual(os.read(r, 100), b"com.apple.calculator\n")
+            finally:
+                os.close(r)
+
+    def test_rejects_other_lines(self):
+        for bundle in ("", "-timezone", "-location 1 2 3", "a\nb", "a b", None, 3, "x" * 201):
+            with self.assertRaises(ValueError):
+                panel.open_app(bundle, "/nonexistent")
+
+
+class InstalledAppTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "root"
+        self.apps = self.root / "private/var/containers/Bundle/Application"
+        self.fifo = Path(temp.name) / "fifo"
+        os.mkfifo(self.fifo)
+
+    def add_app(self, path, bundle, fmt=plistlib.FMT_XML, **fields):
+        app = self.apps / path
+        app.mkdir(parents=True)
+        info = dict(CFBundleIdentifier=bundle, **fields)
+        (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=fmt))
+        return app
+
+    def test_installed_apps(self):
+        self.assertEqual(panel.installed_apps(self.root), [])
+        app = self.add_app("A/X.app", "com.example.app", plistlib.FMT_BINARY,
+                           CFBundleDisplayName="Zulu", CFBundleName="X",
+                           CFBundleShortVersionString="1.2", CFBundleVersion="42")
+        self.add_app("B/Y.app", "com.example.y", CFBundleName="alpha", CFBundleVersion=3)
+        self.add_app("C/One.app", "com.example.one")
+        self.add_app("C/Two.app", "com.example.two")
+        (self.apps / "D").symlink_to(app.parent)
+        (self.apps / "E/Broken.app").mkdir(parents=True)
+        (self.apps / "E/Broken.app/Info.plist").write_bytes(b"broken")
+        (self.apps / "F").mkdir()
+        (self.apps / "F/Link.app").symlink_to(app)
+        (self.apps / "G/Link.app").mkdir(parents=True)
+        (self.apps / "G/Link.app/Info.plist").symlink_to(app / "Info.plist")
+        self.add_app("H/Large.app", "com.example.large", extra="x" * (1024 * 1024))
+        self.add_app("I/Invalid.app", 123)
+        self.assertEqual(panel.installed_apps(self.root), [
+            dict(bundle="com.example.y", name="alpha", version="", build=""),
+            dict(bundle="com.example.app", name="Zulu", version="1.2", build="42"),
+        ])
+
+    def test_uninstall(self):
+        self.add_app("A/Example.app", "com.example.app")
+        self.assertEqual(panel.installed_apps(self.root)[0]["name"], "Example")
+        self.assertFalse(panel.uninstall_app("com.example.app", self.fifo, self.root))
+        r = os.open(self.fifo, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            self.assertTrue(panel.uninstall_app("com.example.app", self.fifo, self.root))
+            self.assertEqual(os.read(r, 100), b"-uninstall com.example.app\n")
+        finally:
+            os.close(r)
+
+    def test_rejects_uninstall(self):
+        self.add_app(self.root / "Applications/System.app", "com.apple.system")
+        self.apps.parent.parent.mkdir(parents=True)
+        self.apps.parent.symlink_to(self.root / "Applications")
+        self.add_app(self.root / "Applications/Application/A/System.app", "com.apple.system")
+        with self.assertRaisesRegex(ValueError, "not an installed app"):
+            panel.uninstall_app("com.apple.system", self.fifo, self.root)
+        for bundle in ("", "-timezone", "a\nb", "a b", None, 3, "x" * 201):
+            with self.assertRaisesRegex(ValueError, "expected a bundle identifier"):
+                panel.uninstall_app(bundle, self.fifo, self.root)
+
+    def test_app_routes(self):
+        self.add_app("A/Example.app", "com.example.app")
+        handler = panel.make_handler(None, None)
+
+        def request(route, status, bundle=None, origin="localhost"):
+            body = json.dumps({"bundle": bundle}).encode() if bundle else b""
+            sock = Mock()
+            sock.makefile.return_value = io.BytesIO(
+                f"{route} HTTP/1.0\r\nHost: localhost\r\nOrigin: http://{origin}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+            handler(sock, ("127.0.0.1", 1234), None)
+            response = b"".join(call.args[0] for call in sock.sendall.call_args_list)
+            self.assertTrue(response.startswith(f"HTTP/1.1 {status} ".encode()))
+            if status == 200:
+                return json.loads(response.split(b"\r\n\r\n", 1)[1])
+
+        with patch.object(panel, "DATA", self.root.parent):
+            self.assertEqual(request("GET /api/apps", 200), {"apps": panel.installed_apps(self.root)})
+            self.assertEqual(request("POST /api/uninstall", 200, "com.example.app"), {"queued": False})
+            request("POST /api/uninstall", 400, "com.example.unknown")
+            request("POST /api/uninstall", 403, "com.example.app", "other.example")
+
 
 class LocationTests(unittest.TestCase):
     def setUp(self):
