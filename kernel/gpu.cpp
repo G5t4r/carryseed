@@ -16,6 +16,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <time.h>
 #include <linux/vm_sockets.h>
 #include <unistd.h>
 
@@ -306,11 +307,22 @@ uint32_t g_generation = 0;        // bumped at the client's end: a connection of
 std::map<uint64_t, uint64_t> g_blocks;  // region offset -> bytes, mapped in the window
 int g_opens = 0;  // the 'RGFX' connections this process holds
 
-int dial() {
+// A vsock connect's wait for the host's answer. Linux waits 2 s by default; a connect that timed
+// out (errno 110, in about one boot of three, while apps opened) left that call, and where it
+// was the device's opening the whole process, without a GPU: a WebKit GPU process so left a
+// web view black (ScriptWidget's editor).
+constexpr time_t kVsockConnectSeconds = 15;
+
+int dial_once() {
   if (g_vsock.svm_family == AF_VSOCK) {
     int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd >= 0 && connect(fd, reinterpret_cast<sockaddr*>(&g_vsock), sizeof g_vsock)) {
+    if (fd < 0) return -1;
+    timeval wait{kVsockConnectSeconds, 0};
+    setsockopt(fd, AF_VSOCK, SO_VM_SOCKETS_CONNECT_TIMEOUT, &wait, sizeof wait);
+    if (connect(fd, reinterpret_cast<sockaddr*>(&g_vsock), sizeof g_vsock)) {
+      const int e = errno;
       ::close(fd);
+      errno = e;
       return -1;
     }
     return fd;
@@ -335,10 +347,29 @@ int dial() {
   if (g_host[0] == '@') addr.sun_path[0] = 0;  // the abstract namespace
   if (connect(fd, reinterpret_cast<sockaddr*>(&addr),
               static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + len)) != 0) {
+    const int e = errno;
     ::close(fd);
+    errno = e;
     return -1;
   }
   return fd;
+}
+
+// A connection to the host. A connect that timed out or was reset while the host is busy is
+// tried again, a few times, before the process goes without a GPU; one the host refuses (no
+// one listens) is not.
+int dial() {
+  constexpr int kTries = 4;
+  for (int t = 1;; t++) {
+    const int fd = dial_once();
+    if (fd >= 0 || t == kTries || (errno != ETIMEDOUT && errno != ECONNRESET && errno != EAGAIN && errno != EINTR))
+      return fd;
+    const int e = errno;
+    logf("ikernel: host pid %d: connecting to the GPU's host at %s failed (errno %d), trying again", getpid(),
+         g_host.c_str(), e);
+    timespec pause{0, 200'000'000L * t};
+    nanosleep(&pause, nullptr);
+  }
 }
 
 // One request and its reply. The reply's bytes past its header land in `bytes`, a file it
@@ -413,7 +444,7 @@ int take_connection(uint32_t* generation) {
   }
   int fd = dial();
   if (fd < 0) {
-    logf("ikernel: the GPU's host at %s is gone (errno %d)", g_host.c_str(), errno);
+    logf("ikernel: host pid %d: the GPU's host at %s is gone (errno %d)", getpid(), g_host.c_str(), errno);
     return -1;
   }
   gpulink::Request rq{};
