@@ -922,24 +922,39 @@ uint64_t build_stack(const Image& exe, const char* guest_path, int argc, const c
   int nenv = 0;
   while (envp && envp[nenv]) ++nenv;
 
-  // Strings at the top, then the pointer block below them.
-  uint64_t sp = kTop;
-  auto push_str = [&](const char* s) {
+  // Strings at the top, then the pointer block below them. XNU packs the strings upward: the
+  // executable path, then (from the next 8-byte boundary) argv and envp, then (from the next
+  // boundary) the other apple strings, zeros after the last up to the top, which is 8-aligned.
+  // Code that scans from the environment upward so finds the apple strings next, not the end of
+  // the stack (QQ reads past its last environment string, looking for DYLD_INSERT_LIBRARIES).
+  auto up8 = [](uint64_t v) { return (v + 7) & ~7ull; };
+  uint64_t total = up8(strlen(exec_apple) + 1);
+  for (int i = 0; i < argc; ++i) total += strlen(argv[i]) + 1;
+  for (int i = 0; i < nenv; ++i) total += strlen(envp[i]) + 1;
+  total = up8(total);
+  for (int i = 0; i < napple; ++i) total += strlen(apple[i]) + 1;
+  uint64_t at = kTop - up8(total);
+  uint64_t sp = at;
+  auto put_str = [&](const char* s) {
     size_t n = strlen(s) + 1;
-    sp -= n;
-    memcpy(reinterpret_cast<void*>(sp), s, n);
-    return sp;
+    uint64_t here = at;
+    memcpy(reinterpret_cast<void*>(here), s, n);
+    at += n;
+    return here;
   };
+  const uint64_t exec_str = put_str(exec_apple);
+  at = up8(at);
   uint64_t* ptrs = static_cast<uint64_t*>(alloca(sizeof(uint64_t) * (argc + nenv + napple + 8)));
   int np = 0;
   ptrs[np++] = exe.mh;
   ptrs[np++] = static_cast<uint64_t>(argc);
-  for (int i = 0; i < argc; ++i) ptrs[np++] = push_str(argv[i]);
+  for (int i = 0; i < argc; ++i) ptrs[np++] = put_str(argv[i]);
   ptrs[np++] = 0;
-  for (int i = 0; i < nenv; ++i) ptrs[np++] = push_str(envp[i]);
+  for (int i = 0; i < nenv; ++i) ptrs[np++] = put_str(envp[i]);
   ptrs[np++] = 0;
-  ptrs[np++] = push_str(exec_apple);
-  for (int i = 0; i < napple; ++i) ptrs[np++] = push_str(apple[i]);
+  at = up8(at);
+  ptrs[np++] = exec_str;
+  for (int i = 0; i < napple; ++i) ptrs[np++] = put_str(apple[i]);
   ptrs[np++] = 0;
   sp &= ~15ull;
   sp -= np * 8;

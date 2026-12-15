@@ -229,6 +229,10 @@ move the backup back to `PRBPosterExtensionDataStore` before booting.
   with `scripts/sym.sh`. Note that it freezes the process for several seconds.
 - **Guest `stderr` and `os_log`:** reach the log only when `--log trap` is enabled for the
   programs listed in `--only` (add `--guest-env OS_ACTIVITY_DT_MODE=1` for `os_log`).
+- **`--only` withholds `--guest-env`:** programs it does not name get none of the `--guest-env`
+  strings. On the Mac (`CARRYSEED_KERNEL_ARGS=--log,trap,--only,X`) that includes Core
+  Animation's `CA_DISABLE_PRECOMPILED_PIPELINES=1`, so backboardd asks for `inplace_copy_lph`,
+  which the Mac's GPU refuses, and aborts again and again: the boot never finishes.
 - **`run.sh` vs booted system:** under `IDROID_TARGET=shell`, `scripts/run.sh` kills any
   booted `shell` system because both share the same arena directory. Running beside a booted
   system requires `--scratch` (handled automatically by `IDROID_TARGET=app scripts/run.sh`
