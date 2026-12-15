@@ -160,9 +160,13 @@
       <p>iPhones and Apple Silicon Macs share the arm64 architecture, so iOS code runs directly on
         your Mac’s CPU and only the kernel is replaced. Carryseed’s <code>ikernel</code> plays XNU
         inside a small Linux VM that ships in the app: every system call iOS makes is trapped and
-        answered there, and the screen, touch, keyboard and sound are linked to the Mac app.</p>
+        answered there, and touch, keyboard and sound are linked to the Mac app. iOS’s Metal calls
+        go from <code>ikernel</code> over vsock to <code>gpu-host</code> on the Mac, which translates
+        them to Vulkan and runs them on the Mac’s GPU through KosmicKrisp (Mesa’s Vulkan on Metal);
+        the screen goes straight into the app’s window. OpenGL ES runs on top of Metal, and video
+        goes through the Mac’s VideoToolbox.</p>
       <figure><img src="diagrams/architecture.svg" width="1200" height="760"
-        alt="Carryseed.app on the Mac starts a Linux VM. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU."></figure>
+        alt="Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. Their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac’s GPU through KosmicKrisp and shows the screen in the app’s window."></figure>
       <figure><img src="diagrams/system-call.svg" width="1200" height="420" loading="lazy"
         alt="One system call: iOS code executes svc #0x80, seccomp traps it, ikernel answers it like XNU using shared state, and the result goes back to the app."></figure>
     </section>
@@ -200,8 +204,9 @@
       <table aria-labelledby="roadmap-title">
         <thead><tr><th scope="col">Version</th><th scope="col">Goal</th></tr></thead>
         <tbody>
-          <tr><th scope="row">0.1.x</th><td><strong>First public release</strong>: iOS boots on the Mac, the built-in apps work, your own <code>.ipa</code> apps install, with the wallpaper and the rest of the look</td></tr>
-          <tr><th scope="row">0.2.x</th><td>Load plugins into apps to learn how tweaks work</td></tr>
+          <tr><th scope="row">0.1.x</th><td>First public release: iOS boots on the Mac, the built-in apps work, your own <code>.ipa</code> apps install, with the wallpaper and the rest of the look</td></tr>
+          <tr><th scope="row">0.2.x</th><td><strong>The Mac’s GPU</strong> (current): iOS draws with Metal and OpenGL ES on the Mac’s GPU, video goes through the Mac’s VideoToolbox, one libkrun VM on macOS 27</td></tr>
+          <tr><th scope="row">Later</th><td>Load plugins into apps to learn how tweaks work</td></tr>
         </tbody>
       </table>
     </section>

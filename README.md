@@ -115,8 +115,9 @@ it helps others find the project.
 
 | Version | Goal |
 | --- | --- |
-| **0.1.x** | **First public release**: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
-| 0.2.x | Loading plugins into apps, for learning how tweaks work |
+| 0.1.x | First public release: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
+| **0.2.x** | **The Mac's GPU** (current): iOS draws with Metal and OpenGL ES on the Mac's GPU, video goes through the Mac's VideoToolbox, one libkrun VM on macOS 27 |
+| Later | Loading plugins into apps, for learning how tweaks work |
 
 Details are in section 8 of [PLAN.md](PLAN.md).
 
@@ -124,18 +125,27 @@ Details are in section 8 of [PLAN.md](PLAN.md).
 
 iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel is replaced:
 
-![How Carryseed works: Carryseed.app starts a Linux VM where unmodified iOS processes run natively and ikernel answers their system calls](site/diagrams/architecture.svg)
+![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's GPU and shows the screen in the app's window](site/diagrams/architecture.svg)
 
 - **`ikernel` plays XNU.** Every system call iOS makes is intercepted via Linux `seccomp` and
   answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
 - **Real processes.** Each iOS process is a Linux process in the VM, sharing kernel
   state through shared memory.
+- **Metal on the Mac's GPU.** iOS's Metal driver hands its work to `ikernel`, which passes it
+  over vsock to `gpu-host` on the Mac. `gpu-host` translates Metal to Vulkan (`reims-vgpu` and
+  `metal2vulkan`), runs it on the Mac's GPU through KosmicKrisp (Mesa's Vulkan on Metal) and
+  draws the screen straight into the app's window. OpenGL ES runs on top of Metal, and video
+  goes through the Mac's VideoToolbox.
 - **Hardware described, not emulated.** The display, touch, keys, speaker and battery are
   exposed to iOS as its own devices and connected to the Mac over local links.
+- **One small VM.** The app's `krun-vm` boots the Linux VM with libkrun on Apple's Hypervisor
+  framework; its RAM is shared memory that `gpu-host` maps too, and its network goes through
+  gvproxy.
 
 ![One system call, step by step: svc #0x80, trapped by seccomp, answered by ikernel, result back in the registers](site/diagrams/system-call.svg)
 
-For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Carryseed shares).
+For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Carryseed shares)
+and [docs/mac-gpu.md](docs/mac-gpu.md) for the VM and the GPU path on the Mac.
 
 ## Documentation
 
