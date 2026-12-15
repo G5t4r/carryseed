@@ -1,0 +1,1189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 08:59:21 -0800
+Subject: [PATCH] metal: port device, heap lifetime, tiled textures and
+ function tables to current core
+
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/device.rs   | 286 ++++++++++++--------
+ crates/reims-vgpu-metal/src/gpu/resource.rs | 277 +++++++++----------
+ crates/reims-vgpu-metal/src/platform.rs     | 100 +++----
+ 3 files changed, 340 insertions(+), 323 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index a4a70253ded079406f9eb60d4caf5f74cc5ec43b..61626179c3017d952a6e059ea36c599c50acfaba 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -34,10 +34,12 @@ use reims_vgpu_vulkan::core::platform::caps::{
+     LINEAR_ALIGNMENT_FORMAT, Limits, SAMPLE_COUNTS, SDK_FAMILIES, SDK_PIXEL_FORMATS,
+     SPARSE_PAGE_SIZES, SPARSE_SAMPLE_COUNTS, TEXTURE_BUFFER_FORMATS, WRITE_ROUNDING_MODES,
+ };
+-use reims_vgpu_vulkan::core::platform::device::{GpuDevice, NoCopyDeallocator};
++use reims_vgpu_vulkan::core::platform::device::{
++    GpuDevice, NoCopyDeallocator, SettleBounds, Settled,
++};
+ use reims_vgpu_vulkan::core::platform::types::{
+-    ArgumentLayout, MtlSize, NsErrorText, PixelFormatInfo, ResourceAddressRange, SizeAndAlign,
+-    TextureLevelInfo, TextureLevelQuery,
++    ArgumentLayout, MtlSize, NsErrorText, PixelFormatInfo, SizeAndAlign, TextureLevelInfo,
++    TextureLevelQuery,
+ };
+ use reims_vgpu_vulkan::core::platform::values::{
+     ArgumentDesc, BufferDesc, DepthStencilDesc, FullComputePipelineDesc,
+@@ -45,15 +47,14 @@ use reims_vgpu_vulkan::core::platform::values::{
+     RenderPipelineDesc, SamplerDesc,
+ };
+ use reims_vgpu_vulkan::core::raise::death::DeathKind;
+-use reims_vgpu_vulkan::core::raise::{Kept, keep_forever};
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+ use reims_vgpu_vulkan::core::sync::Mutex;
+ 
+ use super::rate_map::{MetalRateMap, MetalRateMapDescriptor};
+ use super::resource::{
+-    MetalBuffer, MetalComputePipeline, MetalDepthStencilState, MetalFence, MetalFunction,
+-    MetalHeap, MetalLibrary, MetalRenderPipeline, MetalSamplerState, MetalSharedTextureHandle,
+-    MetalTexture, created,
++    MetalBuffer, MetalComputePipeline, MetalDepthStencilState, MetalDynamicLibrary, MetalFence,
++    MetalFunction, MetalHeap, MetalLibrary, MetalRenderPipeline, MetalSamplerState,
++    MetalSharedTextureHandle, MetalTexture, created,
+ };
+ use crate::gpu::command::MetalCommandQueue;
+ use crate::gpu::desc::{
+@@ -61,11 +62,10 @@ use crate::gpu::desc::{
+     MetalIcbDescriptor, MetalRenderPipelineDescriptor, MetalSamplerDescriptor,
+     MetalTextureDescriptor,
+ };
+-use crate::gpu::event::{MetalEvent, MetalSharedEvent, MetalSharedEventHandle};
++use crate::gpu::event::{MetalEvent, MetalSharedEvent};
+ use crate::gpu::icb::MetalIcb;
+ use crate::msg::encode::FromMtl;
+ use crate::msg::{self, Policy};
+-use crate::os::iosurface::MetalSurface;
+ use crate::platform::{MetalPlatform, Obj, ns_error_text};
+ use crate::spi::functions;
+ use crate::spi::methods::{Deallocator, DeviceSpi};
+@@ -109,12 +109,12 @@ unsafe fn data_with_block_destructor(
+         // SAFETY: `dispatch_data_create` returned +1 (or `dispatch_data_empty`, a global object
+         // whose retain and release do nothing).
+         Some(data) => unsafe { DispatchRetained::from_raw(data) },
+-        None => {
+-            reims_vgpu_vulkan::core::raise::death::fatal(reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
++        None => reims_vgpu_vulkan::core::raise::death::fatal(
++            reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
+                 kind: DeathKind::Abort,
+                 call: "dispatch_data_create",
+-            })
+-        }
++            },
++        ),
+     }
+ }
+ 
+@@ -124,10 +124,12 @@ fn malloc_copy(bytes: &[u8], size: usize) -> std::ptr::NonNull<c_void> {
+     // SAFETY: `malloc` of any size; macOS returns a unique pointer for 0.
+     let buffer = unsafe { libc::malloc(size.max(bytes.len())) };
+     let Some(buffer) = std::ptr::NonNull::new(buffer) else {
+-        reims_vgpu_vulkan::core::raise::death::fatal(reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
+-            kind: DeathKind::Abort,
+-            call: "malloc",
+-        })
++        reims_vgpu_vulkan::core::raise::death::fatal(
++            reims_vgpu_vulkan::core::raise::death::DeathId::Platform {
++                kind: DeathKind::Abort,
++                call: "malloc",
++            },
++        )
+     };
+     // SAFETY: `buffer` holds at least `bytes.len()` bytes, fresh, so the ranges do not overlap.
+     unsafe {
+@@ -264,7 +266,93 @@ unsafe fn made_or_error<T: Message>(
+     }
+ }
+ 
++/// Release the mapping when Metal drops its last heap reference, including those
++/// held by resources or work in flight. The associated block owns the guard.
++fn release_with_heap<T: Message>(heap: &Obj<T>, release: NoCopyDeallocator) {
++    /// Unique key for the heap's mapping.
++    static KEY: u8 = 0;
++    /// Metal disposes of the block without calling it.
++    struct Mapping(Option<NoCopyDeallocator>);
++    impl Drop for Mapping {
++        /// Release the mapping on the thread that drops Metal’s final reference.
++        fn drop(&mut self) {
++            let _ours = reims_vgpu_vulkan::core::rt::enter_ours();
++            if let Some(release) = self.0.take() {
++                release();
++            }
++        }
++    }
++    let mapping = Mapping(Some(release));
++    let block = RcBlock::new(move || {
++        let _ = &mapping;
++    });
++    // SAFETY: the heap and heap-allocated block are live Objective-C objects.
++    // The association retains the block under a unique static address.
++    unsafe {
++        objc2::ffi::objc_setAssociatedObject(
++            Retained::as_ptr(heap.as_retained()).cast_mut().cast(),
++            (&raw const KEY).cast(),
++            RcBlock::as_ptr(&block).cast(),
++            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
++        );
++    }
++}
++
++/// Native allocations are immediate, including scratch and deferred buffers.
++/// Use core's defaults for Vulkan memory exports, dma-bufs and D3D11 imports,
++/// which have no Metal handle. Metal also has no separate staging compiler or
++/// portable snapshot representation for private resources.
+ impl GpuDevice<MetalPlatform> for MetalDevice {
++    /// Drain every queue of this Metal device before a snapshot.
++    fn wait_idle(&self) {
++        super::command::wait_idle(msg::get("registryID", || self.get().registryID()));
++    }
++
++    /// A plain MTLEvent has no host timeline setter. Only a fresh timeline is restorable.
++    fn event_restore_signaled_value(&self, _event: &MetalEvent, value: u64) -> bool {
++        value == 0
++    }
++
++    /// Wait through the last commit visible at entry, including its handlers.
++    fn settle(
++        &self,
++        bounds: SettleBounds,
++        waiting: &mut dyn FnMut(usize),
++    ) -> Result<Settled, String> {
++        super::command::settle(
++            msg::get("registryID", || self.get().registryID()),
++            bounds,
++            waiting,
++        )
++    }
++
++    /// Metal's minimum in-place BGRA8 pitch alignment.
++    fn linear_row_alignment(&self) -> u64 {
++        minimum_linear_alignment(self.get(), LINEAR_ALIGNMENT_FORMAT).unwrap_or_default()
++    }
++
++    /// Apple silicon shares system memory with the GPU.
++    fn is_integrated(&self) -> bool {
++        msg::get("hasUnifiedMemory", || self.get().hasUnifiedMemory())
++    }
++
++    /// Metal exposes one shared physical memory pool on Apple silicon.
++    fn memory_heaps_total(&self) -> u64 {
++        let info = msg::value("processInfo", objc2_foundation::NSProcessInfo::processInfo);
++        msg::value("physicalMemory", || info.physicalMemory())
++    }
++
++    /// Make the library and preserve Metal's NSError on refusal.
++    fn new_dynamic_library(
++        &self,
++        library: &MetalLibrary,
++    ) -> RaiseResult<Result<Option<MetalDynamicLibrary>, NsErrorText>> {
++        create_or_error(Policy::Caught, "newDynamicLibrary:error:", |error| {
++            // SAFETY: the library is live and create_or_error supplies the NSError slot.
++            unsafe { DeviceSpi::newDynamicLibrary_error(self.get(), library.get(), error) }
++        })
++    }
++
+     fn allow_foreign_libraries(&self) {
+         let d = self.get();
+         msg::get("allowLibrariesFromOtherPlatforms", || {
+@@ -303,8 +391,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     /// `None` passes a nil block.
+     ///
+     /// When Metal refuses the buffer (nil, or a raise a handler catches) it never calls the block,
+-    /// and the deallocator is kept for good with its captures (the caller's mapping stays mapped:
+-    /// its address space stays taken).
++    /// so drop its host holds unrun before returning to the caller.
+     fn new_buffer_over_host_memory(
+         &self,
+         on: OnFault,
+@@ -342,23 +429,12 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         if !matches!(result, Ok(Some(_)))
+             && let Some(d) = slot.and_then(|slot| slot.lock().take())
+         {
+-            keep_forever(d, Kept::AddressSpace);
++            drop(d);
+         }
+         result
+     }
+ 
+-    /// The buffer retains the surface.
+-    fn new_buffer_on_surface(
+-        &self,
+-        iosurface: Option<&MetalSurface>,
+-    ) -> RaiseResult<Option<MetalBuffer>> {
+-        let (d, surface) = (self.get(), iosurface.map(MetalSurface::as_iosurface_ref));
+-        msg::send("newBufferWithIOSurface:", Policy::Caught, || {
+-            d.newBufferWithIOSurface(surface)
+-        })
+-        .map(created)
+-    }
+-
++    /// Metal allocates the storage now, including for core's deferred buffer requests.
+     fn new_buffer_of_length(
+         &self,
+         on: OnFault,
+@@ -458,17 +534,6 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         created(msg::get("newSharedEvent", || d.newSharedEvent()))
+     }
+ 
+-    /// A nil handle is passed as it is.
+-    fn open_shared_event(
+-        &self,
+-        shared_event_handle: Option<&MetalSharedEventHandle>,
+-    ) -> Option<MetalSharedEvent> {
+-        let (d, handle) = (self.get(), shared_event_handle.map(Obj::get));
+-        created(msg::get("newSharedEventWithHandle:", || {
+-            DeviceSpi::newSharedEventWithHandle(d, handle)
+-        }))
+-    }
+-
+     fn new_shared_texture(
+         &self,
+         descriptor: &MetalTextureDescriptor,
+@@ -507,23 +572,6 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         .map(created)
+     }
+ 
+-    /// The texture retains the surface. Metal's own validation ends the process for some
+-    /// descriptors (a nil surface among them).
+-    fn new_texture_on_surface(
+-        &self,
+-        descriptor: &MetalTextureDescriptor,
+-        iosurface: Option<&MetalSurface>,
+-        plane: u64,
+-    ) -> RaiseResult<Option<MetalTexture>> {
+-        let (d, surface) = (self.get(), iosurface.map(MetalSurface::as_iosurface_ref));
+-        msg::send(
+-            "newTextureWithDescriptor:iosurface:plane:",
+-            Policy::Caught,
+-            || DeviceSpi::newTextureWithDescriptor_iosurface_plane(d, descriptor, surface, plane),
+-        )
+-        .map(created)
+-    }
+-
+     fn reserve_resource_indices(&self, resource_type: u64, indices: &[u64]) -> RaiseResult<()> {
+         let (d, pointer, count) = (self.get(), indices.as_ptr(), indices.len().to_u64());
+         // SAFETY: the pointer is valid for `count` indices during the call.
+@@ -614,6 +662,7 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     // Each creator from a value makes the descriptor with its class's `new`, makes it hold the
+     // value (`desc`'s `apply_*`), then sends the descriptor's creator.
+ 
++    /// Metal initializes managed storage itself. The zero_from hint has no setter.
+     fn new_buffer(&self, desc: BufferDesc<'_>) -> RaiseResult<Option<MetalBuffer>> {
+         let d = crate::platform::class_new(crate::spi::classes::MTLBufferDescriptor::new);
+         desc::apply_buffer(desc, &d);
+@@ -621,9 +670,9 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     }
+ 
+     /// The descriptor's `resourceOptions` are read after the creation.
+-    fn new_heap(&self, desc: &HeapDesc<'_, MetalPlatform>) -> RaiseResult<HeapMade<MetalPlatform>> {
++    fn new_heap(&self, desc: &HeapDesc) -> RaiseResult<HeapMade<MetalPlatform>> {
+         let d = crate::platform::class_new(objc2_metal::MTLHeapDescriptor::new);
+-        desc::apply_heap(desc, &d);
++        desc::apply_heap(desc, None, &d);
+         let heap = heap_with_descriptor(self, &d)?;
+         Ok(HeapMade {
+             heap,
+@@ -635,19 +684,32 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+     fn new_heap_over_host_memory(
+         &self,
+         bytes: HostRange<'_>,
+-        desc: &HeapDesc<'_, MetalPlatform>,
++        desc: &HeapDesc,
++        deallocator: Option<NoCopyDeallocator>,
+     ) -> RaiseResult<HeapMade<MetalPlatform>> {
+-        let range = ResourceAddressRange {
++        let range = crate::msg::encode::HeapRange {
+             address: bytes.ptr().addr().to_u64(),
+             length: bytes.len(),
+         };
+         let ranges = crate::platform::address_range_array(&[range])?;
+-        self.new_heap(&HeapDesc {
+-            size: desc.size,
+-            heap_type: desc.heap_type,
+-            options: desc.options.clone(),
+-            address_ranges: Some(&ranges),
+-            pinned_gpu_address: desc.pinned_gpu_address,
++        let d = crate::platform::class_new(objc2_metal::MTLHeapDescriptor::new);
++        // Missing range SPI must never turn an import into an unrelated allocation.
++        let ranges = ranges.filter(|_| {
++            msg::get("respondsToSelector:", || {
++                d.get().respondsToSelector(sel!(setAddressRanges:))
++            })
++        });
++        desc::apply_heap(desc, ranges.as_ref(), &d);
++        let heap = match ranges {
++            Some(_) => heap_with_descriptor(self, &d)?,
++            None => None,
++        };
++        if let (Some(heap), Some(release)) = (&heap, deallocator) {
++            release_with_heap(heap, release);
++        }
++        Ok(HeapMade {
++            heap,
++            descriptor_resource_options: desc::heap_descriptor_resource_options(&d),
+         })
+     }
+ 
+@@ -717,10 +779,20 @@ impl GpuDevice<MetalPlatform> for MetalDevice {
+         )
+     }
+ 
++    /// Metal accepts preloads but has no descriptor setter for an install-name map.
++    /// Refuse such links before the compiler can resolve guest paths on this host.
+     fn new_compute_pipeline_state_full(
+         &self,
+         desc: &FullComputePipelineDesc<'_, MetalPlatform>,
+     ) -> Result<Option<MetalComputePipeline>, NsErrorText> {
++        if !desc.libraries.loaded.is_empty() {
++            return Err(NsErrorText {
++                domain: "reims-vgpu-metal".to_owned(),
++                code: 1,
++                description: "Metal cannot bind guest install names to supplied libraries"
++                    .to_owned(),
++            });
++        }
+         let d = crate::platform::class_new(objc2_metal::MTLComputePipelineDescriptor::new);
+         desc::apply_full_compute_pipeline(desc, &d);
+         let (device, descriptor) = (self.get(), d.get());
+@@ -1029,6 +1101,8 @@ fn format_answers(d: &ProtocolObject<dyn MTLDevice>, format: u64) -> FormatAnswe
+     }
+     FormatAnswers {
+         format,
++        linear_alignment: texture_buffer_alignment
++            .and_then(|_| minimum_linear_alignment(d, format).ok()),
+         texture_buffer_alignment,
+         sparse_tiles: Some(tiles),
+     }
+@@ -1161,6 +1235,25 @@ pub(crate) mod tests {
+     use reims_vgpu_vulkan::core::host::HostPtr;
+     use reims_vgpu_vulkan::core::num::ToUsize;
+ 
++    /// The association lives until the last Objective-C release, even across Rust handles.
++    #[test]
++    fn mapping_follows_last_native_reference() {
++        let owner = Obj::from_retained(objc2::runtime::NSObject::new());
++        let kept = owner.as_retained().clone();
++        let calls = Arc::new(AtomicU32::new(0));
++        let observed = calls.clone();
++        release_with_heap(
++            &owner,
++            Box::new(move || {
++                observed.fetch_add(1, Ordering::SeqCst);
++            }),
++        );
++        drop(owner);
++        assert_eq!(calls.load(Ordering::SeqCst), 0);
++        drop(kept);
++        assert_eq!(calls.load(Ordering::SeqCst), 1);
++    }
++
+     pub(crate) fn dev() -> MetalDevice {
+         MetalPlatform::system_default_device().expect("a Metal device")
+     }
+@@ -1415,11 +1508,10 @@ pub(crate) mod tests {
+             size: 0x1_0001,
+             heap_type: 1,
+             options: vec![OptionSet::StorageMode(0)],
+-            address_ranges: None,
+             pinned_gpu_address: None,
+         };
+         let heap = d
+-            .new_heap_over_host_memory(bytes, &desc)
++            .new_heap_over_host_memory(bytes, &desc, None)
+             .unwrap()
+             .heap
+             .unwrap();
+@@ -1442,7 +1534,7 @@ pub(crate) mod tests {
+             },
+             BlitCmd::EndEncoding,
+         ] {
+-            e.encode(OnFault::Return, command).unwrap();
++            assert!(e.encode(OnFault::Return, command).unwrap().recorded());
+         }
+         cb.commit(OnFault::Return).unwrap();
+         cb.wait_until_completed(OnFault::Return).unwrap();
+@@ -1490,10 +1582,9 @@ pub(crate) mod tests {
+         assert!(!is_our_thread());
+     }
+ 
+-    /// A refused no-copy buffer keeps its deallocator's captures for good, and with them the
+-    /// mapping the block would release (Metal never calls the block for nil)
++    /// A refused buffer drops its deallocator without running it.
+     #[test]
+-    fn no_copy_nil_leaks_the_deallocator() {
++    fn no_copy_nil_drops_the_deallocator() {
+         struct Guard(Arc<AtomicU32>);
+         impl Drop for Guard {
+             fn drop(&mut self) {
+@@ -1519,21 +1610,17 @@ pub(crate) mod tests {
+                 .unwrap();
+             assert!(b.is_none());
+             assert_eq!(called.load(Ordering::SeqCst), 0);
+-            // The captured mapping is never released.
+-            assert_eq!(dropped.load(Ordering::SeqCst), 0);
++            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+         }
+         // SAFETY: no buffer wraps the memory; allocated above with `layout`.
+         unsafe { std::alloc::dealloc(mem, layout) };
+     }
+ 
+-    /// newBufferWithIOSurface:, newSharedTextureWithHandle:withResourceIndex: and
+-    /// newSharedEventWithHandle: send nil through, and Metal answers nil
++    /// A nil shared texture handle reaches Metal and answers nil.
+     #[test]
+     fn nil_arguments_reach_metal() {
+         let d = dev();
+-        assert!(d.new_buffer_on_surface(None).unwrap().is_none());
+         assert!(d.open_shared_texture(None, 0).unwrap().is_none());
+-        assert!(d.open_shared_event(None).is_none());
+     }
+ 
+     /// From a real handle
+@@ -1550,17 +1637,6 @@ pub(crate) mod tests {
+         assert_eq!(s2.get().height(), 4);
+     }
+ 
+-    /// newSharedEventWithHandle: from a real handle opens the same event
+-    #[test]
+-    fn shared_event_with_handle() {
+-        let d = dev();
+-        let e = d.new_shared_event().unwrap();
+-        e.get().setSignaledValue(7);
+-        let h: MetalSharedEventHandle = Obj::from_retained(e.get().newSharedEventHandle());
+-        let e2 = d.open_shared_event(Some(&h)).unwrap();
+-        assert_eq!(e2.get().signaledValue(), 7);
+-    }
+-
+     /// newRasterizationRateMapWithDescriptor: from a descriptor with one layer
+     #[test]
+     fn rate_map_creator() {
+@@ -1599,6 +1675,7 @@ pub(crate) mod tests {
+         let d = dev();
+         let b = d
+             .new_buffer(BufferDesc {
++                zero_from: None,
+                 length: 4096,
+                 options: vec![OptionSet::StorageMode(0), OptionSet::ResourceOptionsOr(0)],
+                 pinned_gpu_address: None,
+@@ -1611,11 +1688,10 @@ pub(crate) mod tests {
+         assert_eq!(b.get().length(), 4096);
+         assert_eq!(GpuResource::storage_mode(&b), 0);
+         let made = d
+-            .new_heap(&HeapDesc::<MetalPlatform> {
++            .new_heap(&HeapDesc {
+                 size: 65536,
+                 heap_type: 0,
+                 options: vec![OptionSet::StorageMode(2), OptionSet::HazardTrackingMode(2)],
+-                address_ranges: None,
+                 pinned_gpu_address: None,
+             })
+             .unwrap();
+@@ -1957,6 +2033,9 @@ vertex void vvoid(uint v [[vertex_id]]) {}
+             ..ColorAttachmentDesc::default()
+         };
+         d.new_render_pipeline_state_full(&FullRenderPipelineDesc {
++            tessellation: Default::default(),
++            max_vertex_call_stack_depth: 1,
++            max_fragment_call_stack_depth: 1,
+             label: None,
+             vertex,
+             fragment,
+@@ -2143,6 +2222,7 @@ vertex void vvoid(uint v [[vertex_id]]) {}
+         let f = function(&library, "__entry_k");
+         let state = d
+             .new_compute_pipeline_state_full(&FullComputePipelineDesc {
++                libraries: Default::default(),
+                 label: None,
+                 function: &f,
+                 threadgroup_size_is_multiple_of_execution_width: false,
+@@ -2251,22 +2331,6 @@ vertex void vvoid(uint v [[vertex_id]]) {}
+         )
+     }
+ 
+-    /// newTextureWithDescriptor:iosurface:plane: with a nil surface is Metal's own assertion (a
+-    /// process death: "IOSurface argument must not be NULL")
+-    #[test]
+-    fn texture_with_nil_iosurface_aborts() {
+-        use std::os::unix::process::ExitStatusExt as _;
+-        let st = in_child(
+-            "gpu::device::tests::texture_with_nil_iosurface_aborts",
+-            || {
+-                let d = dev();
+-                let td = texture_descriptor(4, 4, MTLStorageMode::Shared);
+-                let _ = d.new_texture_on_surface(&td, None, 0);
+-            },
+-        );
+-        assert_eq!(st.and_then(|s| s.signal()), Some(6));
+-    }
+-
+     /// The `dispatch_data_t`s made with a block destructor and a NULL queue: the IR's, over its
+     /// `NSData`, and the tile descriptor's `^{}`
+     mod dispatch_data_block_destructor {
+diff --git a/crates/reims-vgpu-metal/src/gpu/resource.rs b/crates/reims-vgpu-metal/src/gpu/resource.rs
+index f2b77e6521ed985d360de71370674d8e0336c3a7..2f3edf771aa17f2df9bd703bd916b3078761defd 100644
+--- a/crates/reims-vgpu-metal/src/gpu/resource.rs
++++ b/crates/reims-vgpu-metal/src/gpu/resource.rs
+@@ -19,7 +19,6 @@ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+ 
+ use crate::msg::encode::ToMtl;
+ use crate::msg::{self, Policy};
+-use crate::os::iosurface::MetalSurface;
+ use crate::platform::{MetalPlatform, Obj};
+ use crate::spi::methods::{
+     BufferSpi, HeapSpi, LibrarySpi, ResourceIndexSpi, TextureSpi, UniqueIdentifierSpi,
+@@ -30,15 +29,6 @@ pub(crate) fn created<T: objc2::Message>(made: Option<objc2::rc::Retained<T>>) -
+     made.map(Obj::from_retained)
+ }
+ 
+-/// An `iosurface` getter's `+0` surface, with one retain, as core's one-reference `Surface`;
+-/// `None` for NULL. The retain is the only one the getter makes (the surface's retain count is
+-/// guest-visible).
+-fn surface_plus_one(surface: *mut objc2_io_surface::IOSurfaceRef) -> Option<MetalSurface> {
+-    let surface = NonNull::new(surface)?;
+-    // SAFETY: the getter's `+0` surface is live while its owner is.
+-    Some(unsafe { MetalSurface::retain(surface) })
+-}
+-
+ // ---------------------------------------------------------------------------------------------
+ // Resources.
+ // ---------------------------------------------------------------------------------------------
+@@ -104,15 +94,6 @@ impl reims_vgpu_vulkan::core::platform::resource::Buffer<MetalPlatform> for Meta
+         HostPtr::from_ptr(msg::get("contents", || BufferSpi::contents(b)))
+     }
+ 
+-    /// The `BOOL` Metal answers is not read.
+-    fn detach_backing(&self) -> RaiseResult<()> {
+-        let b = self.get();
+-        msg::send("detachBacking", Policy::Caught, || {
+-            BufferSpi::detachBacking(b)
+-        })
+-        .map(drop)
+-    }
+-
+     fn did_modify_range(&self, on: OnFault, range: NsRange) -> RaiseResult<()> {
+         let (b, range) = (self.get(), range.mtl());
+         msg::send("didModifyRange:", Policy::On(on), || {
+@@ -125,11 +106,6 @@ impl reims_vgpu_vulkan::core::platform::resource::Buffer<MetalPlatform> for Meta
+         msg::get("gpuAddress", || b.gpuAddress())
+     }
+ 
+-    fn iosurface(&self) -> Option<<MetalPlatform as Platform>::Surface> {
+-        let b = self.get();
+-        surface_plus_one(msg::get("iosurface", || BufferSpi::iosurface(b)))
+-    }
+-
+     fn length(&self) -> u64 {
+         let b = self.get();
+         msg::get("length", || b.length()).to_u64()
+@@ -158,6 +134,34 @@ impl reims_vgpu_vulkan::core::platform::resource::Buffer<MetalPlatform> for Meta
+         .map(created)
+     }
+ 
++    /// Metal makes the tiled copy on first use. Older buffers may lack this SPI.
++    fn new_tiled_texture(
++        &self,
++        descriptor: &<MetalPlatform as Platform>::TextureDescriptor,
++        offset: u64,
++        bytes_per_row: u64,
++    ) -> RaiseResult<Option<MetalTexture>> {
++        use objc2::runtime::NSObjectProtocol as _;
++        let b = self.get();
++        if !msg::get("respondsToSelector:", || {
++            b.respondsToSelector(objc2::sel!(newTiledTextureWithDescriptor:offset:bytesPerRow:))
++        }) {
++            return Ok(None);
++        }
++        msg::send(
++            "newTiledTextureWithDescriptor:offset:bytesPerRow:",
++            Policy::Caught,
++            || {
++                b.newTiledTextureWithDescriptor_offset_bytesPerRow(
++                    descriptor.get(),
++                    offset,
++                    bytes_per_row,
++                )
++            },
++        )
++        .map(created)
++    }
++
+     fn new_texture(
+         &self,
+         on: OnFault,
+@@ -181,8 +185,7 @@ impl reims_vgpu_vulkan::core::platform::resource::Buffer<MetalPlatform> for Meta
+     /// two-plane YCbCr or XR10 one among them) is that creator's nil, whatever the facts; any
+     /// other is made as over the buffer, the facts unread. A BC1 or BC7 texture is that
+     /// creator's nil, which Metal's IOSurface creator answers over the surface itself (measured
+-    /// on the M3 Max under macOS 27 with no validation layer, over a surface without planes:
+-    /// `bc_textures_over_a_surface_s_plane_are_metals`; with planes too, dgpu-oracle.md Q20).
++    /// on the M3 Max under macOS 27 with no validation layer).
+     fn new_texture_over_surface_plane(
+         &self,
+         on: OnFault,
+@@ -191,20 +194,21 @@ impl reims_vgpu_vulkan::core::platform::resource::Buffer<MetalPlatform> for Meta
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Texture>> {
+         self.new_texture(on, descriptor, plane.offset, plane.bytes_per_row)
+     }
+-
+-    fn replace_backing(
+-        &self,
+-        ranges: &<MetalPlatform as Platform>::AddressRangeArray,
+-        read_only: bool,
+-    ) -> RaiseResult<bool> {
+-        let b = self.get();
+-        msg::send("replaceBackingWithRanges:readOnly:", Policy::Caught, || {
+-            BufferSpi::replaceBackingWithRanges_readOnly(b, ranges, read_only)
+-        })
+-    }
+ }
+ 
+ impl reims_vgpu_vulkan::core::platform::resource::Texture<MetalPlatform> for MetalTexture {
++    /// Notify a tiled texture that its backing bytes have changed. Without this
++    /// SPI the void notification has no equivalent and is ignored.
++    fn did_modify_data(&self) {
++        use objc2::runtime::NSObjectProtocol as _;
++        let t = self.get();
++        if msg::get("respondsToSelector:", || {
++            t.respondsToSelector(objc2::sel!(didModifyData))
++        }) {
++            msg::get("didModifyData", || t.didModifyData())
++        }
++    }
++
+     fn array_length(&self) -> u64 {
+         let t = self.get();
+         msg::get("arrayLength", || t.arrayLength()).to_u64()
+@@ -226,11 +230,6 @@ impl reims_vgpu_vulkan::core::platform::resource::Texture<MetalPlatform> for Met
+         msg::get("height", || t.height()).to_u64()
+     }
+ 
+-    fn iosurface(&self) -> Option<<MetalPlatform as Platform>::Surface> {
+-        let t = self.get();
+-        surface_plus_one(msg::get("iosurface", || TextureSpi::iosurface(t)))
+-    }
+-
+     fn is_shareable(&self) -> bool {
+         let t = self.get();
+         msg::get("isShareable", || t.isShareable())
+@@ -455,15 +454,6 @@ impl reims_vgpu_vulkan::core::platform::resource::Texture<MetalPlatform> for Met
+ pub type MetalHeap = Obj<ProtocolObject<dyn MTLHeap>>;
+ 
+ impl reims_vgpu_vulkan::core::platform::resource::Heap<MetalPlatform> for MetalHeap {
+-    /// The `BOOL` Metal answers is not read.
+-    fn detach_backing(&self) -> RaiseResult<()> {
+-        let h = self.get();
+-        msg::send("detachBacking", Policy::Caught, || {
+-            HeapSpi::detachBacking(h)
+-        })
+-        .map(drop)
+-    }
+-
+     fn gpu_address(&self) -> u64 {
+         let h = self.get();
+         msg::get("gpuAddress", || HeapSpi::gpuAddress(h))
+@@ -502,17 +492,6 @@ impl reims_vgpu_vulkan::core::platform::resource::Heap<MetalPlatform> for MetalH
+         .map(created)
+     }
+ 
+-    fn replace_backing(
+-        &self,
+-        ranges: &<MetalPlatform as Platform>::AddressRangeArray,
+-        read_only: bool,
+-    ) -> RaiseResult<bool> {
+-        let h = self.get();
+-        msg::send("replaceBackingWithRanges:readOnly:", Policy::Caught, || {
+-            HeapSpi::replaceBackingWithRanges_readOnly(h, ranges, read_only)
+-        })
+-    }
+-
+     fn resource_options(&self) -> u64 {
+         let h = self.get();
+         msg::get("resourceOptions", || h.resourceOptions())
+@@ -694,7 +673,85 @@ pub type MetalFunction = Obj<ProtocolObject<dyn MTLFunction>>;
+ /// `id<MTLComputePipelineState>`.
+ pub type MetalComputePipeline = Obj<ProtocolObject<dyn MTLComputePipelineState>>;
+ 
+-impl reims_vgpu_vulkan::core::platform::resource::ComputePipeline for MetalComputePipeline {
++/// A compiled library that Metal can preload into a compute pipeline.
++pub type MetalDynamicLibrary = Obj<ProtocolObject<dyn MTLDynamicLibrary>>;
++
++/// An entry for a linked function.
++pub type MetalFunctionHandle = Obj<ProtocolObject<dyn MTLFunctionHandle>>;
++/// A compute pipeline's table of visible functions.
++pub type MetalVisibleFunctionTable = Obj<ProtocolObject<dyn MTLVisibleFunctionTable>>;
++
++impl reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable<MetalPlatform>
++    for MetalVisibleFunctionTable
++{
++    /// Resource identifier for argument buffers.
++    fn gpu_resource_id(&self) -> u64 {
++        msg::get("gpuResourceID", || self.get().gpuResourceID()).to_raw()
++    }
++    /// Bytes Metal allocated for the table.
++    fn allocated_size(&self) -> u64 {
++        msg::get("allocatedSize", || MTLResource::allocatedSize(self.get())).to_u64()
++    }
++    /// The table's actual resource options.
++    fn resource_options(&self) -> u64 {
++        msg::get("resourceOptions", || self.get().resourceOptions())
++            .0
++            .to_u64()
++    }
++    /// Set or clear a contiguous range in one send.
++    fn set_functions(
++        &self,
++        functions: &[Option<&MetalFunctionHandle>],
++        range: NsRange,
++    ) -> RaiseResult<()> {
++        let sel = "setFunctions:withRange:";
++        crate::gpu::check_len(sel, functions.len(), range);
++        let handles = crate::gpu::objects(functions.iter().map(|h| h.map(Obj::get)));
++        // SAFETY: the checked array holds live handles or nil for the duration of the send.
++        msg::send(sel, Policy::Caught, || unsafe {
++            self.get()
++                .setFunctions_withRange(crate::gpu::array(&handles), range.mtl())
++        })
++    }
++}
++
++impl reims_vgpu_vulkan::core::platform::resource::ComputePipeline<MetalPlatform>
++    for MetalComputePipeline
++{
++    /// Metal finishes the state synchronously at creation.
++    fn finish(&self) -> Result<(), String> {
++        Ok(())
++    }
++
++    /// The handle of a function linked into this state.
++    fn function_handle(
++        &self,
++        function: &MetalFunction,
++    ) -> RaiseResult<Option<MetalFunctionHandle>> {
++        msg::send("functionHandleWithFunction:", Policy::Caught, || {
++            self.get().functionHandleWithFunction(function.get())
++        })
++        .map(created)
++    }
++
++    /// Allocate a table with null entries on this state.
++    fn new_visible_function_table(
++        &self,
++        function_count: u64,
++    ) -> RaiseResult<Option<MetalVisibleFunctionTable>> {
++        let d = msg::get("new", MTLVisibleFunctionTableDescriptor::new);
++        // SAFETY: Metal validates the guest's count at table creation.
++        msg::get("setFunctionCount:", || unsafe {
++            d.setFunctionCount(function_count.to_usize())
++        });
++        msg::send(
++            "newVisibleFunctionTableWithDescriptor:",
++            Policy::Caught,
++            || self.get().newVisibleFunctionTableWithDescriptor(&d),
++        )
++        .map(created)
++    }
++
+     fn gpu_resource_id(&self) -> u64 {
+         let p = self.get();
+         msg::get("gpuResourceID", || p.gpuResourceID()).to_raw()
+@@ -756,6 +813,11 @@ impl reims_vgpu_vulkan::core::platform::resource::ComputePipeline for MetalCompu
+ pub type MetalRenderPipeline = Obj<ProtocolObject<dyn MTLRenderPipelineState>>;
+ 
+ impl reims_vgpu_vulkan::core::platform::resource::RenderPipeline for MetalRenderPipeline {
++    /// Metal finishes the state synchronously at creation.
++    fn finish(&self) -> Result<(), String> {
++        Ok(())
++    }
++
+     fn gpu_resource_id(&self) -> u64 {
+         let p = self.get();
+         msg::get("gpuResourceID", || p.gpuResourceID()).to_raw()
+@@ -872,7 +934,6 @@ pub(crate) mod testkit {
+     use crate::gpu::icb::MetalIcb;
+     use crate::gpu::rate_map::MetalRateMap;
+     use crate::gpu::rate_map::{MetalRateMapDescriptor, MetalRateMapLayerDescriptor};
+-    use crate::platform::MetalAddressRangeArray;
+     use crate::platform::Obj;
+ 
+     use super::*;
+@@ -1167,7 +1228,6 @@ fragment float4 f() { return float4(1); }
+         pub(crate) rate_map: MetalRateMap,
+         pub(crate) function: MetalFunction,
+         pub(crate) texture_descriptor: MetalTextureDescriptor,
+-        pub(crate) ranges: MetalAddressRangeArray,
+         pub(crate) render_pass: MetalRenderPassDescriptor,
+         pub(crate) rate_map_descriptor: MetalRateMapDescriptor,
+         pub(crate) rate_layer: MetalRateMapLayerDescriptor,
+@@ -1202,9 +1262,6 @@ fragment float4 f() { return float4(1); }
+             rate_map: rate_map(&device),
+             function: function(&lib, "k"),
+             texture_descriptor: Obj::from_retained(texture_descriptor),
+-            ranges: crate::platform::tests::platform()
+-                .new_address_range_array(&[])
+-                .unwrap(),
+             render_pass,
+             rate_map_descriptor: Obj::from_retained(rate_map_descriptor),
+             rate_layer: Obj::from_retained(rate_layer(2, 2)),
+@@ -1329,14 +1386,12 @@ mod tests {
+         assert_eq!(x.storage_mode(), raw_u64(obj(&x), "storageMode"));
+     }
+ 
+-    /// Every Buffer method but iosurface (a shared buffer; linear textures from it)
++    /// Buffer sends (a shared buffer; linear textures from it)
+     #[test]
+     fn buffer_sends() {
+         let k = kit();
+         let x = buffer(&k.device, 4096);
+         let _ = x.contents();
+-        let r = x.detach_backing();
+-        assert!(r.is_ok(), "detach_backing: {r:?}");
+         let r = x.did_modify_range(OnFault::Return, NsRange::new(0, 1));
+         assert!(r.is_ok(), "did_modify_range: {r:?}");
+         assert_eq!(x.gpu_address(), raw_u64(obj(&x), "gpuAddress"));
+@@ -1345,11 +1400,9 @@ mod tests {
+         assert!(r.is_ok(), "new_linear_texture: {r:?}");
+         let r = x.new_texture(OnFault::Return, &k.texture_descriptor, 0, 64);
+         assert!(r.is_ok(), "new_texture: {r:?}");
+-        let r = x.replace_backing(&k.ranges, false);
+-        assert!(r.is_ok(), "replace_backing: {r:?}");
+     }
+ 
+-    /// Every Texture method but iosurface and replace_region (a shared texture; its views)
++    /// Texture sends except replace_region (a shared texture; its views)
+     #[test]
+     fn texture_sends() {
+         let k = kit();
+@@ -1418,15 +1471,11 @@ mod tests {
+     fn heap_sends() {
+         let k = kit();
+         let x = heap(&k.device);
+-        let r = x.detach_backing();
+-        assert!(r.is_ok(), "detach_backing: {r:?}");
+         assert_eq!(x.gpu_address(), raw_u64(obj(&x), "gpuAddress"));
+         let r = x.new_buffer_of_length(16, 0, 0);
+         assert!(r.is_ok(), "new_buffer_of_length: {r:?}");
+         let r = x.new_texture(&k.texture_descriptor, 0);
+         assert!(r.is_ok(), "new_texture: {r:?}");
+-        let r = x.replace_backing(&k.ranges, false);
+-        assert!(r.is_ok(), "replace_backing: {r:?}");
+         assert_eq!(x.resource_options(), raw_u64(obj(&x), "resourceOptions"));
+         let r = x.set_purgeable_state(1);
+         assert!(r.is_ok(), "set_purgeable_state: {r:?}");
+@@ -1559,73 +1608,6 @@ mod tests {
+         assert_eq!(h.set_purgeable_state(1).unwrap(), 2);
+     }
+ 
+-    /// Iosurface is None for a buffer and a texture that have no IOSurface (the NULL branch; the
+-    /// surface-backed one is retain_audit's)
+-    #[test]
+-    fn iosurface_is_none_without_a_surface() {
+-        let k = kit();
+-        assert!(buffer(&k.device, 64).iosurface().is_none());
+-        assert!(k.texture.iosurface().is_none());
+-    }
+-
+-    /// A BC1 or BC7 texture over a surface's plane, through the buffer that stands for the
+-    /// surface, is nil, over a surface without planes and over a plane of one with planes: the
+-    /// buffer's creator answers nil, and does not end the process, as Metal's IOSurface creator
+-    /// answers nil over the surface itself, measured here over a surface without planes
+-    #[test]
+-    fn bc_textures_over_a_surface_s_plane_are_metals() {
+-        use reims_vgpu_vulkan::core::platform::os::surface::{IoSurfaces as _, SurfaceSpec};
+-        use reims_vgpu_vulkan::core::platform::values::{SurfaceFacts, TextureDesc};
+-
+-        use crate::os::iosurface::MetalSurfaces;
+-
+-        let d = dev();
+-        let spec = SurfaceSpec {
+-            pixel_format: u32::from_be_bytes(*b"BGRA"),
+-            alloc_size: 256 * 64,
+-            width: 64,
+-            height: 64,
+-            bytes_per_element: 4,
+-            bytes_per_row: 256,
+-            element_width: 1,
+-            element_height: 1,
+-            ..SurfaceSpec::default()
+-        };
+-        let surface = MetalSurfaces::new().create(&spec).unwrap();
+-        let stand_in = buffer(&d, 256 * 64);
+-        let facts = |plane_count| SurfaceFacts {
+-            pixel_format: u32::from_be_bytes(*b"BGRA"),
+-            plane_count,
+-            width: 64,
+-            height: 64,
+-            chroma_offset: 0,
+-            chroma_bytes_per_row: 0,
+-            ycbcr_matrix: None,
+-        };
+-        for format in [130, 152] {
+-            let desc = crate::gpu::desc::texture_descriptor(&TextureDesc {
+-                pixel_format: format,
+-                width: 64,
+-                height: 32,
+-                usage: 1,
+-                ..TextureDesc::default()
+-            });
+-            let theirs = d.new_texture_on_surface(&desc, Some(&surface), 0).unwrap();
+-            assert!(theirs.is_none(), "Metal's IOSurface creator: {format}");
+-            for (plane, planar) in [(0, false), (1, true)] {
+-                let at = SurfacePlane {
+-                    plane,
+-                    offset: plane * 256 * 32,
+-                    bytes_per_row: 256,
+-                    planar,
+-                    facts: Some(facts(if planar { 2 } else { 0 })),
+-                };
+-                let ours = stand_in.new_texture_over_surface_plane(OnFault::Return, &desc, at);
+-                assert!(ours.unwrap().is_none(), "{format} over plane {plane}");
+-            }
+-        }
+-    }
+-
+     /// replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage: copies the bytes into
+     /// the region, which getBytes reads back
+     #[test]
+@@ -1736,7 +1718,9 @@ mod tests {
+     fn a_specialized_name_resolves_a_kernel_s_call() {
+         use objc2_foundation::NSString;
+         use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
+-        use reims_vgpu_vulkan::core::platform::values::{FullComputePipelineDesc, LinkedFunctionsDesc};
++        use reims_vgpu_vulkan::core::platform::values::{
++            FullComputePipelineDesc, LinkedFunctionsDesc,
++        };
+         let k = kit();
+         let source = |src: &str| -> MetalLibrary {
+             Obj::from_retained(
+@@ -1755,6 +1739,7 @@ mod tests {
+         let pipeline = |linked: MetalFunction| {
+             k.device
+                 .new_compute_pipeline_state_full(&FullComputePipelineDesc {
++                    libraries: Default::default(),
+                     label: None,
+                     function: &kernel,
+                     threadgroup_size_is_multiple_of_execution_width: false,
+diff --git a/crates/reims-vgpu-metal/src/platform.rs b/crates/reims-vgpu-metal/src/platform.rs
+index 18d1ecfe1d600bab76a159fa3ba189ab6c0a7d04..f357a79a9986edd493ffba4709ba3d05d83e059f 100644
+--- a/crates/reims-vgpu-metal/src/platform.rs
++++ b/crates/reims-vgpu-metal/src/platform.rs
+@@ -18,9 +18,8 @@ use objc2_metal::{
+ };
+ use reims_vgpu_vulkan::core::num::{ToU64, ToUsize};
+ use reims_vgpu_vulkan::core::platform::os::Threads;
+-use reims_vgpu_vulkan::core::platform::os::surface::IoSurfaces;
+ use reims_vgpu_vulkan::core::platform::os::vm::HostVm;
+-use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsErrorText, ResourceAddressRange};
++use reims_vgpu_vulkan::core::platform::types::{MtlSize, NsErrorText};
+ use reims_vgpu_vulkan::core::platform::values::{RateMapDesc, TextureDesc};
+ use reims_vgpu_vulkan::core::platform::{Handle, ObjId, Platform};
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+@@ -31,9 +30,7 @@ use crate::gpu::device::MetalDevice;
+ use crate::gpu::encode_blit::MetalBlitEncoder;
+ use crate::gpu::encode_compute::MetalComputeEncoder;
+ use crate::gpu::encode_render::MetalRenderEncoder;
+-use crate::gpu::event::{
+-    MetalEvent, MetalSharedEvent, MetalSharedEventHandle, MetalSharedEventListener,
+-};
++use crate::gpu::event::{MetalEvent, MetalSharedEvent, MetalSharedEventListener};
+ use crate::gpu::icb::{MetalIcb, MetalIndirectComputeCommand, MetalIndirectRenderCommand};
+ use crate::gpu::rate_map::{MetalRateMap, MetalRateMapDescriptor, MetalRateMapLayerDescriptor};
+ use crate::gpu::resource::{
+@@ -41,10 +38,9 @@ use crate::gpu::resource::{
+     MetalHeap, MetalLibrary, MetalRenderPipeline, MetalSamplerState, MetalSharedTextureHandle,
+     MetalTexture,
+ };
+-use crate::msg::encode::{Enc, ToMtl};
++use crate::msg::encode::{Enc, HeapRange, ToMtl};
+ use crate::msg::{self, Policy};
+ use crate::os::clock::MetalClock;
+-use crate::os::iosurface::{MetalSurface, MetalSurfaces};
+ use crate::os::threads::MetalThreads;
+ use crate::os::vm::MetalVm;
+ use crate::spi::classes::MTLResourceAddressRangeArray;
+@@ -176,31 +172,32 @@ pub(crate) unsafe fn ns_error_text(err: *mut NSError) -> Option<NsErrorText> {
+     unsafe { err.as_ref() }.map(error_text)
+ }
+ 
+-/// The process's platform: Metal, IOSurface, Mach VM and threads.
++/// The process's platform: Metal, Mach VM and threads.
+ pub struct MetalPlatform {
+-    surfaces: MetalSurfaces,
+     vm: MetalVm,
+     clock: MetalClock,
+     threads: MetalThreads,
+ }
+ 
+-/// `[[MTLResourceAddressRangeArray alloc] initWithRanges:count:]` (`Platform`'s
+-/// `new_address_range_array`), for the device's heap over host memory too.
++/// Metal's private array of host pages for a heap over guest RAM.
+ pub(crate) fn address_range_array(
+-    ranges: &[ResourceAddressRange],
+-) -> RaiseResult<MetalAddressRangeArray> {
++    ranges: &[HeapRange],
++) -> RaiseResult<Option<MetalAddressRangeArray>> {
++    if objc2::runtime::AnyClass::get(c"MTLResourceAddressRangeArray").is_none() {
++        return Ok(None);
++    }
+     let sel = "initWithRanges:count:";
+     let this = msg::value("alloc", MTLResourceAddressRangeArray::alloc);
+     // `Enc` is transparent: the pointer is to `ranges.len()` ranges.
+     let (ptr, count) = (
+-        ranges.as_ptr().cast::<Enc<ResourceAddressRange>>(),
++        ranges.as_ptr().cast::<Enc<HeapRange>>(),
+         ranges.len().to_u64(),
+     );
+     // SAFETY: the pointer is valid for `count` ranges during the call.
+     let array = msg::send(sel, Policy::Caught, || unsafe {
+         MTLResourceAddressRangeArray::initWithRanges_count(this, ptr, count)
+     })?;
+-    Ok(array.map_or_else(|| msg::nil_result(sel), Obj::from_retained))
++    Ok(array.map(Obj::from_retained))
+ }
+ 
+ impl Default for MetalPlatform {
+@@ -223,7 +220,6 @@ impl MetalPlatform {
+             reims_vgpu_vulkan::core::trace::set_clock(crate::os::clock::trace_clock);
+         }
+         MetalPlatform {
+-            surfaces: MetalSurfaces::new(),
+             vm: MetalVm::new(),
+             clock: MetalClock::new(),
+             threads: MetalThreads::new(),
+@@ -233,7 +229,11 @@ impl MetalPlatform {
+     /// The system default device (`MTLCreateSystemDefaultDevice`), for tests; a device the public
+     /// APIs make uses the Metal device the host's config names instead.
+     pub fn system_default_device() -> Option<MetalDevice> {
+-        objc2_metal::MTLCreateSystemDefaultDevice().map(Obj::from_retained)
++        msg::fatal_send(
++            "MTLCreateSystemDefaultDevice()",
++            objc2_metal::MTLCreateSystemDefaultDevice,
++        )
++        .map(Obj::from_retained)
+     }
+ }
+ 
+@@ -244,6 +244,20 @@ pub(crate) fn class_new<T: Message>(new: impl FnOnce() -> Retained<T>) -> Obj<T>
+ }
+ 
+ impl Platform for MetalPlatform {
++    /// Metal's linked function handle.
++    type FunctionHandle = crate::gpu::resource::MetalFunctionHandle;
++    /// Metal's table of handles.
++    type VisibleFunctionTable = crate::gpu::resource::MetalVisibleFunctionTable;
++    /// A compiled dynamic library.
++    type DynamicLibrary = crate::gpu::resource::MetalDynamicLibrary;
++    /// Native dispatches have no runtime specialization key.
++    type DispatchVariant = ();
++
++    /// No translation workers or driver exit restrictions on native Metal.
++    fn quiesce(&self, _bound: std::time::Duration) -> bool {
++        true
++    }
++
+     type Device = MetalDevice;
+     type CommandQueue = MetalCommandQueue;
+     type CommandBuffer = MetalCommandBuffer;
+@@ -258,7 +272,6 @@ impl Platform for MetalPlatform {
+     type Fence = MetalFence;
+     type Event = MetalEvent;
+     type SharedEvent = MetalSharedEvent;
+-    type SharedEventHandle = MetalSharedEventHandle;
+     type SharedEventListener = MetalSharedEventListener;
+     type SharedTextureHandle = MetalSharedTextureHandle;
+     type Library = MetalLibrary;
+@@ -267,14 +280,12 @@ impl Platform for MetalPlatform {
+     type RenderPipeline = MetalRenderPipeline;
+     type RateMap = MetalRateMap;
+     type Icb = MetalIcb;
+-    type IndirectRenderCommand = MetalIndirectRenderCommand;
+-    type IndirectComputeCommand = MetalIndirectComputeCommand;
++    type IndirectRenderCommand<'a> = MetalIndirectRenderCommand;
++    type IndirectComputeCommand<'a> = MetalIndirectComputeCommand;
+     type TextureDescriptor = MetalTextureDescriptor;
+     type RenderPassDescriptor = MetalRenderPassDescriptor;
+     type RateMapDescriptor = MetalRateMapDescriptor;
+     type RateMapLayerDescriptor = MetalRateMapLayerDescriptor;
+-    type AddressRangeArray = MetalAddressRangeArray;
+-    type Surface = MetalSurface;
+     type Clock = MetalClock;
+ 
+     /// Sends `[MTLRenderPassDescriptor new]`.
+@@ -331,15 +342,6 @@ impl Platform for MetalPlatform {
+         .map(|layer| layer.map(Obj::from_retained))
+     }
+ 
+-    /// `[[MTLResourceAddressRangeArray alloc] initWithRanges:count:]`: the array copies the ranges
+-    /// (the test `new_address_range_array`), so `ranges` may be on the caller's stack.
+-    fn new_address_range_array(
+-        &self,
+-        ranges: &[ResourceAddressRange],
+-    ) -> RaiseResult<MetalAddressRangeArray> {
+-        address_range_array(ranges)
+-    }
+-
+     // Made descriptors and devices, from values, sent natively.
+ 
+     /// `[MTLTextureDescriptor new]` made to hold `desc` ([`crate::gpu::desc::apply_texture`]).
+@@ -363,10 +365,6 @@ impl Platform for MetalPlatform {
+             .map(Obj::from_retained)
+     }
+ 
+-    fn surfaces(&self) -> &dyn IoSurfaces<MetalPlatform> {
+-        &self.surfaces
+-    }
+-
+     fn vm(&self) -> &dyn HostVm {
+         &self.vm
+     }
+@@ -492,36 +490,6 @@ pub(crate) mod tests {
+         assert_eq!((s.width, s.height), (4, 2));
+     }
+ 
+-    /// [[MTLResourceAddressRangeArray alloc] initWithRanges:count:] copies the ranges
+-    #[test]
+-    fn new_address_range_array() {
+-        let p = platform();
+-        let ranges = [
+-            ResourceAddressRange {
+-                address: 0x1000,
+-                length: 0x2000,
+-            },
+-            ResourceAddressRange {
+-                address: 0x8000,
+-                length: 0x4000,
+-            },
+-        ];
+-        let a = p.new_address_range_array(&ranges).unwrap();
+-        // SAFETY: `-count` (`Q16@0:8`).
+-        let n: u64 = unsafe { msg_send![a.get(), count] };
+-        assert_eq!(n, 2);
+-        // SAFETY: `-ranges` (`^{MTLAddressRange=QQ}16@0:8`): `count` ranges.
+-        let r: *const Enc<ResourceAddressRange> = unsafe { msg_send![a.get(), ranges] };
+-        assert_ne!(r.cast::<ResourceAddressRange>(), ranges.as_ptr());
+-        // SAFETY: two ranges, as counted.
+-        let copied = unsafe { std::slice::from_raw_parts(r, 2) };
+-        assert_eq!(copied[1].0, ranges[1]);
+-        let empty = p.new_address_range_array(&[]).unwrap();
+-        // SAFETY: as above.
+-        let n: u64 = unsafe { msg_send![empty.get(), count] };
+-        assert_eq!(n, 0);
+-    }
+-
+     /// open_device finds the device among MTLCopyAllDevices by its registry ID: in one process
+     /// the instance the host's own device is, +1; None for an unknown ID
+     #[test]
+@@ -547,7 +515,7 @@ pub(crate) mod tests {
+     #[test]
+     fn services() {
+         let p = platform();
+-        let _ = (p.surfaces(), p.vm(), p.clock(), p.threads());
++        let _ = (p.vm(), p.clock(), p.threads());
+         assert!(format!("{p:?}").contains("MetalPlatform"));
+         assert!(AnyClass::get(c"MTLTextureDescriptor").is_some());
+     }

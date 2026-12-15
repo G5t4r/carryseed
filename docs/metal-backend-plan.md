@@ -48,7 +48,16 @@ the bundle carries Mesa, KosmicKrisp and the Vulkan loader only for this.
   2026-11-07 (38ebf4d91, "Delete the Metal platform") when upstream chose Vulkan alone. The
   reims-graphics device existed for a week before that. Restoring the crate and porting it to
   today's core (about 3000 changed lines in the trait files) replaces most of M1 and M2's
-  writing: patch `reims-vgpu/0030` brings it back, the patches after it port it.
+  writing: patch `reims-vgpu/0029` brings it back, 0030–0034 port it, 0035–0036 make it the
+  library's platform with the `metal` feature (`cargo xtask dist --platform metal`).
+- **Metal pins only low addresses here.** On the Apple M6 under macOS 27.2,
+  `setPinnedGPUAddress:` makes a buffer or heap only in [64 GiB, 432 GiB) and [1040 GiB, 3 TiB);
+  at 2^43 and above it answers nil. The guest's contexts lay in [2^46, 2^47), so every pinned
+  heap failed. On the Metal backend gpu-host now hands the contexts [2 TiB, 3 TiB) in 1 GiB
+  units (4 GiB a process, 256 processes), and the host's own bands lie in [1.5 TiB, 2 TiB)
+  (patch 0037). The guest bundle takes its range from OpenContext, so it is unchanged.
+- **M2 reached (2026-12-15).** With those, iOS boots on `gpu-host-metal` to the Lock Screen,
+  the Home Screen and the App Library, and Stocks and Calendar open and draw.
 
 ## The design
 

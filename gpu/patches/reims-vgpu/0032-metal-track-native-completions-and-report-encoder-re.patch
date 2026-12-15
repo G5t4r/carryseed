@@ -1,0 +1,1312 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 08:59:21 -0800
+Subject: [PATCH] metal: track native completions and report encoder results to
+ core
+
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/command.rs    | 187 ++++++++-
+ .../reims-vgpu-metal/src/gpu/encode_blit.rs   | 184 +++++----
+ .../src/gpu/encode_compute.rs                 | 200 +++++++--
+ .../reims-vgpu-metal/src/gpu/encode_render.rs | 381 ++++++++++--------
+ crates/reims-vgpu-metal/src/gpu/icb.rs        |   4 +-
+ crates/reims-vgpu-metal/src/gpu/rate_map.rs   |  31 +-
+ 6 files changed, 704 insertions(+), 283 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/command.rs b/crates/reims-vgpu-metal/src/gpu/command.rs
+index ccb136a743b57477d8609f9b932fe97c7bb12c63..da7d3b0e7bf975f1ce351ee7af9a9063ac82355c 100644
+--- a/crates/reims-vgpu-metal/src/gpu/command.rs
++++ b/crates/reims-vgpu-metal/src/gpu/command.rs
+@@ -1,25 +1,128 @@
+ //! The command queue and command buffer: core's `CommandQueue` and `CommandBuffer`, one typed
+ //! call each, run through the message layer.
+ 
++use std::collections::BTreeMap;
+ use std::ptr::NonNull;
+ 
+ use block2::RcBlock;
+ use objc2::runtime::ProtocolObject;
+-use objc2_metal::{MTLCommandBuffer, MTLCommandQueue};
++use objc2_metal::{MTLCommandBuffer, MTLCommandQueue, MTLDevice as _};
+ use reims_vgpu_vulkan::core::num::ToU64;
+ use reims_vgpu_vulkan::core::platform::Platform;
+-use reims_vgpu_vulkan::core::platform::command::{CompletedHandler, CompletedInfo, ScheduledHandler};
++use reims_vgpu_vulkan::core::platform::command::{
++    CompletedHandler, CompletedInfo, KeptWhole, PartCut, ScheduledHandler,
++};
++use reims_vgpu_vulkan::core::platform::device::{SettleBounds, Settled};
+ use reims_vgpu_vulkan::core::platform::event::EventRef;
++use reims_vgpu_vulkan::core::platform::os::{Clock, Deadline};
+ use reims_vgpu_vulkan::core::platform::types::{CommandBufferStatus, NsErrorText};
+ use reims_vgpu_vulkan::core::platform::values::ComputePassDesc;
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+-use reims_vgpu_vulkan::core::sync::Mutex;
++use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
+ 
+ use crate::gpu::event;
+ use crate::msg::{self, Policy};
+ use crate::platform::{MetalPlatform, Obj, error_text};
+ use crate::spi::methods::CommandBufferSpi;
+ 
++/// Commits in sequence order, keyed by serial and carrying the Metal registry ID.
++#[derive(Default)]
++struct Commits {
++    /// Last serial issued, including completed work.
++    serial: u64,
++    /// Work whose final completion handler has yet to run.
++    pending: BTreeMap<u64, u64>,
++}
++
++/// A device may have several queues, shared across platform handles.
++static COMMITS: std::sync::LazyLock<Mutex<Commits>> = std::sync::LazyLock::new(Mutex::default);
++/// Wake every waiter whose snapshot may have shrunk.
++static PROGRESS: Condvar = Condvar::new();
++
++/// Assign a serial before handing the command buffer to Metal.
++fn submitted(device: u64) -> u64 {
++    let mut commits = COMMITS.lock();
++    commits.serial += 1;
++    let serial = commits.serial;
++    commits.pending.insert(serial, device);
++    serial
++}
++
++/// Wait for work submitted before the snapshot to finish on all the device's queues.
++pub(super) fn wait_idle(device: u64) {
++    let mut commits = COMMITS.lock();
++    let through = commits.serial;
++    while commits
++        .pending
++        .range(..=through)
++        .any(|(_, &id)| id == device)
++    {
++        PROGRESS.wait(&mut commits);
++    }
++}
++
++/// Retire a refused commit or the final completed handler.
++fn retired(serial: u64) {
++    COMMITS.lock().pending.remove(&serial);
++    PROGRESS.notify_all();
++}
++
++/// Wait only for this device's commits through the snapshot serial.
++pub(super) fn settle(
++    device: u64,
++    bounds: SettleBounds,
++    waiting: &mut dyn FnMut(usize),
++) -> Result<Settled, String> {
++    let clock = crate::os::clock::MetalClock;
++    let mut commits = COMMITS.lock();
++    let through = commits.serial;
++    let start = clock.now_mono();
++    let ceiling = start.saturating_add(bounds.ceiling);
++    let notice = start.saturating_add(bounds.notice);
++    let mut last = start;
++    let mut told = false;
++    let mut quiet = std::time::Duration::ZERO;
++    let waited = commits.pending.values().filter(|&&id| id == device).count();
++    let mut before = waited;
++    loop {
++        let mut pending = commits
++            .pending
++            .range(..=through)
++            .filter(|&(_, &id)| id == device);
++        let oldest = pending.next().map(|(&n, _)| n);
++        let left = usize::from(oldest.is_some()) + pending.count();
++        let now = clock.now_mono();
++        if left < before {
++            quiet = quiet.max(now.saturating_duration_since(last));
++            last = now;
++            before = left;
++        }
++        let Some(oldest) = oldest else {
++            return Ok(Settled { waited, quiet });
++        };
++        if !told && now >= notice {
++            told = true;
++            drop(commits);
++            waiting(left);
++            commits = COMMITS.lock();
++            continue;
++        }
++        let end = last.saturating_add(bounds.quiet);
++        if now >= end.min(ceiling) {
++            let bound = if ceiling < end { "ceiling" } else { "quiet" };
++            return Err(format!(
++                "Metal settle passed {bound} bound with {left} pending, oldest commit {oldest}"
++            ));
++        }
++        let until = if told {
++            end.min(ceiling)
++        } else {
++            end.min(ceiling).min(notice)
++        };
++        let _ = clock.wait_until(&PROGRESS, &mut commits, Deadline::Mono(until));
++    }
++}
++
+ /// `id<MTLCommandQueue>`.
+ pub type MetalCommandQueue = Obj<ProtocolObject<dyn MTLCommandQueue>>;
+ 
+@@ -58,7 +161,9 @@ fn completed_info(cb: &ProtocolObject<dyn MTLCommandBuffer>) -> CompletedInfo {
+ /// `id<MTLCommandBuffer>`.
+ pub type MetalCommandBuffer = Obj<ProtocolObject<dyn MTLCommandBuffer>>;
+ 
+-impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform> for MetalCommandBuffer {
++impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform>
++    for MetalCommandBuffer
++{
+     /// The block reads the buffer's `status` and `error` when Metal calls it, on Metal's completion
+     /// thread, and runs `block` once with them; `block` is dropped there, when it returns. Added
+     /// inside a refusal scope (the graphics lane's), the read and `block` run in one there too
+@@ -124,8 +229,37 @@ impl reims_vgpu_vulkan::core::platform::command::CommandBuffer<MetalPlatform> fo
+         })
+         .map(|e| e.map(Obj::from_retained))
+     }
++    /// Native command buffers stay whole, as in the default split implementation.
++    fn part(&self, _on: OnFault) -> RaiseResult<Option<Self>> {
++        Ok(None)
++    }
++
++    /// No part can be requested after part returned nil. Keep the original intact.
++    fn commit_part(&self, _on: OnFault) -> RaiseResult<PartCut> {
++        Ok(PartCut::Whole(KeptWhole::Committed))
++    }
++
++    /// No later part or deferred failure record exists on Metal.
++    fn fold(&self, _later: Self) {}
++
++    /// Install the retirement handler last so reset also waits for earlier handlers.
+     fn commit(&self, on: OnFault) -> RaiseResult<()> {
+-        msg::send("commit", Policy::On(on), || self.get().commit())
++        let device = msg::get("device", || self.get().device());
++        let id = msg::get("registryID", || device.registryID());
++        let serial = submitted(id);
++        let handler = RcBlock::new(move |_: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
++            let _env = reims_vgpu_vulkan::core::rt::BlockEnv::foreign();
++            retired(serial);
++        });
++        // SAFETY: the typed block lives through the send and Metal copies it.
++        let result = msg::send("addCompletedHandler:", Policy::On(on), || unsafe {
++            self.addCompletedHandler(RcBlock::as_ptr(&handler))
++        })
++        .and_then(|()| msg::send("commit", Policy::On(on), || self.get().commit()));
++        if result.is_err() {
++            retired(serial);
++        }
++        result
+     }
+     /// `computeCommandEncoder`: a `+0` encoder, retained.
+     fn compute_encoder(
+@@ -257,6 +391,49 @@ mod tests {
+     use super::*;
+     use crate::gpu::resource::testkit::*;
+ 
++    /// Completion on another device and commits after entry cannot extend the wait.
++    #[test]
++    fn settle_keeps_its_snapshot() {
++        use std::time::Duration;
++        let device = u64::MAX;
++        let first = submitted(device);
++        let other = submitted(device - 1);
++        let mut later = None;
++        let bounds = SettleBounds {
++            notice: Duration::ZERO,
++            quiet: Duration::from_secs(1),
++            ceiling: Duration::from_secs(2),
++        };
++        let result = settle(device, bounds, &mut |left| {
++            assert_eq!(left, 1);
++            assert!(later.is_none());
++            later = Some(submitted(device));
++            retired(first);
++        })
++        .unwrap();
++        assert_eq!(result.waited, 1);
++        let timeout = settle(
++            device,
++            SettleBounds {
++                quiet: Duration::ZERO,
++                ..bounds
++            },
++            &mut |_| {},
++        )
++        .unwrap_err();
++        assert!(timeout.contains("quiet"));
++        let later = later.unwrap();
++        assert!(timeout.contains(&format!("oldest commit {later}")));
++        retired(later);
++        retired(other);
++        assert_eq!(
++            settle(device, bounds, &mut |_| unreachable!())
++                .unwrap()
++                .waited,
++            0
++        );
++    }
++
+     /// commandBuffer makes a fresh buffer (+0, retained by the handle); setLabel: sets the queue's
+     /// label
+     #[test]
+diff --git a/crates/reims-vgpu-metal/src/gpu/encode_blit.rs b/crates/reims-vgpu-metal/src/gpu/encode_blit.rs
+index bb6c9960a952a3765d782db04258fdbcc56570f9..53682b5212714122d92193943988e4a62b2d9408 100644
+--- a/crates/reims-vgpu-metal/src/gpu/encode_blit.rs
++++ b/crates/reims-vgpu-metal/src/gpu/encode_blit.rs
+@@ -6,6 +6,7 @@ use std::ffi::c_void;
+ use objc2::runtime::ProtocolObject;
+ use objc2_metal::{MTLBlitCommandEncoder, MTLCommandEncoder as _};
+ use reims_vgpu_vulkan::core::num::ToUsize;
++use reims_vgpu_vulkan::core::platform::Encoded;
+ use reims_vgpu_vulkan::core::platform::blit::BlitCmd;
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+ 
+@@ -32,12 +33,21 @@ impl reims_vgpu_vulkan::core::platform::blit::BlitEncoder<MetalPlatform> for Met
+     }
+ 
+     /// Never, as `copy_from_guest_ram` above.
++    fn copy_from_guest_ram_at(
++        &self,
++        _on: OnFault,
++        _runs: &[(u64, std::ops::Range<u64>)],
++        _destination: &crate::gpu::resource::MetalBuffer,
++    ) -> RaiseResult<bool> {
++        Ok(false)
++    }
++
++    /// Metal blits require resources and cannot target raw guest addresses.
+     fn copy_to_guest_ram(
+         &self,
+         _on: OnFault,
+         _source: &crate::gpu::resource::MetalBuffer,
+-        _source_offset: u64,
+-        _runs: &[std::ops::Range<u64>],
++        _runs: &[(u64, std::ops::Range<u64>)],
+     ) -> RaiseResult<bool> {
+         Ok(false)
+     }
+@@ -47,7 +57,7 @@ impl reims_vgpu_vulkan::core::platform::blit::BlitEncoder<MetalPlatform> for Met
+     /// encoder with none, so `EndEncoding` is `On(on)`, as the caller says. Raw guest values go
+     /// to Metal unvalidated, which is what objc2-metal's `unsafe` marks on the copies: Metal
+     /// checks them itself, and raises or faults the GPU on what it refuses.
+-    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, MetalPlatform>) -> RaiseResult<()> {
++    fn encode(&self, on: OnFault, cmd: BlitCmd<'_, MetalPlatform>) -> RaiseResult<Encoded> {
+         let e = self.get();
+         // SAFETY (every `unsafe` call below but `FillTexture`): as above.
+         match cmd {
+@@ -496,7 +506,7 @@ impl reims_vgpu_vulkan::core::platform::blit::BlitEncoder<MetalPlatform> for Met
+                 let fence = fence.get();
+                 msg::send("waitForFence:", Policy::Caught, || e.waitForFence(fence))
+             }
+-        }
++        }.map(|()| Encoded::RECORDED)
+     }
+ }
+ 
+@@ -823,36 +833,49 @@ mod tests {
+         }
+         let cb = command_buffer(&k.queue);
+         let x = cb.blit_encoder(OnFault::Return).unwrap().unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            BlitCmd::FillBuffer {
+-                buffer: &dst,
+-                range: NsRange::new(0, 16),
+-                value: 0xab,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            BlitCmd::CopyBufferToBuffer {
+-                source_buffer: Some(&src),
+-                source_offset: 4,
+-                destination_buffer: Some(&dst),
+-                destination_offset: 16,
+-                size: 16,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            BlitCmd::FillBufferPattern4 {
+-                buffer: &dst,
+-                range: NsRange::new(32, 8),
+-                pattern: 0x0403_0201,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(OnFault::Return, BlitCmd::EndEncoding).unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                BlitCmd::FillBuffer {
++                    buffer: &dst,
++                    range: NsRange::new(0, 16),
++                    value: 0xab,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                BlitCmd::CopyBufferToBuffer {
++                    source_buffer: Some(&src),
++                    source_offset: 4,
++                    destination_buffer: Some(&dst),
++                    destination_offset: 16,
++                    size: 16,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                BlitCmd::FillBufferPattern4 {
++                    buffer: &dst,
++                    range: NsRange::new(32, 8),
++                    pattern: 0x0403_0201,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(OnFault::Return, BlitCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+         run(&cb);
+         // SAFETY: as above.
+         let out = unsafe { std::slice::from_raw_parts(dst.contents().as_ptr::<u8>(), 256) };
+@@ -883,48 +906,61 @@ mod tests {
+             blue: 1.0,
+             alpha: 1.0,
+         };
+-        x.encode(
+-            OnFault::Return,
+-            BlitCmd::FillTextureColor {
+-                texture: &t,
+-                level: 0,
+-                slice: 0,
+-                region: whole,
+-                color,
+-                pixel_format: 80,
+-            },
+-        )
+-        .unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                BlitCmd::FillTextureColor {
++                    texture: &t,
++                    level: 0,
++                    slice: 0,
++                    region: whole,
++                    color,
++                    pixel_format: 80,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
+         // SAFETY: `pattern` holds 4 readable bytes at its start and outlives the send.
+         let bytes = unsafe { HostRange::new(pattern.contents(), 4) };
+-        x.encode(
+-            OnFault::Return,
+-            BlitCmd::FillTexture {
+-                texture: &t,
+-                level: 0,
+-                slice: 0,
+-                region: one,
+-                bytes,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            BlitCmd::CopyTextureToBufferOptions {
+-                source_texture: Some(&t),
+-                source_slice: 0,
+-                source_level: 0,
+-                source_origin: MtlOrigin::new(0, 0, 0),
+-                source_size: MtlSize::new(16, 16, 1),
+-                destination_buffer: Some(&out),
+-                destination_offset: 0,
+-                destination_bytes_per_row: 64,
+-                destination_bytes_per_image: 1024,
+-                options: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(OnFault::Return, BlitCmd::EndEncoding).unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                BlitCmd::FillTexture {
++                    texture: &t,
++                    level: 0,
++                    slice: 0,
++                    region: one,
++                    bytes,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                BlitCmd::CopyTextureToBufferOptions {
++                    source_texture: Some(&t),
++                    source_slice: 0,
++                    source_level: 0,
++                    source_origin: MtlOrigin::new(0, 0, 0),
++                    source_size: MtlSize::new(16, 16, 1),
++                    destination_buffer: Some(&out),
++                    destination_offset: 0,
++                    destination_bytes_per_row: 64,
++                    destination_bytes_per_image: 1024,
++                    options: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(OnFault::Return, BlitCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+         run(&cb);
+         // SAFETY: a live shared buffer of 1024 bytes.
+         let o = unsafe { std::slice::from_raw_parts(out.contents().as_ptr::<u8>(), 1024) };
+diff --git a/crates/reims-vgpu-metal/src/gpu/encode_compute.rs b/crates/reims-vgpu-metal/src/gpu/encode_compute.rs
+index c3f35f30c2540448f588d062d71f6c4d2871269f..797bbabaecf854adc4116a308f769e57eb4680e0 100644
+--- a/crates/reims-vgpu-metal/src/gpu/encode_compute.rs
++++ b/crates/reims-vgpu-metal/src/gpu/encode_compute.rs
+@@ -7,6 +7,7 @@ use objc2_metal::{
+     MTLBarrierScope, MTLCommandEncoder as _, MTLComputeCommandEncoder, MTLResourceUsage,
+ };
+ use reims_vgpu_vulkan::core::num::ToUsize;
++use reims_vgpu_vulkan::core::platform::Encoded;
+ use reims_vgpu_vulkan::core::platform::Platform;
+ use reims_vgpu_vulkan::core::platform::compute::ComputeCmd;
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+@@ -20,7 +21,17 @@ use crate::spi::methods::ComputeEncoderSpi;
+ /// `id<MTLComputeCommandEncoder>`.
+ pub type MetalComputeEncoder = Obj<ProtocolObject<dyn MTLComputeCommandEncoder>>;
+ 
+-impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform> for MetalComputeEncoder {
++impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform>
++    for MetalComputeEncoder
++{
++    /// The caller chooses whether Metal's raise is caught.
++    fn update_fence(&self, on: OnFault, fence: &resource::MetalFence) -> RaiseResult<Encoded> {
++        msg::send("updateFence:", Policy::On(on), || {
++            self.get().updateFence(fence.get())
++        })
++        .map(|()| Encoded::RECORDED)
++    }
++
+     /// One call per command: a raise inside Metal is the caller's to catch. Every command but
+     /// `EndEncoding` is encoded only under a handler (`Caught`); the resource flush also ends its
+     /// encoder with none, so `EndEncoding` is `On(on)`, as the caller says. A `…:withRange:`
+@@ -28,7 +39,7 @@ impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform> f
+     /// guest values go to Metal unvalidated, which is what objc2-metal's `unsafe` marks: Metal
+     /// checks them itself, and raises or faults the GPU on what it refuses; each C array has at
+     /// least as many elements as its count or range.
+-    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, MetalPlatform>) -> RaiseResult<()> {
++    fn encode(&self, on: OnFault, cmd: ComputeCmd<'_, MetalPlatform>) -> RaiseResult<Encoded> {
+         let e = self.get();
+         // SAFETY (every `unsafe` call below): as above.
+         match cmd {
+@@ -321,6 +332,21 @@ impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform> f
+                     || unsafe { e.setThreadgroupMemoryLength_atIndex(length, index) },
+                 )
+             }
++            ComputeCmd::SetVisibleFunctionTable { function_table, buffer_index } => {
++                // SAFETY: Metal checks the index and accepts nil to clear the binding.
++                msg::send("setVisibleFunctionTable:atBufferIndex:", Policy::Caught, || unsafe {
++                    e.setVisibleFunctionTable_atBufferIndex(function_table.map(Obj::get), buffer_index.to_usize())
++                })
++            }
++            ComputeCmd::SetVisibleFunctionTables { function_tables, range } => {
++                let sel = "setVisibleFunctionTables:withBufferRange:";
++                check_len(sel, function_tables.len(), range);
++                let tables = objects(function_tables.iter().map(|t| t.map(Obj::get)));
++                // SAFETY: the checked array holds live tables or nil until the call returns.
++                msg::send(sel, Policy::Caught, || unsafe {
++                    e.setVisibleFunctionTables_withBufferRange(array(&tables), range.mtl())
++                })
++            }
+             ComputeCmd::UpdateFence { fence } => {
+                 let fence = fence.get();
+                 msg::send("updateFence:", Policy::Caught, || e.updateFence(fence))
+@@ -344,7 +370,7 @@ impl reims_vgpu_vulkan::core::platform::compute::ComputeEncoder<MetalPlatform> f
+                 let fence = fence.get();
+                 msg::send("waitForFence:", Policy::Caught, || e.waitForFence(fence))
+             }
+-        }
++        }.map(|()| Encoded::RECORDED)
+     }
+     /// `encodeEndDoWhile:offset:comparison:referenceValue:` (SPI).
+     fn encode_end_do_while(
+@@ -395,6 +421,86 @@ mod tests {
+ 
+     use crate::gpu::resource::testkit::*;
+ 
++    /// Both table bindings select linked functions on a real compute pipeline.
++    #[test]
++    fn visible_functions_dispatch() {
++        use reims_vgpu_vulkan::core::platform::device::GpuDevice;
++        use reims_vgpu_vulkan::core::platform::function_table::VisibleFunctionTable;
++        use reims_vgpu_vulkan::core::platform::resource::{ComputePipeline, Library};
++        use reims_vgpu_vulkan::core::platform::values::FullComputePipelineDesc;
++        let k = kit();
++        let on = OnFault::Return;
++        let library = k
++            .device
++            .new_library(include_bytes!(
++                "../../../reims-vgpu-vulkan/metallibs/visible_tables.metallib"
++            ))
++            .unwrap()
++            .unwrap()
++            .unwrap();
++        let function = |name| library.new_function(on, name).unwrap().unwrap();
++        let kernel = function("table_kernel");
++        let mut desc = FullComputePipelineDesc::<crate::MetalPlatform>::new(&kernel);
++        desc.linked.functions = vec![function("table_add1"), function("table_mul2")];
++        let state = k
++            .device
++            .new_compute_pipeline_state_full(&desc)
++            .unwrap()
++            .unwrap();
++        state.finish().unwrap();
++        let table = state.new_visible_function_table(2).unwrap().unwrap();
++        let handles: Vec<_> = desc
++            .linked
++            .functions
++            .iter()
++            .map(|f| state.function_handle(f).unwrap().unwrap())
++            .collect();
++        table
++            .set_functions(&[Some(&handles[0]), Some(&handles[1])], NsRange::new(0, 2))
++            .unwrap();
++        let which = buffer(&k.device, 8);
++        // SAFETY: the fresh shared buffer has room for two aligned indices and starts zeroed.
++        unsafe { which.contents().as_ptr::<u32>().add(1).write(1) };
++        for binding in [
++            ComputeCmd::SetVisibleFunctionTable {
++                function_table: Some(&table),
++                buffer_index: 0,
++            },
++            ComputeCmd::SetVisibleFunctionTables {
++                function_tables: &[Some(&table)],
++                range: NsRange::new(0, 1),
++            },
++        ] {
++            let out = buffer(&k.device, 8);
++            let cb = command_buffer(&k.queue);
++            let encoder = cb.compute_encoder(on).unwrap().unwrap();
++            for cmd in [
++                ComputeCmd::SetComputePipelineState {
++                    state: Some(&state),
++                },
++                binding,
++                ComputeCmd::SetBuffers {
++                    buffers: &[Some(&which), Some(&out)],
++                    offsets: &[0, 0],
++                    range: NsRange::new(1, 2),
++                },
++                ComputeCmd::DispatchThreads {
++                    threads_per_grid: MtlSize::new(2, 1, 1),
++                    threads_per_threadgroup: MtlSize::new(2, 1, 1),
++                },
++                ComputeCmd::EndEncoding,
++            ] {
++                assert!(encoder.encode(on, cmd).unwrap().recorded());
++            }
++            cb.commit(on).unwrap();
++            cb.wait_until_completed(on).unwrap();
++            assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
++            // SAFETY: the completed dispatch wrote two words to this shared buffer.
++            let result = unsafe { out.contents().as_ptr::<[i32; 2]>().read() };
++            assert_eq!(result, [11, 22]);
++        }
++    }
++
+     /// Every ComputeEncoder method, pipeline first, endEncoding last
+     #[test]
+     fn compute_encoder_sends() {
+@@ -652,31 +758,44 @@ mod tests {
+         let out = buffer(&k.device, 64 * 4);
+         let cb = command_buffer(&k.queue);
+         let x = cb.compute_encoder(OnFault::Return).unwrap().unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            ComputeCmd::SetComputePipelineState {
+-                state: Some(&k.compute_pipeline),
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            ComputeCmd::SetBuffers {
+-                buffers: &[Some(&out)],
+-                offsets: &[0],
+-                range: NsRange::new(0, 1),
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            ComputeCmd::DispatchThreads {
+-                threads_per_grid: MtlSize::new(64, 1, 1),
+-                threads_per_threadgroup: MtlSize::new(32, 1, 1),
+-            },
+-        )
+-        .unwrap();
+-        x.encode(OnFault::Return, ComputeCmd::EndEncoding).unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                ComputeCmd::SetComputePipelineState {
++                    state: Some(&k.compute_pipeline),
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                ComputeCmd::SetBuffers {
++                    buffers: &[Some(&out)],
++                    offsets: &[0],
++                    range: NsRange::new(0, 1),
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                ComputeCmd::DispatchThreads {
++                    threads_per_grid: MtlSize::new(64, 1, 1),
++                    threads_per_threadgroup: MtlSize::new(32, 1, 1),
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(OnFault::Return, ComputeCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+         cb.commit(OnFault::Return).unwrap();
+         cb.wait_until_completed(OnFault::Return).unwrap();
+         // SAFETY: a live shared buffer of 64 u32s.
+@@ -718,15 +837,22 @@ mod tests {
+         assert_eq!(site.file, "setTextures:withRange:");
+         // A longer array is fine: Metal reads `range.length` entries.
+         {
+-            x.encode(
+-                OnFault::Return,
+-                ComputeCmd::SetTextures {
+-                    textures: &[None, None, None],
+-                    range: NsRange::new(0, 2),
+-                },
+-            )
+-            .unwrap();
+-            x.encode(OnFault::Return, ComputeCmd::EndEncoding).unwrap();
++            assert!(
++                x.encode(
++                    OnFault::Return,
++                    ComputeCmd::SetTextures {
++                        textures: &[None, None, None],
++                        range: NsRange::new(0, 2),
++                    },
++                )
++                .unwrap()
++                .recorded()
++            );
++            assert!(
++                x.encode(OnFault::Return, ComputeCmd::EndEncoding)
++                    .unwrap()
++                    .recorded()
++            );
+         }
+     }
+ }
+diff --git a/crates/reims-vgpu-metal/src/gpu/encode_render.rs b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+index 326d0ced9d3027a50d07ff9dea361e7f2e359db9..1f418e5d9b7f28a0556c8fe51f428915b6e32824 100644
+--- a/crates/reims-vgpu-metal/src/gpu/encode_render.rs
++++ b/crates/reims-vgpu-metal/src/gpu/encode_render.rs
+@@ -8,6 +8,7 @@ use objc2_metal::{
+     MTLStoreActionOptions, MTLTriangleFillMode, MTLVisibilityResultMode, MTLWinding,
+ };
+ use reims_vgpu_vulkan::core::num::{ToU64, ToUsize};
++use reims_vgpu_vulkan::core::platform::Encoded;
+ use reims_vgpu_vulkan::core::platform::render::RenderCmd;
+ use reims_vgpu_vulkan::core::raise::{OnFault, RaiseResult};
+ 
+@@ -20,7 +21,9 @@ use crate::spi::methods::RenderEncoderSpi;
+ /// `id<MTLRenderCommandEncoder>`.
+ pub type MetalRenderEncoder = Obj<ProtocolObject<dyn MTLRenderCommandEncoder>>;
+ 
+-impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform> for MetalRenderEncoder {
++impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform>
++    for MetalRenderEncoder
++{
+     /// One call per command: a raise inside Metal is the caller's to catch. A command only the
+     /// decoder encodes, always under a handler, is `Caught`; one only the display's frame
+     /// encodes, with none, is `Fatal`; one both encode is `On(on)`, as the caller says. A
+@@ -33,7 +36,7 @@ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform> for
+         deprecated,
+         reason = "`useHeaps:count:` and `useResources:count:usage:` are the selectors the guest encodes"
+     )]
+-    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, MetalPlatform>) -> RaiseResult<()> {
++    fn encode(&self, on: OnFault, cmd: RenderCmd<'_, MetalPlatform>) -> RaiseResult<Encoded> {
+         let e = self.get();
+         // SAFETY (every `unsafe` call below): as above.
+         match cmd {
+@@ -1201,7 +1204,7 @@ impl reims_vgpu_vulkan::core::platform::render::RenderEncoder<MetalPlatform> for
+                     e.waitForFence_beforeStages(fence, stages)
+                 })
+             }
+-        }
++        }.map(|()| Encoded::RECORDED)
+     }
+     fn tile_height(&self) -> u64 {
+         let e = self.get();
+@@ -1874,19 +1877,29 @@ mod tests {
+             viewport_array_index_offset: 0,
+             render_target_array_index_offset: 0,
+         };
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetVertexAmplificationCount {
+-                view_mappings: &[m],
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetVertexAmplificationCount { view_mappings: &[] },
+-        )
+-        .unwrap();
+-        x.encode(OnFault::Return, RenderCmd::EndEncoding).unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetVertexAmplificationCount {
++                    view_mappings: &[m],
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetVertexAmplificationCount { view_mappings: &[] },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(OnFault::Return, RenderCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+     }
+ 
+     /// dispatchThreadsPerTile:, dispatchThreadsPerTile:inRegion: (SPI) and
+@@ -1901,40 +1914,56 @@ mod tests {
+             .render_encoder(OnFault::Return, &k.render_pass)
+             .unwrap()
+             .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetRenderPipelineState {
+-                pipeline_state: Some(&tile),
+-            },
+-        )
+-        .unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetRenderPipelineState {
++                    pipeline_state: Some(&tile),
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
+         let t = MtlSize::new(x.tile_width(), x.tile_height(), 1);
+         let region = MtlRegion::new(MtlOrigin::new(0, 0, 0), MtlSize::new(16, 16, 1));
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DispatchThreadsPerTile {
+-                threads_per_tile: t,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DispatchThreadsPerTileInRegion {
+-                threads_per_tile: t,
+-                region,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DispatchThreadsPerTileInRegionIndex {
+-                threads_per_tile: t,
+-                region,
+-                render_target_array_index: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(OnFault::Return, RenderCmd::EndEncoding).unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DispatchThreadsPerTile {
++                    threads_per_tile: t,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DispatchThreadsPerTileInRegion {
++                    threads_per_tile: t,
++                    region,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DispatchThreadsPerTileInRegionIndex {
++                    threads_per_tile: t,
++                    region,
++                    render_target_array_index: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(OnFault::Return, RenderCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+         cb.commit(OnFault::Return).unwrap();
+         cb.wait_until_completed(OnFault::Return).unwrap();
+         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+@@ -1955,84 +1984,109 @@ mod tests {
+             .render_encoder(OnFault::Return, &k.render_pass)
+             .unwrap()
+             .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetRenderPipelineState {
+-                pipeline_state: Some(&pipeline),
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetVertexBuffer {
+-                buffer: Some(&points),
+-                offset: 0,
+-                index: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetTessellationFactorBuffer {
+-                buffer: Some(&factors),
+-                offset: 0,
+-                instance_stride: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DrawPatches {
+-                number_of_patch_control_points: 3,
+-                patch_start: 0,
+-                patch_count: 1,
+-                patch_index_buffer: None,
+-                patch_index_buffer_offset: 0,
+-                instance_count: 1,
+-                base_instance: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DrawPatchesIndirect {
+-                number_of_patch_control_points: 3,
+-                patch_index_buffer: None,
+-                patch_index_buffer_offset: 0,
+-                indirect_buffer: &indirect,
+-                indirect_buffer_offset: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DrawIndexedPatches {
+-                number_of_patch_control_points: 3,
+-                patch_start: 0,
+-                patch_count: 1,
+-                patch_index_buffer: None,
+-                patch_index_buffer_offset: 0,
+-                control_point_index_buffer: &indices,
+-                control_point_index_buffer_offset: 0,
+-                instance_count: 1,
+-                base_instance: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DrawIndexedPatchesIndirect {
+-                number_of_patch_control_points: 3,
+-                patch_index_buffer: None,
+-                patch_index_buffer_offset: 0,
+-                control_point_index_buffer: &indices,
+-                control_point_index_buffer_offset: 0,
+-                indirect_buffer: &indirect,
+-                indirect_buffer_offset: 0,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(OnFault::Return, RenderCmd::EndEncoding).unwrap();
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetRenderPipelineState {
++                    pipeline_state: Some(&pipeline),
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetVertexBuffer {
++                    buffer: Some(&points),
++                    offset: 0,
++                    index: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetTessellationFactorBuffer {
++                    buffer: Some(&factors),
++                    offset: 0,
++                    instance_stride: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DrawPatches {
++                    number_of_patch_control_points: 3,
++                    patch_start: 0,
++                    patch_count: 1,
++                    patch_index_buffer: None,
++                    patch_index_buffer_offset: 0,
++                    instance_count: 1,
++                    base_instance: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DrawPatchesIndirect {
++                    number_of_patch_control_points: 3,
++                    patch_index_buffer: None,
++                    patch_index_buffer_offset: 0,
++                    indirect_buffer: &indirect,
++                    indirect_buffer_offset: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DrawIndexedPatches {
++                    number_of_patch_control_points: 3,
++                    patch_start: 0,
++                    patch_count: 1,
++                    patch_index_buffer: None,
++                    patch_index_buffer_offset: 0,
++                    control_point_index_buffer: &indices,
++                    control_point_index_buffer_offset: 0,
++                    instance_count: 1,
++                    base_instance: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DrawIndexedPatchesIndirect {
++                    number_of_patch_control_points: 3,
++                    patch_index_buffer: None,
++                    patch_index_buffer_offset: 0,
++                    control_point_index_buffer: &indices,
++                    control_point_index_buffer_offset: 0,
++                    indirect_buffer: &indirect,
++                    indirect_buffer_offset: 0,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(OnFault::Return, RenderCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+     }
+ 
+     /// The widths [`line_widths_draw_as_metal`] draws at, one picture each, left to right.
+@@ -2188,7 +2242,7 @@ fragment float4 f() { return float4(1); }
+             RenderCmd::EndEncoding,
+         ];
+         for cmd in cmds {
+-            x.encode(OnFault::Return, cmd).unwrap();
++            assert!(x.encode(OnFault::Return, cmd).unwrap().recorded());
+         }
+         cb.commit(OnFault::Return).unwrap();
+         cb.wait_until_completed(OnFault::Return).unwrap();
+@@ -2234,37 +2288,50 @@ fragment float4 f() { return float4(1); }
+             .render_encoder(OnFault::Return, &k.render_pass)
+             .unwrap()
+             .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetRenderPipelineState {
+-                pipeline_state: Some(&k.render_pipeline),
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::SetViewport {
+-                viewport: MtlViewport {
+-                    origin_x: 0.0,
+-                    origin_y: 0.0,
+-                    width: 16.0,
+-                    height: 16.0,
+-                    znear: 0.0,
+-                    zfar: 1.0,
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetRenderPipelineState {
++                    pipeline_state: Some(&k.render_pipeline),
+                 },
+-            },
+-        )
+-        .unwrap();
+-        x.encode(
+-            OnFault::Return,
+-            RenderCmd::DrawPrimitives {
+-                primitive_type: 0,
+-                vertex_start: 0,
+-                vertex_count: 1,
+-            },
+-        )
+-        .unwrap();
+-        x.encode(OnFault::Return, RenderCmd::EndEncoding).unwrap();
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::SetViewport {
++                    viewport: MtlViewport {
++                        origin_x: 0.0,
++                        origin_y: 0.0,
++                        width: 16.0,
++                        height: 16.0,
++                        znear: 0.0,
++                        zfar: 1.0,
++                    },
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(
++                OnFault::Return,
++                RenderCmd::DrawPrimitives {
++                    primitive_type: 0,
++                    vertex_start: 0,
++                    vertex_count: 1,
++                },
++            )
++            .unwrap()
++            .recorded()
++        );
++        assert!(
++            x.encode(OnFault::Return, RenderCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+         cb.commit(OnFault::Return).unwrap();
+         cb.wait_until_completed(OnFault::Return).unwrap();
+         assert_eq!(cb.status(), CommandBufferStatus::COMPLETED);
+diff --git a/crates/reims-vgpu-metal/src/gpu/icb.rs b/crates/reims-vgpu-metal/src/gpu/icb.rs
+index 4546deadf662d00991d6674ebb2b148a1034cbbc..29791008e9139ac7d373ce51b388dcb4a8b9971a 100644
+--- a/crates/reims-vgpu-metal/src/gpu/icb.rs
++++ b/crates/reims-vgpu-metal/src/gpu/icb.rs
+@@ -49,7 +49,7 @@ impl reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer<MetalPlatform
+     fn compute_command(
+         &self,
+         command_index: u64,
+-    ) -> RaiseResult<Option<<MetalPlatform as Platform>::IndirectComputeCommand>> {
++    ) -> RaiseResult<Option<<MetalPlatform as Platform>::IndirectComputeCommand<'_>>> {
+         let icb = self.get();
+         msg::send("indirectComputeCommandAtIndex:", Policy::Caught, || {
+             icb.indirectComputeCommandAtIndex_or_nil(command_index)
+@@ -61,7 +61,7 @@ impl reims_vgpu_vulkan::core::platform::icb::IndirectCommandBuffer<MetalPlatform
+     fn render_command(
+         &self,
+         command_index: u64,
+-    ) -> RaiseResult<Option<<MetalPlatform as Platform>::IndirectRenderCommand>> {
++    ) -> RaiseResult<Option<<MetalPlatform as Platform>::IndirectRenderCommand<'_>>> {
+         let icb = self.get();
+         msg::send("indirectRenderCommandAtIndex:", Policy::Caught, || {
+             icb.indirectRenderCommandAtIndex_or_nil(command_index)
+diff --git a/crates/reims-vgpu-metal/src/gpu/rate_map.rs b/crates/reims-vgpu-metal/src/gpu/rate_map.rs
+index fa0e340059958b3683ea9c4f7c5baee327b8c9f9..68ce67320cc102a7f08d47d4df66a04b9334ce0e 100644
+--- a/crates/reims-vgpu-metal/src/gpu/rate_map.rs
++++ b/crates/reims-vgpu-metal/src/gpu/rate_map.rs
+@@ -120,6 +120,11 @@ impl reims_vgpu_vulkan::core::platform::rate_map::RateMap<MetalPlatform> for Met
+         )
+     }
+ 
++    /// Logical screen extent before rasterization.
++    fn screen_size(&self) -> MtlSize {
++        MtlSize::from_mtl(msg::get("screenSize", || self.get().screenSize()))
++    }
++
+     fn layer_count(&self) -> u64 {
+         let m = self.get();
+         msg::get("layerCount", || m.layerCount()).to_u64()
+@@ -264,7 +269,9 @@ fn layer_at(
+ /// `MTLRasterizationRateLayerDescriptor *`.
+ pub type MetalRateMapLayerDescriptor = Obj<MTLRasterizationRateLayerDescriptor>;
+ 
+-impl reims_vgpu_vulkan::core::platform::rate_map::RateMapLayerDescriptor for MetalRateMapLayerDescriptor {
++impl reims_vgpu_vulkan::core::platform::rate_map::RateMapLayerDescriptor
++    for MetalRateMapLayerDescriptor
++{
+     fn horizontal_sample_storage(&self) -> HostPtr {
+         let l = self.get();
+         HostPtr::from_ptr(msg::get("horizontalSampleStorage", || {
+@@ -506,6 +513,10 @@ mod tests {
+     fn rate_map_sends() {
+         let k = kit();
+         let x = k.rate_map;
++        assert_eq!(
++            x.screen_size(),
++            MtlSize::from_mtl(raw::<MTLSize>(obj(&x), "screenSize"))
++        );
+         let r = x.copy_parameter_data(&k.buffer, 0);
+         assert!(r.is_ok(), "copy_parameter_data: {r:?}");
+         assert_eq!(x.layer_count(), raw_u64(obj(&x), "layerCount"));
+@@ -727,17 +738,21 @@ mod tests {
+             let set = RenderCmd::SetRenderPipelineState {
+                 pipeline_state: Some(p),
+             };
+-            e.encode(OnFault::Return, set).unwrap();
++            assert!(e.encode(OnFault::Return, set).unwrap().recorded());
+             if draws {
+                 let draw = RenderCmd::DrawPrimitives {
+                     primitive_type: MTLPrimitiveType::Triangle.0.to_u64(),
+                     vertex_start: 0,
+                     vertex_count: 3,
+                 };
+-                e.encode(OnFault::Return, draw).unwrap();
++                assert!(e.encode(OnFault::Return, draw).unwrap().recorded());
+             }
+         }
+-        e.encode(OnFault::Return, RenderCmd::EndEncoding).unwrap();
++        assert!(
++            e.encode(OnFault::Return, RenderCmd::EndEncoding)
++                .unwrap()
++                .recorded()
++        );
+         let c = cb.get();
+         let stored = if let Target::Multisample = target {
+             // A pass of no map that loads the target and resolves it.
+@@ -928,13 +943,13 @@ mod tests {
+         let set = RenderCmd::SetRenderPipelineState {
+             pipeline_state: Some(&k.render_pipeline),
+         };
+-        e.encode(OnFault::Return, set).unwrap();
++        assert!(e.encode(OnFault::Return, set).unwrap().recorded());
+         let draw = |vertex_count| RenderCmd::DrawPrimitives {
+             primitive_type: triangles.0.to_u64(),
+             vertex_start: 0,
+             vertex_count,
+         };
+-        e.encode(OnFault::Return, draw(0)).unwrap();
++        assert!(e.encode(OnFault::Return, draw(0)).unwrap().recorded());
+         assert!(marked(&e), "kept by a draw of no vertices");
+         let no_instances = RenderCmd::DrawPrimitivesInstances {
+             primitive_type: triangles.0.to_u64(),
+@@ -942,9 +957,9 @@ mod tests {
+             vertex_count: 3,
+             instance_count: 0,
+         };
+-        e.encode(OnFault::Return, no_instances).unwrap();
++        assert!(e.encode(OnFault::Return, no_instances).unwrap().recorded());
+         assert!(marked(&e), "kept by a draw of no instances");
+-        e.encode(OnFault::Return, draw(3)).unwrap();
++        assert!(e.encode(OnFault::Return, draw(3)).unwrap().recorded());
+         assert!(!marked(&e), "taken by a draw of a triangle");
+         e.get().endEncoding();
+         // A second marked encoder on this thread: a draw on the first keeps the first's mark.

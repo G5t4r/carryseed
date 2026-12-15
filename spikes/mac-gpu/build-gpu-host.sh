@@ -13,6 +13,8 @@ D="$R/target/dist-$platform"
 (cd "$R" && cargo xtask dist --platform "$platform")
 mkdir -p "$repo/build"
 flags="-arch arm64 -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter"
+# The Metal platform pins the guest's GPU addresses where Metal can (gpu-host.cpp, kContextVaBase).
+[ "$platform" = metal ] && flags="$flags -DCARRYSEED_GPU_HOST_METAL=1"
 xcrun clang++ $flags -fobjc-arc -I "$D/include" -c "$repo/gpu/host/display_out_mac.mm" \
     -o "$repo/build/display_out_mac-$platform.o"
 xcrun clang++ $flags -I "$D/include" -I "$R/crates/reims-vgpu-c/include" \

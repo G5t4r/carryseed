@@ -104,6 +104,35 @@
 #include "RgfxSubmitGate.hpp"
 #include "RgfxUserClientABI.hpp"
 
+// Where the contexts' GPU addresses lie, and the unit they are handed out in. On the Vulkan
+// platform, the guest's band [RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END) in units of
+// RGFX_CONTEXT_VA_UNIT (RgfxContextSlots.hpp). On the Metal platform (built with
+// CARRYSEED_GPU_HOST_METAL), Metal pins its buffers and heaps where the guest picks, and on an
+// Apple M6 under macOS 27.2 it pins nothing at 2^43 or above (measured 2026-12-15: only
+// [64 GiB, 432 GiB) and [1040 GiB, 3 TiB)), so the contexts take [2 TiB, 3 TiB) there, the same
+// 1024 units of 1 GiB each. The bundle takes its base and span from OpenContext's answer.
+#if defined(CARRYSEED_GPU_HOST_METAL) && CARRYSEED_GPU_HOST_METAL
+constexpr uint64_t kContextVaBase = 0x200'0000'0000ull;
+constexpr uint64_t kContextVaUnit = 0x4000'0000ull;
+#else
+constexpr uint64_t kContextVaBase = RGFX_CONTEXT_VA_BASE;
+constexpr uint64_t kContextVaUnit = RGFX_CONTEXT_VA_UNIT;
+#endif
+
+// The GPU address unit `first` starts at.
+static uint64_t context_base(uint32_t first) {
+  return kContextVaBase + static_cast<uint64_t>(first) * kContextVaUnit;
+}
+
+// The units a context holds: the least power of two, at most kRgfxContextOldSpanUnits, whose
+// span holds twice the device's maxBufferLength (0 where it names none).
+static uint32_t context_units_for(uint64_t max_buffer_length) {
+  uint32_t units = 1;
+  while (units < kRgfxContextOldSpanUnits && units * kContextVaUnit / 2 < max_buffer_length)
+    units *= 2;
+  return units;
+}
+
 #include "gpu_link.h"
 
 #include "display_out.hpp"
@@ -671,7 +700,7 @@ class Host {
     RgfxDeviceInfo info;
     memcpy(&info, const_cast<uint8_t*>(region_) + RGFX_DEVICE_INFO_OFFSET, sizeof info);
     // A context's units hold twice the device's largest buffer.
-    context_units_ = rgfxContextUnitsFor(
+    context_units_ = context_units_for(
         info.version == RGFX_DEVICE_INFO_VERSION ? info.sizes[RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH] : 0);
     say("wire %u, region %llu MiB, features 0x%llx ext 0x%x, taken 0x%llx, device info "
         "version %u",
@@ -1780,11 +1809,11 @@ class Host {
           VERBOSE("client %llu: context %u at unit %u (%u units)", (unsigned long long)c.id, c.context,
                   first, want);
         }
-        const uint64_t span = static_cast<uint64_t>(c.units) * RGFX_CONTEXT_VA_UNIT;
+        const uint64_t span = static_cast<uint64_t>(c.units) * kContextVaUnit;
         if (!span_asked && span < RGFX_CONTEXT_VA_SPAN) return kIOReturnBadArgument;
         out[0] = c.context;
         out[1] = static_cast<uint64_t>(c.context) << RGFX_CONTEXT_OBJ_ID_SHIFT;
-        out[2] = rgfxContextBase(c.first_unit);
+        out[2] = context_base(c.first_unit);
         out[3] = 0;  // the window's base: ikernel's, in the process
         out[4] = size_;
         if (span_asked) out[5] = span;

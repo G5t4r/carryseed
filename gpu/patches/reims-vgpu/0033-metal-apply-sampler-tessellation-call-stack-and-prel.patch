@@ -1,0 +1,320 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 08:59:21 -0800
+Subject: [PATCH] metal: apply sampler, tessellation, call stack and preload
+ descriptors
+
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/desc.rs       | 95 ++++++++++++++++---
+ .../reims-vgpu-metal/tests/message_layer.rs   |  2 +-
+ crates/reims-vgpu-metal/tests/numbering.rs    |  7 +-
+ 3 files changed, 87 insertions(+), 17 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/desc.rs b/crates/reims-vgpu-metal/src/gpu/desc.rs
+index d05d44ca4d74f3d0ec62b15ebc6fcb86dc97ac76..2207ff47a7a67a7f04f354d469a57b59479fa0ac 100644
+--- a/crates/reims-vgpu-metal/src/gpu/desc.rs
++++ b/crates/reims-vgpu-metal/src/gpu/desc.rs
+@@ -56,7 +56,7 @@ use crate::spi::methods::{
+ };
+ 
+ /// A sub-object getter's `+0` result as a handle, retained.
+-fn part<T: objc2::Message>(
++fn descriptor_part<T: objc2::Message>(
+     sel: &'static str,
+     call: impl FnOnce() -> objc2::rc::Retained<T>,
+ ) -> Option<Obj<T>> {
+@@ -365,7 +365,11 @@ fn heap_resource_options(d: &MetalHeapDescriptor, resource_options: u64) {
+ 
+ /// Makes `d` hold `desc`. Order: `setSize:`; `setType:`; the options up to the first
+ /// hazard-tracking mode; `setAddressRanges:`; the rest of the options; `setPinnedGPUAddress:`.
+-pub fn apply_heap(desc: &HeapDesc<'_, MetalPlatform>, d: &MetalHeapDescriptor) {
++pub fn apply_heap(
++    desc: &HeapDesc,
++    ranges: Option<&crate::platform::MetalAddressRangeArray>,
++    d: &MetalHeapDescriptor,
++) {
+     let o = d.get();
+     let size = desc.size.to_usize();
+     msg::get("setSize:", || o.setSize(size));
+@@ -381,7 +385,7 @@ pub fn apply_heap(desc: &HeapDesc<'_, MetalPlatform>, d: &MetalHeapDescriptor) {
+     for option in before {
+         heap_option(*option, d);
+     }
+-    if let Some(ranges) = desc.address_ranges {
++    if let Some(ranges) = ranges {
+         let ranges = ranges.get();
+         msg::get("setAddressRanges:", || o.setAddressRanges(Some(ranges)));
+     }
+@@ -403,7 +407,7 @@ pub fn heap_descriptor_resource_options(d: &MetalHeapDescriptor) -> u64 {
+ 
+ /// Makes `d` hold `desc`, each property sent when set. Order: min filter, mag filter, LOD
+ /// average, compare function, S, T and R address modes, mip filter, max anisotropy, normalized
+-/// coordinates, argument buffer support, reduction mode, LOD min and max clamps, border colour,
++/// coordinates, argument buffer support, reduction mode, LOD min and max clamps, LOD bias, border colour,
+ /// resource index.
+ pub fn apply_sampler(desc: &SamplerDesc, d: &MetalSamplerDescriptor) {
+     let o = d.get();
+@@ -462,6 +466,9 @@ pub fn apply_sampler(desc: &SamplerDesc, d: &MetalSamplerDescriptor) {
+     if let Some(v) = desc.lod_max_clamp {
+         msg::get("setLodMaxClamp:", || o.setLodMaxClamp(v));
+     }
++    if let Some(v) = desc.lod_bias {
++        msg::get("setLodBias:", || o.setLodBias(v));
++    }
+     if let Some(v) = desc.border_color {
+         let v = MTLSamplerBorderColor(v.to_usize());
+         msg::get("setBorderColor:", || o.setBorderColor(v));
+@@ -510,12 +517,12 @@ pub fn apply_depth_stencil(desc: &DepthStencilDesc, d: &MetalDepthStencilDescrip
+         msg::get("setDepthWriteEnabled:", || o.setDepthWriteEnabled(v));
+     }
+     if let Some(front) = &desc.front
+-        && let Some(face) = part("frontFaceStencil", || o.frontFaceStencil())
++        && let Some(face) = descriptor_part("frontFaceStencil", || o.frontFaceStencil())
+     {
+         apply_stencil(front, &face);
+     }
+     if let Some(back) = &desc.back
+-        && let Some(face) = part("backFaceStencil", || o.backFaceStencil())
++        && let Some(face) = descriptor_part("backFaceStencil", || o.backFaceStencil())
+     {
+         apply_stencil(back, &face);
+     }
+@@ -651,7 +658,7 @@ pub fn apply_render_pipeline(
+     msg::get("setFragmentFunction:", || {
+         o.setFragmentFunction(Some(function))
+     });
+-    if let Some(array) = part("colorAttachments", || o.colorAttachments())
++    if let Some(array) = descriptor_part("colorAttachments", || o.colorAttachments())
+         && let Some(attachment) = msg::get("objectAtIndexedSubscript:", || {
+             array.get().objectAtIndexedSubscript_or_nil(0)
+         })
+@@ -701,7 +708,7 @@ pub fn apply_full_render_pipeline(
+             o.setVertexDescriptor(Some(vd.get()))
+         });
+     }
+-    if let Some(array) = part("colorAttachments", || o.colorAttachments()) {
++    if let Some(array) = descriptor_part("colorAttachments", || o.colorAttachments()) {
+         for (index, c) in &desc.colors {
+             if let Some(a) = msg::get("objectAtIndexedSubscript:", || {
+                 array.get().objectAtIndexedSubscript_or_nil(*index)
+@@ -756,6 +763,41 @@ pub fn apply_full_render_pipeline(
+     if let Some(p) = &desc.private_state {
+         apply_private_render_state(p, o);
+     }
++    let t = &desc.tessellation;
++    // SAFETY: these are raw Metal enum and factor values validated by Metal.
++    msg::get("setTessellationPartitionMode:", || unsafe {
++        o.setTessellationPartitionMode(MTLTessellationPartitionMode(t.partition_mode.to_usize()))
++    });
++    // SAFETY: Metal validates the maximum for the selected partition mode.
++    msg::get("setMaxTessellationFactor:", || unsafe {
++        o.setMaxTessellationFactor(t.max_factor.to_usize())
++    });
++    msg::get("setTessellationFactorScaleEnabled:", || {
++        o.setTessellationFactorScaleEnabled(t.factor_scale_enabled)
++    });
++    msg::get("setTessellationFactorFormat:", || {
++        o.setTessellationFactorFormat(MTLTessellationFactorFormat(t.factor_format.to_usize()))
++    });
++    // SAFETY: Metal validates the guest's index type at pipeline creation.
++    msg::get("setTessellationControlPointIndexType:", || unsafe {
++        o.setTessellationControlPointIndexType(MTLTessellationControlPointIndexType(
++            t.control_point_index_type.to_usize(),
++        ))
++    });
++    msg::get("setTessellationFactorStepFunction:", || {
++        o.setTessellationFactorStepFunction(MTLTessellationFactorStepFunction(
++            t.factor_step_function.to_usize(),
++        ))
++    });
++    msg::get("setTessellationOutputWindingOrder:", || {
++        o.setTessellationOutputWindingOrder(MTLWinding(t.output_winding.to_usize()))
++    });
++    msg::get("setMaxVertexCallStackDepth:", || {
++        o.setMaxVertexCallStackDepth(desc.max_vertex_call_stack_depth.to_usize())
++    });
++    msg::get("setMaxFragmentCallStackDepth:", || {
++        o.setMaxFragmentCallStackDepth(desc.max_fragment_call_stack_depth.to_usize())
++    });
+ }
+ 
+ /// The private render state `p` onto the render pipeline descriptor `o`, in the value's order
+@@ -832,7 +874,7 @@ pub fn apply_full_mesh_render_pipeline(
+             o.setFragmentFunction(Some(function));
+         });
+     }
+-    if let Some(array) = part("colorAttachments", || o.colorAttachments()) {
++    if let Some(array) = descriptor_part("colorAttachments", || o.colorAttachments()) {
+         for (index, c) in &desc.colors {
+             if let Some(a) = msg::get("objectAtIndexedSubscript:", || {
+                 array.get().objectAtIndexedSubscript_or_nil(*index)
+@@ -1136,6 +1178,14 @@ pub fn apply_full_compute_pipeline(
+             o.setStageInputDescriptor(Some(sd.get()))
+         });
+     }
++    // The creator already refused guest install-name mappings.
++    if !desc.libraries.preloaded.is_empty() {
++        let libraries: Vec<_> = desc.libraries.preloaded.iter().map(Obj::get).collect();
++        let array = msg::value("arrayWithObjects:count:", || {
++            NSArray::from_slice(&libraries)
++        });
++        msg::get("setPreloadedLibraries:", || o.setPreloadedLibraries(&array));
++    }
+     if let Some(linked) = linked_functions(&desc.linked) {
+         msg::get("setLinkedFunctions:", || {
+             o.setLinkedFunctions(Some(&linked))
+@@ -1176,7 +1226,9 @@ fn opencl_mode_function(
+     }
+     let mut plugin_data = [0u8; 32];
+     plugin_data[0] = 2;
+-    let data = objc2_foundation::NSData::with_bytes(&plugin_data);
++    let data = msg::value("dataWithBytes:length:", || {
++        objc2_foundation::NSData::with_bytes(&plugin_data)
++    });
+     msg::get("newFunctionWithPluginData:bitcodeType:", || {
+         f.newFunctionWithPluginData_bitcodeType_or_nil(&data, 2)
+     })
+@@ -1568,6 +1620,7 @@ mod tests {
+         let x: MetalBufferDescriptor = Obj::from_retained(MTLBufferDescriptor::new());
+         apply_buffer(
+             BufferDesc {
++                zero_from: None,
+                 length: 2,
+                 options: vec![OptionSet::StorageMode(2)],
+                 pinned_gpu_address: Some(2),
+@@ -1586,6 +1639,7 @@ mod tests {
+         // The options apply in order, the last one winning; an or reads the options first.
+         apply_buffer(
+             BufferDesc {
++                zero_from: None,
+                 length: 2,
+                 options: vec![
+                     OptionSet::StorageMode(2),
+@@ -1606,16 +1660,17 @@ mod tests {
+     /// them
+     #[test]
+     fn heap_value_reaches_the_descriptor() {
+-        let k = kit();
++        let ranges = crate::platform::address_range_array(&[]).unwrap().unwrap();
+         let x: MetalHeapDescriptor = Obj::from_retained(MTLHeapDescriptor::new());
+         apply_heap(
+             &HeapDesc {
+                 size: 65536,
+                 heap_type: 1,
+                 options: vec![OptionSet::StorageMode(2), OptionSet::HazardTrackingMode(2)],
+-                address_ranges: Some(&k.ranges),
++
+                 pinned_gpu_address: Some(2),
+             },
++            Some(&ranges),
+             &x,
+         );
+         let o = obj(&x);
+@@ -1635,6 +1690,7 @@ mod tests {
+         let x: MetalSamplerDescriptor = Obj::from_retained(MTLSamplerDescriptor::new());
+         apply_sampler(
+             &SamplerDesc {
++                lod_bias: Some(0.5),
+                 min_filter: Some(1),
+                 mag_filter: Some(1),
+                 lod_average: Some(true),
+@@ -1675,6 +1731,7 @@ mod tests {
+         readback(o, "setSupportArgumentBuffers:", true);
+         readback(o, "setLodMinClamp:", 1.5f32);
+         readback(o, "setLodMaxClamp:", 2.5f32);
++        readback(o, "setLodBias:", 0.5f32);
+     }
+ 
+     /// A depth-stencil value reaches the descriptor and both faces' stencil descriptors
+@@ -1859,6 +1916,13 @@ mod tests {
+         };
+         apply_full_render_pipeline(
+             &FullRenderPipelineDesc {
++                tessellation: reims_vgpu_vulkan::core::platform::values::TessellationDesc {
++                    max_factor: 8,
++                    factor_scale_enabled: true,
++                    ..Default::default()
++                },
++                max_vertex_call_stack_depth: 2,
++                max_fragment_call_stack_depth: 3,
+                 label: Some("whole"),
+                 vertex: &k.function,
+                 fragment: None,
+@@ -1912,6 +1976,10 @@ mod tests {
+         );
+         let o = x.get();
+         assert!(o.fragmentFunction().is_none());
++        assert_eq!(o.maxTessellationFactor(), 8);
++        assert!(o.isTessellationFactorScaleEnabled());
++        assert_eq!(o.maxVertexCallStackDepth(), 2);
++        assert_eq!(o.maxFragmentCallStackDepth(), 3);
+         // The private state, read back by key.
+         assert!(private_render_state_available());
+         let value = |key: &str| -> Retained<objc2_foundation::NSNumber> {
+@@ -1985,6 +2053,7 @@ mod tests {
+             Obj::from_retained(MTLComputePipelineDescriptor::new());
+         apply_full_compute_pipeline(
+             &FullComputePipelineDesc {
++                libraries: Default::default(),
+                 label: Some("whole"),
+                 function: &k.function,
+                 threadgroup_size_is_multiple_of_execution_width: true,
+@@ -2063,6 +2132,7 @@ mod tests {
+         let b = k
+             .device
+             .new_buffer(BufferDesc {
++                zero_from: None,
+                 length: page.to_u64(),
+                 options: vec![],
+                 pinned_gpu_address: None,
+@@ -2106,6 +2176,7 @@ mod tests {
+         let b = k
+             .device
+             .new_buffer(BufferDesc {
++                zero_from: None,
+                 length: page.to_u64(),
+                 options: vec![],
+                 pinned_gpu_address: None,
+diff --git a/crates/reims-vgpu-metal/tests/message_layer.rs b/crates/reims-vgpu-metal/tests/message_layer.rs
+index 4b1c3c5c212fa7b08ee08ecc9f50ed2628a06f84..d8f3e71c7f19271dd4ae345199d73a18ef5572a4 100644
+--- a/crates/reims-vgpu-metal/tests/message_layer.rs
++++ b/crates/reims-vgpu-metal/tests/message_layer.rs
+@@ -112,7 +112,7 @@ const CATCHERS: &[&str] = &["send", "get", "catch", "fatal_send", "value"];
+ const HELPERS: &[&str] = &[
+     "create_or_error",
+     "create_or_die",
+-    "part",
++    "descriptor_part",
+     "arguments",
+     "class_new",
+ ];
+diff --git a/crates/reims-vgpu-metal/tests/numbering.rs b/crates/reims-vgpu-metal/tests/numbering.rs
+index 045786f66329c5e63dfd5b297654657af9d36752..24f19245fe584652f9351c160d6de693b5416b90 100644
+--- a/crates/reims-vgpu-metal/tests/numbering.rs
++++ b/crates/reims-vgpu-metal/tests/numbering.rs
+@@ -19,13 +19,13 @@
+     missing_docs
+ )]
+ 
++use reims_vgpu_metal::MetalPlatform;
++use reims_vgpu_metal::gpu::desc::{MetalTextureDescriptor, texture_descriptor};
++use reims_vgpu_metal::gpu::device::MetalDevice;
+ use reims_vgpu_vulkan::core::platform::device::GpuDevice;
+ use reims_vgpu_vulkan::core::platform::resource::{Buffer, Heap, SamplerState, Texture};
+ use reims_vgpu_vulkan::core::platform::values::{HeapDesc, OptionSet, SamplerDesc, TextureDesc};
+ use reims_vgpu_vulkan::core::raise::OnFault;
+-use reims_vgpu_metal::MetalPlatform;
+-use reims_vgpu_metal::gpu::desc::{MetalTextureDescriptor, texture_descriptor};
+-use reims_vgpu_metal::gpu::device::MetalDevice;
+ 
+ /// The recorded numbering of [`sequence`] in a fresh process: the addresses, IDs and indices the
+ /// guest would see for these objects. Recorded on `AppleM3Max-40c-25G229`, the same in three runs.
+@@ -89,7 +89,6 @@ fn sequence(d: &MetalDevice) -> Vec<(&'static str, u64)> {
+             size: 1 << 20,
+             heap_type: 1,
+             options: vec![OptionSet::StorageMode(2)],
+-            address_ranges: None,
+             pinned_gpu_address: None,
+         })
+         .unwrap()

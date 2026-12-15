@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 09:16:24 -0800
+Subject: [PATCH] window: name a target's CAMetalLayer, for a platform that
+ draws to it itself
+
+VulkanTarget::metal_layer answers the CAMetalLayer a macOS window draws
+through (None elsewhere), so a platform whose device is Metal's presents to
+the window's layer without a Vulkan surface.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-window/src/native/macos/metal_surface.rs | 5 +++++
+ crates/reims-vgpu-window/src/present.rs                    | 7 +++++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/crates/reims-vgpu-window/src/native/macos/metal_surface.rs b/crates/reims-vgpu-window/src/native/macos/metal_surface.rs
+index c24f012e77be436e8c10585a6726183a2ff329e8..d1fd6c9241cedf3569d6aea22d500c3c852f9e16 100644
+--- a/crates/reims-vgpu-window/src/native/macos/metal_surface.rs
++++ b/crates/reims-vgpu-window/src/native/macos/metal_surface.rs
+@@ -28,6 +28,11 @@ use crate::present::VulkanTarget;
+ pub(crate) struct LayerTarget<'a>(pub(crate) &'a LayerRef);
+ 
+ impl VulkanTarget for LayerTarget<'_> {
++    /// The layer itself, for a sink that presents into its drawables on Metal.
++    fn metal_layer(&self) -> Option<*mut c_void> {
++        Some(self.0.as_ptr().cast_mut())
++    }
++
+     /// A surface of the layer (`vkCreateMetalSurfaceEXT`, which `get_instance_proc_addr` looks up
+     /// on `instance`): `None` where the instance has no such command (its loader lists no
+     /// `VK_EXT_metal_surface`) or makes none, which is logged.
+diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
+index 135745dd660bc360e55a5a369fb3588c85281574..c6e1caeac9b98ada731361e1c41b620c7059c8ee 100644
+--- a/crates/reims-vgpu-window/src/present.rs
++++ b/crates/reims-vgpu-window/src/present.rs
+@@ -121,6 +121,13 @@ pub trait VulkanTarget {
+     fn compositor_device(&self) -> Option<(u32, u32)> {
+         None
+     }
++
++    /// The window's `CAMetalLayer`, live for as long as the presenter made over it, where the
++    /// window has one (macOS): a sink on the Metal platform presents into its drawables
++    /// itself, with no Vulkan surface. `None` elsewhere, and by default.
++    fn metal_layer(&self) -> Option<*mut std::ffi::c_void> {
++        None
++    }
+ }
+ 
+ /// A render thread's presenter, made of the sink at the first draw and made again after one ends,

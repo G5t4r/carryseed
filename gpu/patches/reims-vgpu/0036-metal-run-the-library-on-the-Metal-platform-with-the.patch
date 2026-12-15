@@ -1,0 +1,561 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 09:16:24 -0800
+Subject: [PATCH] metal: run the library on the Metal platform with the metal
+ feature
+
+With the metal feature on macOS, DefaultPlatform is MetalPlatform: the C
+API, gpu-host's device and the graphics display run on Metal itself, not
+on metal2vulkan-runtime and KosmicKrisp. The process's platform comes from
+its own singleton; the window's frames are drawn to its CAMetalLayer
+(graphics/metal_window.rs), with the copy notice given when the GPU
+schedules the present, as on Vulkan; video goes through VideoToolbox over
+Metal. xtask dist takes --platform metal (macOS), into target/dist-metal.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ Cargo.lock                                    |   6 +-
+ Cargo.toml                                    |   1 -
+ crates/reims-vgpu-c/Cargo.toml                |   3 +
+ crates/reims-vgpu/Cargo.toml                  |  18 +++
+ crates/reims-vgpu/src/graphics.rs             |  34 ++++
+ .../reims-vgpu/src/graphics/metal_window.rs   | 151 ++++++++++++++++++
+ crates/reims-vgpu/src/lib.rs                  |   7 +
+ crates/reims-vgpu/src/platform.rs             |   2 +
+ crates/reims-vgpu/src/platform/metal.rs       |  15 +-
+ crates/reims-vgpu/src/singleton.rs            |  15 ++
+ xtask/src/dist.rs                             |  42 +++--
+ 11 files changed, 277 insertions(+), 17 deletions(-)
+ create mode 100644 crates/reims-vgpu/src/graphics/metal_window.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index d9a8e2858d97bcf860c06ad294102ecfbfd7a220..57724d6aa38c3429c5eb5859c593eb140a278fbd 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -325,10 +325,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
+ dependencies = [
+  "bitflags",
+- "libc",
+  "objc2",
+  "objc2-core-foundation",
+- "objc2-foundation",
+ ]
+ 
+ [[package]]
+@@ -418,10 +416,13 @@ dependencies = [
+  "log",
+  "metal2vulkan-runtime",
+  "objc2",
++ "objc2-core-foundation",
+  "objc2-foundation",
+  "objc2-metal",
++ "objc2-quartz-core",
+  "parking_lot",
+  "reims-vgpu-graphics",
++ "reims-vgpu-metal",
+  "reims-vgpu-video",
+  "reims-vgpu-video-conformance",
+  "reims-vgpu-vulkan",
+@@ -468,7 +469,6 @@ dependencies = [
+  "mach2",
+  "objc2",
+  "objc2-foundation",
+- "objc2-io-surface",
+  "objc2-metal",
+  "reims-vgpu-vulkan",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index bb8e5a02507788b1228b40d899507f6748496f14..a8329e3fa4698cc559fa8875313008f93c6cf9c8 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -67,7 +67,6 @@ log = { version = "0.4.34", features = ["kv"] }
+ objc2 = { version = "0.6.4", features = ["exception"] }
+ objc2-foundation = "0.3.2"
+ objc2-metal = "0.3.2"
+-objc2-io-surface = "0.3.2"
+ block2 = "0.6.2"
+ dispatch2 = "0.3.1"
+ # the window crate (AppKit, Core Animation, CoreGraphics). Default features off: their defaults
+diff --git a/crates/reims-vgpu-c/Cargo.toml b/crates/reims-vgpu-c/Cargo.toml
+index e5725f9fa89db1de0f1b416199893d847192ad9c..bd98c5155e648e58cab7210d0a17affb41b6dac7 100644
+--- a/crates/reims-vgpu-c/Cargo.toml
++++ b/crates/reims-vgpu-c/Cargo.toml
+@@ -21,6 +21,9 @@ macos-sdl = ["reims-vgpu/macos-sdl"]
+ # Kept for the builds that name it (`--features vulkan`): every handle is made on `RtPlatform`
+ # with or without it (`Plat`, `lib.rs`).
+ vulkan = ["reims-vgpu/vulkan"]
++# The Metal platform on macOS (Carryseed): every handle is made on `MetalPlatform`, over the host's
++# own Metal (`reims-vgpu`'s `metal`).
++metal = ["reims-vgpu/metal"]
+ 
+ [dependencies]
+ reims-vgpu.workspace = true
+diff --git a/crates/reims-vgpu/Cargo.toml b/crates/reims-vgpu/Cargo.toml
+index 1727525d8348db452d6c649a911c3468e3b8cfbc..d56e270805bd9ce1264091657fb31451400148a8 100644
+--- a/crates/reims-vgpu/Cargo.toml
++++ b/crates/reims-vgpu/Cargo.toml
+@@ -19,6 +19,16 @@ testkit = ["reims-vgpu-vulkan/testkit", "reims-vgpu-video/testkit"]
+ # Kept for the builds that name it (`--features vulkan`): the Vulkan platform is the library's only
+ # one, everywhere, so the feature changes nothing.
+ vulkan = []
++# The Metal platform on macOS (Carryseed): `DefaultPlatform` is `MetalPlatform`, over the host's
++# own Metal, and a display's window presents into its `CAMetalLayer`'s drawables. Elsewhere, and
++# without it, `RtPlatform`.
++metal = [
++    "dep:reims-vgpu-metal",
++    "dep:objc2",
++    "dep:objc2-metal",
++    "dep:objc2-quartz-core",
++    "dep:objc2-core-foundation",
++]
+ 
+ [dependencies]
+ reims-vgpu-window.workspace = true
+@@ -48,6 +58,14 @@ metal2vulkan-runtime.workspace = true
+ # On Windows, a file's ID and times, which name the library's build (`graphics/answers/windows.rs`),
+ # and the lines a fault writes (`faults.rs`): its exception handler, the loader's and the unwind's
+ # queries, the thread's name and stderr.
++# The Metal platform and its window's drawables, with the `metal` feature (above).
++[target.'cfg(target_os = "macos")'.dependencies]
++reims-vgpu-metal = { workspace = true, optional = true }
++objc2 = { workspace = true, optional = true }
++objc2-metal = { workspace = true, optional = true }
++objc2-quartz-core = { workspace = true, optional = true, features = ["CAMetalLayer", "objc2-metal"] }
++objc2-core-foundation = { workspace = true, optional = true, features = ["CFCGTypes"] }
++
+ [target.'cfg(windows)'.dependencies]
+ windows-sys = { workspace = true, features = [
+     "Win32_Foundation",
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index d174d1dd9ef0e8daf17aba2617a09f0db242b235..758675ccfa1b7b10a1e98f92f974389634a39d62 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -202,6 +202,8 @@ mod nvidia;
+ mod present;
+ mod read;
+ mod rt_window;
++#[cfg(all(target_os = "macos", feature = "metal"))]
++mod metal_window;
+ mod sink;
+ mod slow_answers;
+ mod snapshot;
+@@ -2577,6 +2579,22 @@ struct DisplayHoldAnswers {
+     copied: Option<DrainAnswer>,
+ }
+ 
++impl<P: Platform> DrawnPresents<P> {
++    /// The copy notice of the surface the draw reads, given once `command_buffer`, the window's
++    /// draw, is scheduled: a platform's window whose submission is its scheduling (Metal's).
++    #[cfg(all(target_os = "macos", feature = "metal"))]
++    pub(super) fn on_window_scheduled(&self, command_buffer: &P::CommandBuffer) {
++        use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
++        if let Some(source) = self.hold.as_ref().filter(|h| h.queued) {
++            let source = Arc::clone(source);
++            let _ = command_buffer.add_scheduled_handler(
++                OnFault::Die,
++                Box::new(move || source.notify_copied()),
++            );
++        }
++    }
++}
++
+ #[cfg(any(target_os = "android", target_os = "macos"))]
+ impl DisplayHold {
+     fn notify_copied(&self) {
+@@ -7232,6 +7250,15 @@ impl Screen for WindowScreen {
+     }
+ }
+ 
++/// The Metal platform's host video: VideoToolbox's hardware codecs.
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub(crate) fn metal_graphics_video(
++    device: &<reims_vgpu_metal::MetalPlatform as Platform>::Device,
++    runtime: Arc<dyn reims_vgpu_video::core::runtime::Runtime>,
++) -> Option<Arc<dyn GraphicsVideo<reims_vgpu_metal::MetalPlatform>>> {
++    videotoolbox::open::<reims_vgpu_metal::MetalPlatform>(device, runtime)
++}
++
+ /// The window's sink over `region` on `platform` ([`sink::ScanoutDraw`]): the rt platform's
+ /// swapchain presenter (`rt_window`); `None` on any other platform (the testkit's), or where the
+ /// platform refuses a command queue.
+@@ -7249,6 +7276,13 @@ fn scanout_sink<P: ApiPlatform>(
+     ) {
+         return rt_window::sink(rt, region, shown, &presented);
+     }
++    #[cfg(all(target_os = "macos", feature = "metal"))]
++    if let (Ok(metal), Ok(presented)) = (
++        Arc::clone(&any).downcast::<reims_vgpu_metal::MetalPlatform>(),
++        Arc::clone(&presented_any).downcast::<Presented<reims_vgpu_metal::MetalPlatform>>(),
++    ) {
++        return metal_window::sink(metal, region, shown, &presented);
++    }
+     let _ = (any, presented_any, region, shown);
+     None
+ }
+diff --git a/crates/reims-vgpu/src/graphics/metal_window.rs b/crates/reims-vgpu/src/graphics/metal_window.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d28970376c5a16788027982c84804b042e88f8b8
+--- /dev/null
++++ b/crates/reims-vgpu/src/graphics/metal_window.rs
+@@ -0,0 +1,151 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! A graphics display's window sink on the Metal platform: [`MetalScanoutSink`] makes a presenter
++//! over the window's own `CAMetalLayer` ([`VulkanTarget::metal_layer`]), whose draws take the
++//! layer's next drawable, draw the display into its texture (`super::sink`), and present it in
++//! the same command buffer. No swapchain and no second device: the layer's drawables are Metal's
++//! own, on the device the scanout is drawn on.
++//!
++//! **The layer** is set up by the presenter's first draw, from the render thread, as Core
++//! Animation lets any thread do: the scanout's device, BGRA8, not framebuffer-only (the scanout is
++//! blitted in), and each draw's drawable size.
++//!
++//! **The copy notice** (`DisplayHold`'s `copied`) is given once the frame's command buffer is
++//! scheduled, as the rt platform's window gives it at its submission: the guest's compositor
++//! takes its surface back without waiting for the frame's end on the GPU.
++
++use std::sync::Arc;
++
++use objc2::rc::Retained;
++use objc2::runtime::ProtocolObject;
++use objc2_core_foundation::CGSize;
++use objc2_metal::{MTLCommandBuffer as _, MTLDrawable, MTLPixelFormat};
++use objc2_quartz_core::{CAMetalDrawable as _, CAMetalLayer};
++use reims_vgpu_graphics::region::Region;
++use reims_vgpu_metal::{MetalPlatform, Obj, msg};
++use reims_vgpu_vulkan::core::platform::Platform;
++use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
++use reims_vgpu_vulkan::core::raise::OnFault;
++use reims_vgpu_window::{
++    Drawn, DrawnCursor, DrawnOverlay, FrameSink, PixelRect, Presenter, VulkanTarget,
++};
++
++use super::sink::ScanoutDraw;
++use super::{Presented, Shown};
++use crate::entry;
++use crate::entry::no_catch;
++
++/// The sink of a graphics display on the Metal platform, over `region`; `None` where Metal
++/// refuses a queue.
++pub(super) fn sink(
++    platform: Arc<MetalPlatform>,
++    region: &Arc<Region>,
++    shown: &Arc<Shown>,
++    presented: &Arc<Presented<MetalPlatform>>,
++) -> Option<Arc<dyn FrameSink>> {
++    let draw = ScanoutDraw::new(platform, region, shown, presented)?;
++    Some(Arc::new(MetalScanoutSink {
++        draw: Arc::new(draw),
++    }))
++}
++
++/// What presents a graphics display's scanout in its window on the Metal platform.
++struct MetalScanoutSink {
++    /// The scanout's buffer, the queue and the scanout; shared with the presenters.
++    draw: Arc<ScanoutDraw<MetalPlatform>>,
++}
++
++impl FrameSink for MetalScanoutSink {
++    /// A presenter over the window's `CAMetalLayer`; none where the window has no layer (a
++    /// window system other than macOS's), which is logged.
++    fn presenter(&self, target: &dyn VulkanTarget) -> Option<Box<dyn Presenter>> {
++        let Some(layer) = target.metal_layer() else {
++            log::warn!(
++                target: "reims_vgpu::graphics",
++                "the graphics display's window has no CAMetalLayer: it stays empty"
++            );
++            return None;
++        };
++        // SAFETY: the window's live layer, which the render thread holds for as long as the
++        // presenter lives (the window crate's `metal_layer`); retained here besides.
++        let layer = unsafe { Retained::retain(layer.cast::<CAMetalLayer>()) }?;
++        Some(Box::new(MetalPresenter {
++            draw: Arc::clone(&self.draw),
++            layer,
++            set_up: false,
++        }))
++    }
++}
++
++/// A window's presenter on Metal: its layer, set up at the first draw.
++struct MetalPresenter {
++    /// The scanout's draw.
++    draw: Arc<ScanoutDraw<MetalPlatform>>,
++    /// The window's layer.
++    layer: Retained<CAMetalLayer>,
++    /// The layer has the scanout's device and format.
++    set_up: bool,
++}
++
++// SAFETY: the presenter is used on the window's render thread alone, after its make there; Core
++// Animation's layer may be set up and drawn from any thread.
++unsafe impl Send for MetalPresenter {}
++
++impl MetalPresenter {
++    /// Sets the layer up for the scanout's drawables, once.
++    fn set_up(&mut self) {
++        if self.set_up {
++            return;
++        }
++        let device = self.draw.device.as_retained().clone();
++        let layer = &self.layer;
++        msg::get("setDevice:", || layer.setDevice(Some(&device)));
++        msg::get("setPixelFormat:", || {
++            layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
++        });
++        msg::get("setFramebufferOnly:", || layer.setFramebufferOnly(false));
++        self.set_up = true;
++    }
++}
++
++impl Presenter for MetalPresenter {
++    fn draw(
++        &mut self,
++        drawable: (u64, u64),
++        scale: f64,
++        region: PixelRect,
++        cursor: Option<&DrawnCursor>,
++        overlay: Option<&DrawnOverlay>,
++    ) -> Drawn {
++        entry::run(|_| {
++            self.set_up();
++            self.draw.drawn(drawable, scale);
++            let layer = &self.layer;
++            #[allow(clippy::cast_precision_loss)]
++            let size = CGSize::new(drawable.0 as f64, drawable.1 as f64);
++            msg::get("setDrawableSize:", || layer.setDrawableSize(size));
++            // nil where none came in time (the layer's timeout): try again.
++            let Some(next) = msg::get("nextDrawable", || layer.nextDrawable()) else {
++                return Drawn::Retry;
++            };
++            let texture: <MetalPlatform as Platform>::Texture =
++                Obj::from_retained(msg::get("texture", || next.texture()));
++            let presented = self.draw.scoped(|| {
++                let (command_buffer, presents) =
++                    self.draw.encode(&texture, region, cursor, overlay)?;
++                presents.on_window_scheduled(&command_buffer);
++                let shown: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*next);
++                msg::get("presentDrawable:", || {
++                    command_buffer.get().presentDrawable(shown);
++                });
++                presents.after(&command_buffer);
++                no_catch(command_buffer.commit(OnFault::Die));
++                Some(())
++            });
++            match presented {
++                Some(()) => Drawn::Presented,
++                None => Drawn::Nothing,
++            }
++        })
++    }
++}
++
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index 561015aa4b1cb944ca25cdb3885d21934b47e5b6..ddf845d341739e549ac4d55f84787e3b3acd06c4 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -57,7 +57,14 @@ pub use reims_vgpu_graphics::RawDoorbell;
+ pub use reims_vgpu_vulkan::RtPlatform;
+ 
+ /// The platform every handle is made on: `RtPlatform`, over metal2vulkan-runtime.
++#[cfg(not(all(target_os = "macos", feature = "metal")))]
+ pub type DefaultPlatform = RtPlatform;
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub use reims_vgpu_metal::MetalPlatform;
++/// The platform every handle is made on with the `metal` feature on macOS: `MetalPlatform`, over
++/// the host's own Metal.
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub type DefaultPlatform = MetalPlatform;
+ #[cfg(target_os = "android")]
+ pub use reims_vgpu_window::replace_native_window as replace_android_native_window;
+ /// On macOS, gives the library a `CAMetalLayer` of the host's, which the window of the next
+diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.rs
+index 24882afb7e0fe8d8ff4f2a014b3b0beeea550dd5..8ca2194ae89e702a63ab7ae2ef1e6ba6345555c8 100644
+--- a/crates/reims-vgpu/src/platform.rs
++++ b/crates/reims-vgpu/src/platform.rs
+@@ -388,6 +388,8 @@ impl HostQueue for DisplayThread {
+ 
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+ mod dma_buf;
++#[cfg(all(target_os = "macos", feature = "metal"))]
++mod metal;
+ mod rt;
+ /// A dma-buf of host memory the library mapped from files, for a device to import.
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+diff --git a/crates/reims-vgpu/src/platform/metal.rs b/crates/reims-vgpu/src/platform/metal.rs
+index 2d45c3d84bc06815a05df169e2ebe7c6489adacb..d07e7ec885713d75f4620d32cafacf07d74e75c2 100644
+--- a/crates/reims-vgpu/src/platform/metal.rs
++++ b/crates/reims-vgpu/src/platform/metal.rs
+@@ -1,8 +1,8 @@
+-//! `MetalPlatform` as an `ApiPlatform`: the product's platform, on macOS.
++//! `MetalPlatform` as an `ApiPlatform`: the platform on macOS with the `metal` feature.
+ 
+ use objc2::runtime::ProtocolObject;
+ use objc2_metal::{MTLCreateSystemDefaultDevice, MTLOrigin, MTLRegion, MTLSize, MTLTexture};
+-use reims_vgpu_core::platform::Platform;
++use reims_vgpu_vulkan::core::platform::Platform;
+ use reims_vgpu_metal::MetalPlatform;
+ use reims_vgpu_metal::msg;
+ use reims_vgpu_metal::platform::Obj;
+@@ -11,7 +11,7 @@ use super::*;
+ 
+ impl ApiPlatform for MetalPlatform {
+     fn process() -> Arc<MetalPlatform> {
+-        crate::singleton::platform()
++        crate::singleton::metal_platform()
+     }
+ 
+     /// `MTLCreateSystemDefaultDevice()`, or the device of `MTLCopyAllDevices()` whose
+@@ -54,4 +54,13 @@ impl ApiPlatform for MetalPlatform {
+             }
+         });
+     }
++
++    /// VideoToolbox's hardware codecs (`graphics::videotoolbox`), the host video of macOS.
++    fn graphics_video(
++        &self,
++        device: &<Self as Platform>::Device,
++        runtime: Arc<dyn reims_vgpu_video::core::runtime::Runtime>,
++    ) -> Option<Arc<dyn crate::GraphicsVideo<Self>>> {
++        crate::graphics::metal_graphics_video(device, runtime)
++    }
+ }
+diff --git a/crates/reims-vgpu/src/singleton.rs b/crates/reims-vgpu/src/singleton.rs
+index 94f684d59072e3cdf830abf183796b47684cdde8..391b15c5b8e95bfa1ca0d06775c8c2da8b7c7fe5 100644
+--- a/crates/reims-vgpu/src/singleton.rs
++++ b/crates/reims-vgpu/src/singleton.rs
+@@ -36,6 +36,21 @@ pub fn platform() -> Arc<RtPlatform> {
+     platform
+ }
+ 
++/// The process's Metal platform (D17), made on first use as [`platform`] makes its own: the
++/// panic hook first, the logger, then one `MetalPlatform`.
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub fn metal_platform() -> Arc<reims_vgpu_metal::MetalPlatform> {
++    static METAL: OnceLock<Arc<reims_vgpu_metal::MetalPlatform>> = OnceLock::new();
++    METAL
++        .get_or_init(|| {
++            install_panic_hook();
++            reims_vgpu_vulkan::core::logging::init();
++            reims_vgpu_graphics::threads::on_start(reims_vgpu_vulkan::pacing::name_this_thread);
++            Arc::new(reims_vgpu_metal::MetalPlatform::new())
++        })
++        .clone()
++}
++
+ /// The line the hook writes before it aborts.
+ pub(crate) fn hook_message(info: &dyn std::fmt::Display) -> String {
+     format!("reims-vgpu: panic: {info}\n")
+diff --git a/xtask/src/dist.rs b/xtask/src/dist.rs
+index 7e0f1e8dbee4cd086216c8298eb488209aa79390..a41eb3849f16dc7a06d70484cbb21222a06df85a 100644
+--- a/xtask/src/dist.rs
++++ b/xtask/src/dist.rs
+@@ -75,10 +75,12 @@ pub struct Options {
+     /// ([`order`]): the repository's [`order::ORDER_FILE`].
+     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+     pub link_order: PathBuf,
++    /// The library's features beyond its defaults: `metal` for `--platform metal`.
++    pub features: Vec<String>,
+ }
+ 
+ /// The usage line.
+-pub const USAGE: &str = "usage: cargo xtask dist [--platform vulkan] \
++pub const USAGE: &str = "usage: cargo xtask dist [--platform vulkan|metal] \
+ [--profile dev|release|checked] [--release] [--out DIR]";
+ 
+ /// Parses the arguments. The default is a release build into `<target>/dist-vulkan`
+@@ -86,6 +88,7 @@ pub const USAGE: &str = "usage: cargo xtask dist [--platform vulkan] \
+ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
+     let mut profile = Profile("release".to_owned());
+     let mut out = None;
++    let mut metal = false;
+     let mut it = args.iter();
+     while let Some(a) = it.next() {
+         let mut value = |name: &str| {
+@@ -95,10 +98,12 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
+         };
+         match a.as_str() {
+             "--platform" => match value("--platform")?.as_str() {
+-                "vulkan" => {}
++                "vulkan" => metal = false,
++                // The Metal platform, on macOS (Carryseed): into dist-metal.
++                "metal" if cfg!(target_os = "macos") => metal = true,
+                 other => {
+                     return Err(format!(
+-                        "--platform {other}: the library builds on vulkan alone\n{USAGE}"
++                        "--platform {other}: the library builds on vulkan, or metal on macOS\n{USAGE}"
+                     ));
+                 }
+             },
+@@ -110,21 +115,26 @@ pub fn parse_args(args: &[String], target_dir: &Path) -> Res<Options> {
+     }
+     Ok(Options {
+         profile,
+-        out: out.unwrap_or_else(|| target_dir.join(DEFAULT_OUT)),
++        out: out.unwrap_or_else(|| target_dir.join(if metal { "dist-metal" } else { DEFAULT_OUT })),
+         link_order: repo_root().join(order::ORDER_FILE),
++        features: if metal { vec!["metal".to_owned()] } else { Vec::new() },
+     })
+ }
+ 
+ /// The Cargo arguments every OS's build of the library starts its own with, after the
+ /// subcommand: `reims-vgpu-c`'s libraries in the profile.
+ pub fn c_api_args(o: &Options) -> Vec<String> {
+-    strs(&[
++    let mut args = strs(&[
+         "--profile",
+         o.profile.0.as_str(),
+         "-p",
+         "reims-vgpu-c",
+         "--lib",
+-    ])
++    ]);
++    if !o.features.is_empty() {
++        args.extend(["--features".to_owned(), o.features.join(",")]);
++    }
++    args
+ }
+ 
+ /// The helper's file name, in the build and in the tree: [`HELPER`] with the OS's executable
+@@ -137,7 +147,7 @@ pub fn helper_file() -> String {
+ /// [`HELPER`] in the profile, with `reims-vgpu-c` selected beside its package, so the crates the
+ /// two share are resolved with the library's build's features, and built once.
+ pub fn helper_args(o: &Options) -> Vec<String> {
+-    strs(&[
++    let mut args = strs(&[
+         "--profile",
+         o.profile.0.as_str(),
+         "-p",
+@@ -146,7 +156,12 @@ pub fn helper_args(o: &Options) -> Vec<String> {
+         "reims-vgpu-vulkan",
+         "--bin",
+         HELPER,
+-    ])
++    ]);
++    if !o.features.is_empty() {
++        let features = o.features.iter().map(|f| format!("reims-vgpu-c/{f}"));
++        args.extend(["--features".to_owned(), features.collect::<Vec<_>>().join(",")]);
++    }
++    args
+ }
+ 
+ /// Builds the helper with Cargo's `args` and installs it from `built`, the profile's directory of
+@@ -404,8 +419,15 @@ mod tests {
+             let o = parse_args(&strs(&args), Path::new("/t")).unwrap();
+             assert_eq!(o.out, PathBuf::from("/o"));
+         }
+-        let metal = parse_args(&strs(&["--platform", "metal"]), Path::new("/t")).unwrap_err();
+-        assert!(metal.contains("--platform metal"), "{metal}");
++        let metal = parse_args(&strs(&["--platform", "metal"]), Path::new("/t"));
++        if cfg!(target_os = "macos") {
++            let metal = metal.unwrap();
++            assert_eq!(metal.out, PathBuf::from("/t/dist-metal"));
++            assert_eq!(metal.features, vec!["metal".to_owned()]);
++        } else {
++            let metal = metal.unwrap_err();
++            assert!(metal.contains("--platform metal"), "{metal}");
++        }
+     }
+ 
+     #[test]

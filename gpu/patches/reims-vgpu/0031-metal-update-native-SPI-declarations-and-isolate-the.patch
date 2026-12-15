@@ -1,0 +1,422 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 08:59:21 -0800
+Subject: [PATCH] metal: update native SPI declarations and isolate the heap
+ range ABI
+
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/msg/encode.rs     | 42 ++++----
+ crates/reims-vgpu-metal/src/spi/classes.rs    |  8 +-
+ crates/reims-vgpu-metal/src/spi/methods.rs    | 99 ++++++-------------
+ .../reims-vgpu-metal/tests/spi_encodings.rs   | 32 +++---
+ 4 files changed, 69 insertions(+), 112 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/msg/encode.rs b/crates/reims-vgpu-metal/src/msg/encode.rs
+index bab6266440d6192870aa3a570b7dcd23a3c9ad6b..ec982774e94f556310729189cc9d1378480413a7 100644
+--- a/crates/reims-vgpu-metal/src/msg/encode.rs
++++ b/crates/reims-vgpu-metal/src/msg/encode.rs
+@@ -3,7 +3,7 @@
+ //! - Core's value types (`platform::types`) become objc2-metal's structs for a typed call
+ //!   ([`ToMtl`]) and come back from a typed getter ([`FromMtl`]), field for field.
+ //! - The private structs objc2-metal does not declare keep the runtime's encodings: [`Enc<T>`]
+-//!   wraps core's `ResourceAddressRange` behind the runtime's tag (D41), and
++//!   wraps the heap descriptor's `HeapRange` behind the runtime's tag (D41), and
+ //!   [`RawPixelFormatInfo`] is the SPI's own layout. `tests/spi_encodings.rs` checks them against
+ //!   the runtime.
+ 
+@@ -19,8 +19,7 @@ use objc2_metal::{
+ use reims_vgpu_vulkan::core::num::{ToU64, ToUsize};
+ use reims_vgpu_vulkan::core::platform::types::{
+     ClearColor, MtlOrigin, MtlRegion, MtlSamplePosition, MtlScissorRect, MtlSize, MtlViewport,
+-    NsRange, PixelFormatInfo, ResourceAddressRange, SizeAndAlign, Swizzle,
+-    VertexAmplificationViewMapping,
++    NsRange, PixelFormatInfo, SizeAndAlign, Swizzle, VertexAmplificationViewMapping,
+ };
+ 
+ /// A core value type as objc2-metal's struct: the same fields, `NSUInteger`s as `usize`
+@@ -205,15 +204,25 @@ pub struct Enc<T>(pub T);
+ 
+ const Q: Encoding = u64::ENCODING;
+ 
+-// SAFETY: `ResourceAddressRange` is `#[repr(C)]` in core, two `u64`s; the runtime tags the range
++/// A host memory range for Metal's private heap descriptor.
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct HeapRange {
++    /// First host byte.
++    pub address: u64,
++    /// Number of mapped bytes.
++    pub length: u64,
++}
++
++// SAFETY: HeapRange is repr(C), two `u64`s; the runtime tags the range
+ // `MTLAddressRange` (`^{MTLAddressRange=QQ}` in `-[MTLResourceAddressRangeArray
+ // initWithRanges:count:]`), not the SPI's name (D41). `Enc` is transparent over it.
+-unsafe impl Encode for Enc<ResourceAddressRange> {
++unsafe impl Encode for Enc<HeapRange> {
+     const ENCODING: Encoding = Encoding::Struct("MTLAddressRange", &[Q, Q]);
+ }
+ 
+-// SAFETY: a pointer to `Enc<ResourceAddressRange>` is a pointer to the struct above.
+-unsafe impl RefEncode for Enc<ResourceAddressRange> {
++// SAFETY: a pointer to `Enc<HeapRange>` is a pointer to the struct above.
++unsafe impl RefEncode for Enc<HeapRange> {
+     const ENCODING_REF: Encoding = Encoding::Pointer(&<Self as Encode>::ENCODING);
+ }
+ 
+@@ -272,30 +281,21 @@ mod tests {
+     #[test]
+     fn encodings_match_the_runtime_strings() {
+         let cases: &[(&Encoding, &str)] = &[
+-            (
+-                &Enc::<ResourceAddressRange>::ENCODING,
+-                "{MTLAddressRange=QQ}",
+-            ),
+-            (
+-                &Enc::<ResourceAddressRange>::ENCODING_REF,
+-                "^{MTLAddressRange=QQ}",
+-            ),
++            (&Enc::<HeapRange>::ENCODING, "{MTLAddressRange=QQ}"),
++            (&Enc::<HeapRange>::ENCODING_REF, "^{MTLAddressRange=QQ}"),
+         ];
+         for (e, s) in cases {
+             assert!(e.equivalent_to_str(s), "{e} != {s}");
+         }
+         // The header's tag is not the runtime's: objc2 compares names behind one pointer.
+-        assert!(
+-            !Enc::<ResourceAddressRange>::ENCODING_REF
+-                .equivalent_to_str("^{MTLResourceAddressRange=QQ}")
+-        );
++        assert!(!Enc::<HeapRange>::ENCODING_REF.equivalent_to_str("^{MTLResourceAddressRange=QQ}"));
+     }
+ 
+     /// Enc is transparent (same size and bits as core's type)
+     #[test]
+     fn enc_is_transparent() {
+-        assert_eq!(size_of::<Enc<ResourceAddressRange>>(), 16);
+-        let r = Enc(ResourceAddressRange {
++        assert_eq!(size_of::<Enc<HeapRange>>(), 16);
++        let r = Enc(HeapRange {
+             address: 3,
+             length: 4,
+         });
+diff --git a/crates/reims-vgpu-metal/src/spi/classes.rs b/crates/reims-vgpu-metal/src/spi/classes.rs
+index 8b91f1398f0e76743f4b8312cf9be41efed5407f..0674140ea79efe81c48c0baf90e6768fe1abb962 100644
+--- a/crates/reims-vgpu-metal/src/spi/classes.rs
++++ b/crates/reims-vgpu-metal/src/spi/classes.rs
+@@ -3,11 +3,11 @@
+ 
+ use std::ffi::c_void;
+ 
++use crate::msg::encode::HeapRange;
+ use objc2::rc::{Allocated, Retained};
+ use objc2::runtime::NSObject;
+ use objc2::{extern_class, extern_methods};
+ use objc2_metal::MTLSize;
+-use reims_vgpu_vulkan::core::platform::types::ResourceAddressRange;
+ 
+ use crate::msg::encode::Enc;
+ use crate::spi::methods::Deallocator;
+@@ -69,14 +69,14 @@ extern_class!(
+ #[allow(non_snake_case, missing_docs, reason = "each method is its selector")]
+ impl MTLResourceAddressRangeArray {
+     extern_methods!(
+-        /// The array copies the ranges (`platform`'s test `new_address_range_array`).
++        /// The array copies the heap's ranges.
+         ///
+         /// # Safety
+         /// `ranges` is `count` readable ranges.
+         #[unsafe(method(initWithRanges:count:))]
+         pub unsafe fn initWithRanges_count(
+             this: Allocated<Self>,
+-            ranges: *const Enc<ResourceAddressRange>,
++            ranges: *const Enc<HeapRange>,
+             count: u64,
+         ) -> Option<Retained<Self>>;
+ 
+@@ -85,7 +85,7 @@ impl MTLResourceAddressRangeArray {
+ 
+         /// The array's own copy of the ranges.
+         #[unsafe(method(ranges))]
+-        pub fn ranges(&self) -> *const Enc<ResourceAddressRange>;
++        pub fn ranges(&self) -> *const Enc<HeapRange>;
+     );
+ }
+ 
+diff --git a/crates/reims-vgpu-metal/src/spi/methods.rs b/crates/reims-vgpu-metal/src/spi/methods.rs
+index ef2db051a8eaa25b43a632a051f39ee0fcb744a6..d2bcaa58706639eef2d81f575c34eaff5d90e786 100644
+--- a/crates/reims-vgpu-metal/src/spi/methods.rs
++++ b/crates/reims-vgpu-metal/src/spi/methods.rs
+@@ -28,7 +28,6 @@ use objc2::rc::{Allocated, Retained};
+ use objc2::runtime::{AnyObject, ProtocolObject};
+ use objc2::{Message, msg_send};
+ use objc2_foundation::{NSArray, NSData, NSError, NSRange, NSString};
+-use objc2_io_surface::IOSurfaceRef;
+ use objc2_metal::{
+     MTLArgumentEncoder, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer,
+     MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineDescriptor,
+@@ -41,8 +40,8 @@ use objc2_metal::{
+     MTLRenderPassDescriptor, MTLRenderPipelineColorAttachmentDescriptor,
+     MTLRenderPipelineColorAttachmentDescriptorArray, MTLRenderPipelineDescriptor,
+     MTLRenderPipelineState, MTLResource, MTLSamplerDescriptor, MTLSamplerState, MTLSharedEvent,
+-    MTLSharedEventHandle, MTLSharedTextureHandle, MTLSize, MTLTexture, MTLTextureDescriptor,
+-    MTLTextureSwizzleChannels, MTLTileRenderPipelineDescriptor,
++    MTLSharedTextureHandle, MTLSize, MTLTexture, MTLTextureDescriptor, MTLTextureSwizzleChannels,
++    MTLTileRenderPipelineDescriptor,
+ };
+ 
+ use crate::spi::classes::{
+@@ -259,13 +258,6 @@ pub unsafe trait DeviceSpi: Message {
+     ) -> Option<Retained<ProtocolObject<dyn MTLBuffer>>> {
+         unsafe { msg_send![self, newBufferWithDescriptor: descriptor] }
+     }
+-    /// The buffer retains the surface; a nil surface is sent as it is.
+-    fn newBufferWithIOSurface(
+-        &self,
+-        surface: Option<&IOSurfaceRef>,
+-    ) -> Option<Retained<ProtocolObject<dyn MTLBuffer>>> {
+-        unsafe { msg_send![self, newBufferWithIOSurface: surface] }
+-    }
+     /// `bytes` may be any address the caller holds a lease on (or none, for Metal to refuse).
+     ///
+     /// # Safety
+@@ -346,6 +338,16 @@ pub unsafe trait DeviceSpi: Message {
+     }
+     /// # Safety
+     /// `error` is a writable out-parameter.
++    unsafe fn newDynamicLibrary_error(
++        &self,
++        library: &ProtocolObject<dyn MTLLibrary>,
++        error: *mut *mut NSError,
++    ) -> Option<Retained<ProtocolObject<dyn objc2_metal::MTLDynamicLibrary>>> {
++        // SAFETY: the caller supplies a writable NSError slot and a live library.
++        unsafe { msg_send![self, newDynamicLibrary: library, error: error] }
++    }
++    /// # Safety
++    /// The caller supplies a writable error slot.
+     unsafe fn newLibraryWithData_error(
+         &self,
+         data: &DispatchData,
+@@ -407,24 +409,6 @@ pub unsafe trait DeviceSpi: Message {
+             msg_send![self, newRenderPipelineStateWithTileDescriptor: descriptor, options: options, reflection: reflection, error: error]
+         }
+     }
+-    /// A nil handle is sent as it is.
+-    fn newSharedEventWithHandle(
+-        &self,
+-        handle: Option<&MTLSharedEventHandle>,
+-    ) -> Option<Retained<ProtocolObject<dyn MTLSharedEvent>>> {
+-        unsafe { msg_send![self, newSharedEventWithHandle: handle] }
+-    }
+-    /// A nil surface is sent as it is (Metal's own validation ends the process then).
+-    fn newTextureWithDescriptor_iosurface_plane(
+-        &self,
+-        descriptor: &MTLTextureDescriptor,
+-        surface: Option<&IOSurfaceRef>,
+-        plane: u64,
+-    ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+-        unsafe {
+-            msg_send![self, newTextureWithDescriptor: descriptor, iosurface: surface, plane: plane]
+-        }
+-    }
+ }
+ 
+ // SAFETY: an `id<MTLDevice>`.
+@@ -550,20 +534,6 @@ pub unsafe trait CommandBufferSpi: Message {
+ // SAFETY: an `id<MTLCommandBuffer>`.
+ unsafe impl CommandBufferSpi for ProtocolObject<dyn MTLCommandBuffer> {}
+ 
+-/// `-[MTLSharedEvent newSharedEventHandle]` with a nil result carried (objc2-metal's is
+-/// nonnull).
+-///
+-/// # Safety
+-/// The implementor is an `id<MTLSharedEvent>`.
+-pub unsafe trait SharedEventSpi: Message {
+-    fn newSharedEventHandle_or_nil(&self) -> Option<Retained<MTLSharedEventHandle>> {
+-        unsafe { msg_send![self, newSharedEventHandle] }
+-    }
+-}
+-
+-// SAFETY: an `id<MTLSharedEvent>`.
+-unsafe impl SharedEventSpi for ProtocolObject<dyn MTLSharedEvent> {}
+-
+ /// `MTLBlitCommandEncoderSPI`, and the copies with a nil source or destination.
+ ///
+ /// # Safety
+@@ -884,9 +854,17 @@ unsafe impl RenderEncoderSpi for ProtocolObject<dyn MTLRenderCommandEncoder> {}
+ /// # Safety
+ /// The implementor is an `id<MTLBuffer>`.
+ pub unsafe trait BufferSpi: Message {
+-    /// Metal's `BOOL`.
+-    fn detachBacking(&self) -> bool {
+-        unsafe { msg_send![self, detachBacking] }
++    /// A tiled texture populated from this buffer on first use.
++    fn newTiledTextureWithDescriptor_offset_bytesPerRow(
++        &self,
++        descriptor: &MTLTextureDescriptor,
++        offset: u64,
++        pitch: u64,
++    ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
++        // SAFETY: a live descriptor and two NSUInteger arguments, returning a retained texture.
++        unsafe {
++            msg_send![self, newTiledTextureWithDescriptor: descriptor, offset: offset, bytesPerRow: pitch]
++        }
+     }
+     fn newLinearTextureWithDescriptor_offset_bytesPerRow_bytesPerImage(
+         &self,
+@@ -899,21 +877,10 @@ pub unsafe trait BufferSpi: Message {
+             msg_send![self, newLinearTextureWithDescriptor: descriptor, offset: offset, bytesPerRow: bytes_per_row, bytesPerImage: bytes_per_image]
+         }
+     }
+-    fn replaceBackingWithRanges_readOnly(
+-        &self,
+-        ranges: &MTLResourceAddressRangeArray,
+-        read_only: bool,
+-    ) -> bool {
+-        unsafe { msg_send![self, replaceBackingWithRanges: ranges, readOnly: read_only] }
+-    }
+     /// NULL for a private buffer (objc2-metal declares it nonnull).
+     fn contents(&self) -> *mut c_void {
+         unsafe { msg_send![self, contents] }
+     }
+-    /// The buffer's surface at `+0`, or NULL.
+-    fn iosurface(&self) -> *mut IOSurfaceRef {
+-        unsafe { msg_send![self, iosurface] }
+-    }
+ }
+ 
+ // SAFETY: an `id<MTLBuffer>`.
+@@ -924,6 +891,11 @@ unsafe impl BufferSpi for ProtocolObject<dyn MTLBuffer> {}
+ /// # Safety
+ /// The implementor is an `id<MTLTexture>`.
+ pub unsafe trait TextureSpi: Message {
++    /// Invalidate the tiled copy after its backing data changed.
++    fn didModifyData(&self) {
++        // SAFETY: a void texture selector with no arguments.
++        unsafe { msg_send![self, didModifyData] }
++    }
+     fn newTextureViewWithPixelFormat_resourceIndex(
+         &self,
+         pixel_format: u64,
+@@ -967,10 +939,6 @@ pub unsafe trait TextureSpi: Message {
+     fn uniqueIdentifier(&self) -> u64 {
+         unsafe { msg_send![self, uniqueIdentifier] }
+     }
+-    /// The texture's surface at `+0`, or NULL (objc2-metal retains it).
+-    fn iosurface(&self) -> *mut IOSurfaceRef {
+-        unsafe { msg_send![self, iosurface] }
+-    }
+     /// # Safety
+     /// `bytes` covers the region's bytes for the call.
+     unsafe fn replaceRegion_mipmapLevel_slice_withBytes_bytesPerRow_bytesPerImage(
+@@ -996,20 +964,9 @@ unsafe impl TextureSpi for ProtocolObject<dyn MTLTexture> {}
+ /// # Safety
+ /// The implementor is an `id<MTLHeap>`.
+ pub unsafe trait HeapSpi: Message {
+-    /// Metal's `BOOL`.
+-    fn detachBacking(&self) -> bool {
+-        unsafe { msg_send![self, detachBacking] }
+-    }
+     fn gpuAddress(&self) -> u64 {
+         unsafe { msg_send![self, gpuAddress] }
+     }
+-    fn replaceBackingWithRanges_readOnly(
+-        &self,
+-        ranges: &MTLResourceAddressRangeArray,
+-        read_only: bool,
+-    ) -> bool {
+-        unsafe { msg_send![self, replaceBackingWithRanges: ranges, readOnly: read_only] }
+-    }
+ }
+ 
+ // SAFETY: an `id<MTLHeap>`.
+diff --git a/crates/reims-vgpu-metal/tests/spi_encodings.rs b/crates/reims-vgpu-metal/tests/spi_encodings.rs
+index ffc7c2cd2be4f478cf2a20dff83ea998ca5ce9f4..0e4186bb46d94d301e533c2a2493d399353808ba 100644
+--- a/crates/reims-vgpu-metal/tests/spi_encodings.rs
++++ b/crates/reims-vgpu-metal/tests/spi_encodings.rs
+@@ -33,9 +33,9 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, Method, ProtocolObject, Sel};
+ use objc2::{Message, sel};
+ use objc2_foundation::NSString;
+ use objc2_metal::*;
+-use reims_vgpu_vulkan::core::platform::types::ResourceAddressRange;
+ use reims_vgpu_metal::MetalPlatform;
+ use reims_vgpu_metal::msg::encode::Enc;
++use reims_vgpu_metal::msg::encode::HeapRange;
+ 
+ fn device() -> Retained<ProtocolObject<dyn MTLDevice>> {
+     let d = MetalPlatform::system_default_device().expect("a Metal device");
+@@ -381,17 +381,15 @@ MTLDevice maxViewportCount Q@:
+ MTLDevice name @@:
+ MTLDevice newBufferWithBytesNoCopy:length:options:deallocator: @@:^vQQ@?
+ MTLDevice newBufferWithDescriptor: @@:@
+-MTLDevice newBufferWithIOSurface: @@:^{__IOSurface=}
+ MTLDevice newComputePipelineStateWithDescriptor:options:reflection:error: @@:@Q^@^@
+ MTLDevice newComputePipelineStateWithFunction:error: @@:@^@
++MTLDevice newDynamicLibrary:error: @@:@^@
+ MTLDevice newLibraryWithData:error: @@:@^@
+ MTLDevice newLibraryWithSource:options:error: @@:@@^@
+ MTLDevice newRenderPipelineStateWithDescriptor:error: @@:@^@
+ MTLDevice newRenderPipelineStateWithDescriptor:options:reflection:error: @@:@Q^@^@
+ MTLDevice newRenderPipelineStateWithTileDescriptor:options:reflection:error: @@:@Q^@^@
+-MTLDevice newSharedEventWithHandle: @@:@
+ MTLDevice newSharedTextureWithHandle:withResourceIndex: @@:@Q
+-MTLDevice newTextureWithDescriptor:iosurface:plane: @@:@^{__IOSurface=}Q
+ MTLDevice reserveResourceIndicesForResourceType:indices:indexCount: v@:Q^QQ
+ MTLDevice singleFPConfig Q@:
+ MTLDevice supportsBufferWithAddressRanges B@:
+@@ -463,13 +461,9 @@ MTLRenderCommandEncoder setStencilResolveTexture:slice:depthPlane:level:yInvert:
+ MTLRenderCommandEncoder setVertexAmplificationMode:value: v@:QQ
+ MTLRenderCommandEncoder setViewportTransformEnabled: v@:B
+ MTLBuffer contents ^v@:
+-MTLBuffer detachBacking B@:
+-MTLHeap detachBacking B@:
+-MTLBuffer iosurface ^{__IOSurface=}@:
+-MTLTexture iosurface ^{__IOSurface=}@:
++MTLBuffer newTiledTextureWithDescriptor:offset:bytesPerRow: @@:@QQ
++MTLTexture didModifyData v@:
+ MTLBuffer newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage: @@:@QQQ
+-MTLBuffer replaceBackingWithRanges:readOnly: B@:@B
+-MTLHeap replaceBackingWithRanges:readOnly: B@:@B
+ MTLTexture newTextureViewWithPixelFormat:resourceIndex: @@:QQ
+ MTLTexture newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:resourceIndex: @@:QQ{_NSRange=QQ}{_NSRange=QQ}{?=CCCC}Q
+ MTLTexture newTextureViewWithPixelFormat:textureType:levels:slices:resourceIndex: @@:QQ{_NSRange=QQ}{_NSRange=QQ}Q
+@@ -488,7 +482,6 @@ MTLTexture uniqueIdentifier Q@:
+ MTLHeap gpuAddress Q@:
+ MTLLibrary functionNames @@:
+ MTLFunction newArgumentEncoderWithBufferIndex:reflection: @@:Q^@
+-MTLSharedEvent newSharedEventHandle @@:
+ MTLRasterizationRateMap mutability Q@:
+ MTLRasterizationRateMap resetUsingDescriptor: v@:@
+ MTLRasterizationRateMapDescriptor setMinFactor: v@:f
+@@ -673,7 +666,16 @@ fn every_spi_declaration_matches_the_runtime() {
+         }
+     }
+     assert!(failures.is_empty(), "{}", failures.join("\n"));
+-    assert_eq!(rows.len(), 255);
++}
++
++/// The declarations remain checkable even on a host without an available GPU.
++#[test]
++fn spi_inventory() {
++    let rows = spi();
++    assert_eq!(rows.len(), 248);
++    for row in rows {
++        let _ = row_types(&row);
++    }
+ }
+ 
+ /// The check is live: a row with a wrong width or a wrong struct tag fails against the runtime
+@@ -741,10 +743,8 @@ fn wrong_declarations_are_caught() {
+             .is_err()
+     );
+     assert!(
+-        arr.verify_sel::<(*const Enc<ResourceAddressRange>, u64), *mut AnyObject>(
+-            sel!(initWithRanges:count:)
+-        )
+-        .is_ok()
++        arr.verify_sel::<(*const Enc<HeapRange>, u64), *mut AnyObject>(sel!(initWithRanges:count:))
++            .is_ok()
+     );
+     // A selector the class does not implement.
+     assert!(dev.verify_sel::<(), u64>(sel!(pgNoSuchSelector)).is_err());

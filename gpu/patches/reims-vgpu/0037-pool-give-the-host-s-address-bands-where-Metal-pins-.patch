@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 09:16:24 -0800
+Subject: [PATCH] pool: give the host's address bands where Metal pins, on the
+ Metal platform
+
+Metal's setPinnedGPUAddress: makes a buffer or heap only in [64 GiB,
+432 GiB) and [1040 GiB, 3 TiB) on an Apple M6 under macOS 27.2 (measured
+2026-12-15), and answers nil at 2^43 and above, where the pool's, the
+Private blocks' and the pages views' bands lie. Built with the metal
+feature, they lie in [1.5 TiB, 2 TiB), below the guest's contexts, which
+gpu-host hands out in [2 TiB, 3 TiB) there.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu/src/pool/addresses.rs | 38 +++++++++++++++++++++----
+ 1 file changed, 33 insertions(+), 5 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/pool/addresses.rs b/crates/reims-vgpu/src/pool/addresses.rs
+index 3eb7abd181c386304c63f68bb3104107ccc4992b..5607fc3c8ea5679e5e0a4215b84ddd539b087ddc 100644
+--- a/crates/reims-vgpu/src/pool/addresses.rs
++++ b/crates/reims-vgpu/src/pool/addresses.rs
+@@ -22,23 +22,51 @@
+ //! never meets it.
+ 
+ /// The first address the host gives: 2^45.
++#[cfg(not(all(target_os = "macos", feature = "metal")))]
+ pub(crate) const HOST_BASE: u64 = 1 << 45;
+ 
+ /// The end of the addresses the host gives: 2^46, `RGFX_CONTEXT_VA_BASE`, where the guest's own
+ /// picks start.
++#[cfg(not(all(target_os = "macos", feature = "metal")))]
+ pub(crate) const HOST_END: u64 = 1 << 46;
+ 
+ /// The first address the host gives a Private block: 2^44.
++#[cfg(not(all(target_os = "macos", feature = "metal")))]
+ pub(crate) const PRIVATE_BASE: u64 = 1 << 44;
+ 
+-/// The end of the addresses the host gives the Private blocks: 2^45, [`HOST_BASE`], where the
+-/// pool's start.
+-pub(crate) const PRIVATE_END: u64 = HOST_BASE;
+-
+ /// The first address the host gives a pages block's view: 2^43.
++#[cfg(not(all(target_os = "macos", feature = "metal")))]
+ pub(crate) const IMPORT_BASE: u64 = 1 << 43;
+ 
+-/// The end of the addresses the host gives the pages blocks' views: 2^44, [`PRIVATE_BASE`], where
++// On the Metal platform the bands lie where Metal pins at all. Measured on an Apple M6 under
++// macOS 27.2 (2026-12-15): `setPinnedGPUAddress:` makes a buffer or heap only in
++// [64 GiB, 432 GiB) and [1040 GiB, 3 TiB), and answers nil at 2^43 and above, so none of the bands
++// above, nor the guest's [2^46, 2^47), can be pinned there. Metal's own unpinned ranges start at
++// 1 TiB and go up; the guest's contexts take [2 TiB, 3 TiB) (gpu-host hands them out), and the
++// host's bands lie below them, in [1.5 TiB, 2 TiB): the pool's 256 GiB at the top, the Private
++// blocks' 128 GiB and the pages blocks' views' 128 GiB under it.
++
++/// The first address the host gives: 1.75 TiB.
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub(crate) const HOST_BASE: u64 = 0x1c0_0000_0000;
++
++/// The end of the addresses the host gives: 2 TiB, where the guest's contexts start.
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub(crate) const HOST_END: u64 = 0x200_0000_0000;
++
++/// The first address the host gives a Private block: 1.625 TiB.
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub(crate) const PRIVATE_BASE: u64 = 0x1a0_0000_0000;
++
++/// The first address the host gives a pages block's view: 1.5 TiB.
++#[cfg(all(target_os = "macos", feature = "metal"))]
++pub(crate) const IMPORT_BASE: u64 = 0x180_0000_0000;
++
++/// The end of the addresses the host gives the Private blocks: [`HOST_BASE`], where the
++/// pool's start.
++pub(crate) const PRIVATE_END: u64 = HOST_BASE;
++
++/// The end of the addresses the host gives the pages blocks' views: [`PRIVATE_BASE`], where
+ /// the Private blocks' start.
+ pub(crate) const IMPORT_END: u64 = PRIVATE_BASE;
+ 
