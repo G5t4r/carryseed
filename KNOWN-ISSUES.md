@@ -3,9 +3,8 @@
 ## Carryseed on the Mac
 
 Carryseed draws iOS with Metal on the Mac's GPU (since 0.2.1 the only way; there is no CPU
-renderer any more). The app list below was checked on 0.1.5, which drew on the CPU; with the GPU,
-Maps shows its map and materials have their glass again. A fresh check of every app is still to
-do.
+renderer any more). Every app below was opened again with the GPU on 0.2.9: all 49 open, none
+crashes, and none takes the Home Screen down (before 0.2.9, opening Contacts restarted iOS).
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):
 App Store (browsing; no Apple Account), Books, Calculator, Calendar, Camera (photos from the Mac's camera or a movie; see below),
@@ -24,13 +23,17 @@ which needs the phone's own hardware, and Carryseed does not imitate it. (Before
 restarted the Home Screen: iOS's display server could not build its screen blend into a wide-color
 two-plane surface.)
 
-Not checked with the GPU yet: Measure and Apple Vision Pro (they need ARKit).
+Measure and Apple Vision Pro open; Measure has no camera depth to measure with.
 
-**Apps you install** (unencrypted `.ipa`, checked on 0.2.4): Aidoku, Delta, UTM Remote and
-ScriptWidget open and work. OpenGL ES works since 0.2.3 (before it, an app that makes an
-`EAGLContext`, such as Delta, crashed at launch). Before 0.2.4, a web view could now and then
-stay black (seen in ScriptWidget's code editor): the process drawing it had failed to reach the
-Mac's GPU.
+**Apps you install** (unencrypted `.ipa`): Aidoku, Delta, UTM Remote and ScriptWidget open and
+work (checked on 0.2.4). On 0.2.9 these open to their first screen: WeChat, QQ, Weibo,
+Xiaohongshu, X, Reddit, Obsidian, Goodnotes, Runestone, One Markdown and Remoboard. Before 0.2.9,
+QQ crashed at launch (the strings iOS puts above a new process's stack were laid out unlike
+XNU's), Goodnotes stopped at launch (`os_proc_available_memory()` failed), and a slow GPU
+reply could freeze the web panel and every other link to iOS for minutes. OpenGL ES works since
+0.2.3 (before it, an app that makes an `EAGLContext`, such as Delta, crashed at launch). Before
+0.2.4, a web view could now and then stay black (seen in ScriptWidget's code editor): the process
+drawing it had failed to reach the Mac's GPU.
 
 Also known:
 
@@ -43,7 +46,9 @@ Also known:
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
-- Encrypted App Store apps do not run; install unencrypted `.ipa` files.
+- Encrypted App Store apps do not run; install unencrypted `.ipa` files. Since 0.2.9 Carryseed
+  says so and does not install them.
+- An app opened while iOS is locked does not come up; unlock first (swipe up on the Lock Screen).
 
 The rest of this file is iDroid's, about its Android app.
 

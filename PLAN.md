@@ -409,13 +409,14 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 墙纸白条：IOSurface 的 bulk attachments 跨进程保留，非预乘图层不再被当成预乘混合（移植上游 [tiann/iDroid#1605](https://github.com/tiann/iDroid/pull/1605)）（0.2.5）。
 - [ ] 余项见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)：相机录制不稳、天气预报（FairPlay 签名，不做）、运动与定位等硬件。
 - [x] 数据盘安全：App 结束时虚拟机随之关机，同一块数据盘不会被两个虚拟机同时使用（0.2.7）；每次启动先检查并修复数据盘（0.2.8）。
-- [ ] 用 GPU 把 49 个系统 App 重新逐个检查一遍（上面的 App 表还是 0.1.5 用 CPU 时查的），修查出的小问题。
+- [x] 用 GPU 把 49 个系统 App 重新逐个检查一遍：49 个都能打开、无崩溃；修了打开通讯录时 iOS 重启（两平面 XR10 屏幕混合）（0.2.9）。
 
 装 App 好用（原定 0.3，2026-12-15 并入 0.2.x，分几个 patch 版本发布）。IPA 安装在 0.0.3 已经打通（拖入窗口、Command-O、Finder 打开、网页上传），Aidoku、Delta、UTM Remote、ScriptWidget 能用；这里补齐兼容性、体验和管理：
 
 
-- [ ] 兼容性：查清并修 [#1](https://github.com/everettjf/carryseed/issues/1)（解密的微信一打开就在 `brk` 崩溃）；开源 App 与 Flutter App 的兼容表（上游记录过 Flutter 黑屏，tiann/iDroid#341）；App 扩展（小组件、分享扩展）、App Group 和钥匙串权限。
-- [ ] 体验：多个 IPA 排队安装、显示进度；上传前检查 FairPlay 加密（`LC_ENCRYPTION_INFO` 的 `cryptid`），直接说明"App Store 的加密包无法运行"，不再装完才崩；失败时给出具体原因。
+- [x] 兼容性一（0.2.9）：微信 8.0.81 能打开（#1 的 `brk` 没再出现）；QQ（exec 字符串按 XNU 排布）、Goodnotes（`memorystatus_available_memory`）修好；微博、小红书、X、Reddit、Obsidian 等 11 个解密 App 能打开；GPU 回复慢时 vsock 不再卡死所有连接（libkrun 补丁）。
+- [ ] 兼容性二：开源 App 与 Flutter App 的兼容表（上游记录过 Flutter 黑屏，tiann/iDroid#341）；App 扩展（小组件、分享扩展）、App Group 和钥匙串权限。
+- [x] 体验（0.2.9）：多个 IPA 排队安装、显示进度；上传前检查 FairPlay 加密（`LC_ENCRYPTION_INFO` 的 `cryptid`），直接说明"App Store 的加密包无法运行"，不再装完才崩；失败时给出具体原因。
 - [ ] 管理：Mac App 的菜单里列出已装的 App，能卸载，能覆盖更新并保留数据。
 - [ ] 原子安装：安装失败时回滚，不留半装的 App；卸载时同时清掉 LaunchServices 里的记录（借鉴 #1381 的做法）。
 - [ ] iOS 正常关机：`idroid-installd` 加一个关机命令，App 退出时让 launchd 按 iOS 自己的流程停掉服务再调 `reboot()`（ikernel 已支持）。现在关机时 iOS 进程是被 Linux 的 TERM 直接结束的，相当于崩溃（0.2.8 的记录）。装 App 的改进本来就要改 installd，一并做。
