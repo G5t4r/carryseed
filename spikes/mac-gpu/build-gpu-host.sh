@@ -3,19 +3,21 @@
 # gpu-host for the Mac (the GPU mode): reims-vgpu's own dist (cargo xtask dist, with
 # gpu/patches/reims-vgpu applied by scripts/gpu-sources.sh), and gpu-host over it with the Mac's
 # display out (gpu/host/display_out_mac.mm), into reims-vgpu's target/dist-vulkan/bin, where
-# tools/mac-panel/bundle-gpu.sh takes it from.
+# tools/mac-panel/bundle-gpu.sh takes it from. With `metal` as its argument, the same over the
+# library's Metal platform (`cargo xtask dist --platform metal`), into target/dist-metal/bin.
 set -eu
+platform=${1:-vulkan}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 R="$repo/work/src/reims-vgpu"
-D="$R/target/dist-vulkan"
-(cd "$R" && cargo xtask dist)
+D="$R/target/dist-$platform"
+(cd "$R" && cargo xtask dist --platform "$platform")
 mkdir -p "$repo/build"
 flags="-arch arm64 -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter"
 xcrun clang++ $flags -fobjc-arc -I "$D/include" -c "$repo/gpu/host/display_out_mac.mm" \
-    -o "$repo/build/display_out_mac.o"
+    -o "$repo/build/display_out_mac-$platform.o"
 xcrun clang++ $flags -I "$D/include" -I "$R/crates/reims-vgpu-c/include" \
     -I "$R/crates/reims-vgpu-graphics/include" -I "$R/guest/kext/src" -I "$repo/kernel" \
-    "$repo/gpu/host/gpu-host.cpp" "$repo/build/display_out_mac.o" -L "$D/lib" -lreims_vgpu \
+    "$repo/gpu/host/gpu-host.cpp" "$repo/build/display_out_mac-$platform.o" -L "$D/lib" -lreims_vgpu \
     -framework QuartzCore -framework Foundation -framework CoreGraphics \
     -Wl,-rpath,@executable_path/../lib -o "$D/bin/gpu-host"
 echo "$D/bin/gpu-host"

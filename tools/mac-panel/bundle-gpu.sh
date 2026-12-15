@@ -99,6 +99,28 @@ with (gpu / "LICENSES.txt").open("w") as out:
                 print(notice.read_text(errors="replace"), file=out)
 PY
 
+# The Metal backend (0.3): gpu-host over the library's Metal platform, where it is built
+# (spikes/mac-gpu/build-gpu-host.sh metal), beside the Vulkan one: bin/gpu-host-metal over
+# lib/libreims_vgpu_metal.dylib. Its other libraries are the system's.
+metal="$repo/work/src/reims-vgpu/target/dist-metal"
+if [ -x "$metal/bin/gpu-host" ] && [ -f "$metal/lib/libreims_vgpu.dylib" ]; then
+    cp "$metal/lib/libreims_vgpu.dylib" "$gpu/lib/libreims_vgpu_metal.dylib"
+    cp "$metal/bin/gpu-host" "$gpu/bin/gpu-host-metal"
+    chmod 755 "$gpu/lib/libreims_vgpu_metal.dylib" "$gpu/bin/gpu-host-metal"
+    install_name_tool -id @rpath/libreims_vgpu_metal.dylib "$gpu/lib/libreims_vgpu_metal.dylib"
+    install_name_tool -change @rpath/libreims_vgpu.dylib @rpath/libreims_vgpu_metal.dylib \
+        "$gpu/bin/gpu-host-metal"
+    for path in $(otool -l "$gpu/bin/gpu-host-metal" | awk '/LC_RPATH/{getline; getline; print $2}'); do
+        install_name_tool -delete_rpath "$path" "$gpu/bin/gpu-host-metal"
+    done
+    install_name_tool -add_rpath @executable_path/../lib "$gpu/bin/gpu-host-metal"
+    if otool -L "$gpu/lib/libreims_vgpu_metal.dylib" | tail -n +3 | grep -vE '^\s+(/System/|/usr/lib/)'; then
+        echo "Mac GPU: the Metal library links more than the system's" >&2; exit 1
+    fi
+else
+    echo "Mac GPU: no Metal backend in $metal (spikes/mac-gpu/build-gpu-host.sh metal)" >&2
+fi
+
 # Only Developer ID signatures have the team ID required for runtime library validation.
 set -- --force --sign "${GPU_SIGN_IDENTITY:--}"
 if [ -n "${GPU_SIGN_IDENTITY:-}" ]; then set -- "$@" --options runtime --timestamp; fi

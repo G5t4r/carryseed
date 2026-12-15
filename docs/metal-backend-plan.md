@@ -34,6 +34,22 @@ the bundle carries Mesa, KosmicKrisp and the Vulkan loader only for this.
   `AGXMetalG14.bundle`, `AGXGPURawCounterBundle.bundle` and `AppleMetalGLRenderer.bundle`), and
   its protocols are private. Upstream retired its support for it.
 
+## What we found in 0.3.0's first days (2026-12-15)
+
+- **Every pipeline iOS makes builds on the Mac's Metal.** reims-vgpu's call recorder
+  (`REIMS_VGPU_RECORD`) captured a boot and twelve system apps opened in turn; a probe rebuilt
+  what the stream made on the host's own Metal (Apple M6): 131 libraries, 1652 distinct
+  functions (vertex, fragment and kernel, with their function constants), 693 render pipelines
+  and 8439 compute pipelines. None refused. The compute pipelines took 13.7 s the first time and
+  0.6 s with Metal's shader cache warm. The open question of M1 is answered for these; tile and
+  mesh functions did not occur.
+- **Upstream had a Metal platform.** `crates/reims-vgpu-metal` (about 20 000 lines: core's
+  `Platform` over objc2, with Metal's SPI where the guest needs it) was deleted upstream on
+  2026-11-07 (38ebf4d91, "Delete the Metal platform") when upstream chose Vulkan alone. The
+  reims-graphics device existed for a week before that. Restoring the crate and porting it to
+  today's core (about 3000 changed lines in the trait files) replaces most of M1 and M2's
+  writing: patch `reims-vgpu/0030` brings it back, the patches after it port it.
+
 ## The design
 
 A new crate in reims-vgpu, `reims-vgpu-metal`, with `MetalPlatform`: core's `Platform` and the
