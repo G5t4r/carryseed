@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "signals.h"
+#include <climits>
 
 #include <asm/sigcontext.h>
 #include <cstdint>
@@ -296,6 +297,27 @@ int32_t translate_sender_pid(const siginfo_t* lsi) {
   if (!lsi) return 0;
   int32_t gpid = (lsi->si_pid > 0) ? proc::guest_pid_of_signal_safe(lsi->si_pid) : -1;
   return gpid > 0 ? gpid : lsi->si_pid;
+}
+
+// EVFILT_SIGNAL: signals posted to this process, by Darwin number, and a word bumped at each.
+std::atomic<uint32_t> g_sig_posts[32];
+std::atomic<uint32_t> g_sig_posts_word{0};
+std::atomic<uint32_t> g_sig_watched{0};  // bit dsig-1: a signal knote watches it
+
+void note_signal_posted(int dsig) {  // async-signal-safe
+  g_sig_posts[dsig].fetch_add(1, std::memory_order_relaxed);
+  g_sig_posts_word.fetch_add(1, std::memory_order_release);
+  syscall(SYS_futex, &g_sig_posts_word, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
+}
+
+// A watched signal the guest ignores: ikernel's handler takes it (it counts it and goes no
+// further) instead of Linux discarding it.
+void install_counting_handler(int lsig) {
+  struct sigaction sa{};
+  sigemptyset(&sa.sa_mask);
+  sa.sa_sigaction = reinterpret_cast<void (*)(int, siginfo_t*, void*)>(idroid_signal_entry);
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+  sigaction(lsig, &sa, nullptr);
 }
 
 struct SigActHold {
@@ -963,6 +985,11 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     return;
   }
   if (int dsig = deliverable_linux_to_darwin(sig)) {
+    if (g_sig_watched.load(std::memory_order_relaxed) & (1u << (dsig - 1))) {
+      note_signal_posted(dsig);
+      // Ignored by the guest (it reached here only to be counted).
+      if (dsig != 20 && g_guest_actions[dsig].handler == 1) return;
+    }
     // Capture guest sender PID before signalling autoreap, so deferred delivery still sees
     // the child's guest PID even if automatic reaping retires its Proc slot first.
     const int32_t sender_pid = translate_sender_pid(si);
@@ -1183,6 +1210,8 @@ int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
               apply_darwin_mask_to_sigset(new_act.mask, &sa.sa_mask);
               sigaction(lsig, &sa, nullptr);
             }
+          } else if (new_act.handler == 1 && (g_sig_watched.load() & (1u << (dsig - 1)))) {
+            install_counting_handler(lsig);
           } else if (new_act.handler == 0 || new_act.handler == 1) {
             sa.sa_handler = (new_act.handler == 1) ? SIG_IGN : SIG_DFL;
             sigaction(lsig, &sa, nullptr);
@@ -1210,6 +1239,29 @@ int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr) {
   }
   return 0;
 }
+
+void watch_guest_signal(int dsig) {
+  if (dsig < 1 || dsig > 31) return;
+  uint32_t bit = 1u << (dsig - 1);
+  if (g_sig_watched.fetch_or(bit) & bit) return;
+  if (dsig == 20 || !is_deliverable_darwin_sig(dsig)) return;  // SIGCHLD keeps its own handling
+  int lsig = proc::darwin_signal_to_linux(dsig);
+  if (lsig <= 0) return;
+  SigActHold h;
+  struct sigaction cur{};
+  bool ignored = g_guest_actions[dsig].handler == 1 ||
+                 (g_guest_actions[dsig].handler == 0 && sigaction(lsig, nullptr, &cur) == 0 && cur.sa_handler == SIG_IGN);
+  if (ignored) {
+    g_guest_actions[dsig].handler = 1;
+    install_counting_handler(lsig);
+  }
+}
+
+uint32_t guest_signal_posts(int dsig) {
+  return dsig >= 1 && dsig <= 31 ? g_sig_posts[dsig].load(std::memory_order_acquire) : 0;
+}
+
+std::atomic<uint32_t>* guest_signal_posts_word() { return &g_sig_posts_word; }
 
 int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_addr) {
   if (oset_addr && !vm::range_in_guest(oset_addr, 4)) return d::EFAULT_;
@@ -1356,6 +1408,13 @@ bool guest_signal_is_caught(int dsig) {
   if (dsig < 1 || dsig > 31 || !is_deliverable_darwin_sig(dsig)) return false;
   SigActHold h;
   return g_guest_actions[dsig].handler > 1 && g_guest_actions[dsig].tramp != 0;
+}
+
+// Ignored, but watched by a signal knote: a post must still reach the process, to be counted.
+bool guest_signal_is_counted(int dsig) {
+  if (dsig < 1 || dsig > 31 || !(g_sig_watched.load() & (1u << (dsig - 1)))) return false;
+  SigActHold h;
+  return g_guest_actions[dsig].handler == 1;
 }
 
 bool guest_signal_has_pending(ThreadHost* th) {

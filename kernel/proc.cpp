@@ -1471,7 +1471,7 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
           shm::wake_all(&p.suspend_seq);
         }
         if (p.pid == self().pid && sig != 0 && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT &&
-            !guest_signal_is_caught(static_cast<int>(a[1])))
+            !guest_signal_is_caught(static_cast<int>(a[1])) && !guest_signal_is_counted(static_cast<int>(a[1])))
           continue;
         targets[ntargets++] = p.host_pid;
       }
@@ -1508,7 +1508,7 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
     }
   }
   if (gpid == self().pid && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT &&
-      !guest_signal_is_caught(static_cast<int>(a[1]))) {
+      !guest_signal_is_caught(static_cast<int>(a[1])) && !guest_signal_is_counted(static_cast<int>(a[1]))) {
     ILOG(kMissing, "kill(self, %d): guest signal has no handler", static_cast<int>(a[1]));
     return trap::Sys::ok();
   }

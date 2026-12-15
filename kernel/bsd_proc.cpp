@@ -89,7 +89,7 @@ Sys proc_info_extended_id(Ctx& c, const uint64_t* a) {
 }
 
 // proc_info(callnum, pid, flavor, arg, buffer, buffersize)
-Sys proc_info(Ctx&, const uint64_t* a) {
+Sys proc_info(Ctx& c, const uint64_t* a) {
   int call = static_cast<int>(a[0]);
   int pid = static_cast<int>(a[1]);
   int flavor = static_cast<int>(a[2]);
@@ -226,6 +226,20 @@ Sys proc_info(Ctx&, const uint64_t* a) {
       if (!proc::path_of(pid, nullptr, 0)) return Sys::fail(d::ESRCH_);
       memset(reinterpret_cast<void*>(buf), 0, kSizes[flavor]);
       return Sys::ok();
+    }
+    case 7: {  // TERMINATE (libproc's proc_terminate): how launchd stops its jobs at shutdown
+      // A superuser asks; a process cannot end itself this way. The answer is the signal
+      // sent: XNU sends SIGKILL to a process that tracks its dirty state and is clean, else
+      // SIGTERM; ikernel tracks none (DIRTYCONTROL below), so SIGTERM.
+      proc::Cred me{};
+      if (pid <= 0) return Sys::fail(d::EINVAL_);
+      if (pid == self) return Sys::fail(d::EPERM_);
+      if (!proc::path_of(pid, nullptr, 0)) return Sys::fail(d::ESRCH_);
+      if (!proc::cred_of_pid(self, &me) || me.euid != 0) return Sys::fail(d::EPERM_);
+      const uint64_t k[3] = {static_cast<uint64_t>(pid), 15 /*SIGTERM*/, 1};
+      Sys r = proc::kill(c, k);
+      if (r.err) return r;
+      return Sys::ok(15);
     }
     case 5:   // SETCONTROL
     case 8:   // DIRTYCONTROL

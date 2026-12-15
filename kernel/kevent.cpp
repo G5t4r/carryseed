@@ -700,6 +700,27 @@ void* proc_main(void*) {
   return nullptr;
 }
 
+pthread_t g_signal_thread;
+
+// EVFILT_SIGNAL: activates the signal knotes whose signal was posted since they last fired.
+void* signal_main(void*) {
+  std::atomic<uint32_t>* w = guest_signal_posts_word();
+  while (true) {
+    uint32_t seq = w->load(std::memory_order_acquire);
+    {
+      KevHold h;
+      for (int i = 0; i < g_knote_end; ++i) {
+        Knote& k = g_knotes[i];
+        if (k.used && k.kev.filter == EVFILT_SIGNAL && !k.active &&
+            guest_signal_posts(static_cast<int>(k.kev.ident)) != k.p_execs)
+          activate(i);
+      }
+    }
+    futex_call(w, FUTEX_WAIT_PRIVATE, seq);
+  }
+  return nullptr;
+}
+
 void start_threads() {
   if (g_threads_started) return;
   g_threads_started = true;
@@ -707,6 +728,7 @@ void start_threads() {
   create_host_thread(&g_epoll_thread, nullptr, epoll_main, nullptr);
   create_host_thread(&g_timer_thread, nullptr, timer_main, nullptr);
   create_host_thread(&g_proc_thread, nullptr, proc_main, nullptr);
+  create_host_thread(&g_signal_thread, nullptr, signal_main, nullptr);
 }
 
 void kick_timers() {
@@ -901,6 +923,14 @@ int apply(int kq, const Kev& c) {
         }
         break;
       }
+      case EVFILT_SIGNAL:
+        // Counts posts since registration; always EV_CLEAR (XNU's filt_signalattach).
+        if (c.ident < 1 || c.ident > 31) { detach_knote(i); return d::EINVAL_; }
+        k.kev.flags |= EV_CLEAR;
+        k.p_execs = guest_signal_posts(static_cast<int>(c.ident));
+        watch_guest_signal(static_cast<int>(c.ident));  // takes only the signal actions' lock
+        start_threads();
+        break;
       default:
         ILOG(kMissing, "kevent filter %d ident %llu: registered, never fires", c.filter,
              (unsigned long long)c.ident);
@@ -1073,6 +1103,14 @@ bool produce(int i, Kev* out, uint64_t* data_top, uint64_t data_bottom, bool sta
         out->flags |= EV_EOF | EV_ONESHOT;
         k.kev.flags |= EV_EOF | EV_ONESHOT;  // gone after this event (XNU)
       }
+      break;
+    }
+    case EVFILT_SIGNAL: {
+      uint32_t posts = guest_signal_posts(static_cast<int>(k.kev.ident));
+      k.active = false;
+      if (posts == k.p_execs) return false;
+      out->data = posts - k.p_execs;  // posts since the last delivery
+      k.p_execs = posts;
       break;
     }
     case EVFILT_WORKLOOP:

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <pthread.h>
 #include <ucontext.h>
@@ -105,12 +106,21 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask);
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr);
 bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out);
 bool guest_signal_is_caught(int dsig);
+bool guest_signal_is_counted(int dsig);  // ignored, but a signal knote watches it
 bool guest_signal_has_pending(ThreadHost* th);
 bool guest_sigchld_autoreap();
 void guest_signals_set_mask(ThreadHost* th, uint32_t dmask);
 void guest_signals_reset_default(uint32_t dmask);
 void guest_signals_on_fork(ThreadHost* th);
 void guest_signals_on_exec(ThreadHost* th);
+
+// EVFILT_SIGNAL (kevent.cpp). XNU counts every signal posted to a process for its signal
+// knotes, whatever the signal's disposition: libdispatch's signal sources set the signal to
+// SIG_IGN and watch it with kevent (SpringBoard and runningboardd learn of launchd's SIGTERM
+// at shutdown that way). Watched: an ignored signal still reaches ikernel, and is counted.
+void watch_guest_signal(int dsig);
+uint32_t guest_signal_posts(int dsig);
+std::atomic<uint32_t>* guest_signal_posts_word();  // bumped (and futex-woken) at each post
 
 // pthread_create for every thread of the kernel's: it starts with kDumpSignal blocked (a
 // thread that will run guest code takes it in thread_prepare).
