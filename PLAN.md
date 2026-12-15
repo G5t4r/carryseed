@@ -348,7 +348,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 M1–M4 完成后的方向（2026-12-13 定）。
 
-**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。插件加载排在 0.1.0 之后（0.2.0）。
+**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）；插件加载和越狱生态顺延到之后，不再占用 0.2、0.3 的版本号。
 
 顺序：
 
@@ -397,7 +397,21 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 一份面向使用者的上手说明（[docs/user-guide.md](docs/user-guide.md)）：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
 - [ ] 注册 GitHub 组织与域名、商标检索：不阻塞 0.1.0。
 
-### 0.2.0 插件加载（学习用途）
+### 0.2.x 用 Mac 的 GPU（当前）
+
+2026-12-14 调整方向：只做 Mac、只走 GPU，一条路线。去掉 VZ 虚拟机、Docker 外部模式、lavapipe、QEMU 和 Android，也不再保留 CPU 渲染回退；要求 macOS 27 及以上（0.2.1）。架构见 [docs/mac-gpu.md](docs/mac-gpu.md) 与 README 的架构图。
+
+- [x] 一个 libkrun 虚拟机（`krun-vm`，基于 Hypervisor.framework），客体内存是共享内存，`gpu-host` 也映射它；网络走 gvproxy（0.2.0）。
+- [x] Metal：客体的 Metal 驱动经 `ikernel` 的 `RgfxAccelerator`、vsock 交给 Mac 上的 `gpu-host`（`reims-vgpu` + `metal2vulkan`），在 KosmicKrisp（Mesa 的 Vulkan on Metal）上跑在 Mac 的 GPU 上；屏幕直接画进 App 窗口（0.2.0）。
+- [x] 视频编解码走 Mac 的 VideoToolbox（半虚拟化编解码器）（0.2.0）。
+- [x] OpenGL ES：固件自带的 OpenGL ES on Metal 渲染器（0.2.3）。
+- [x] 进程连 GPU 主机慢时重试，不再丢掉 GPU（ScriptWidget 编辑器发黑）（0.2.4）。
+- [x] 墙纸白条：IOSurface 的 bulk attachments 跨进程保留，非预乘图层不再被当成预乘混合（移植上游 [tiann/iDroid#1605](https://github.com/tiann/iDroid/pull/1605)）（0.2.5）。
+- [ ] 余项见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)：相机录制不稳、天气预报（FairPlay 签名，不做）、运动与定位等硬件。
+
+### 之后：插件加载（学习用途）
+
+原定 0.2.0，顺延到 0.2.x 之后，版本号到时再定。
 
 这里不需要越狱：内核是自己的，没有要攻破的东西，只需要一个加载机制。
 
@@ -410,9 +424,9 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [ ] 安装入口：插件也能拖进 mac-panel 窗口安装，复用 IPA 的安装通道；装完不必重启 iOS。
 - 参考：上游 [tiann/iDroid#1381](https://github.com/tiann/iDroid/pull/1381)（未合并）把整套越狱生态搬进 iDroid：Procursus rootless bootstrap（`/var/jb`，dpkg/apt）、Sileo 包管理器、ElleKit 注入，Sileo 的特权操作经套接字交给 `idroid-installd` 代办（`LOCAL_PEERPID` 验证调用者），内核支持 `#!` 脚本，连续崩溃进安全模式。原理与本节相同，规模大得多；上面"默认关闭""只放宽被注入进程""安全模式"三点借鉴自它。
 
-### 0.3.0（待定）越狱生态兼容
+### 之后（待定）：越狱生态兼容
 
-在 0.2.0 的加载器之上，评估是否兼容现有越狱生态，让已有的 rootless tweak 和 .deb 包能直接用。
+原定 0.3.0。在上面插件加载器之上，评估是否兼容现有越狱生态，让已有的 rootless tweak 和 .deb 包能直接用。
 
 - [ ] 许可证审查：Procursus 各包、Sileo、ElleKit 的许可证是否与 GPL-3.0 兼容；只在构建或首次运行时下载，二进制不进仓库。
 - [ ] 跟进上游 #1381 的进展；若上游合并，按需挑选与 Mac 相关的部分（内核的 `LOCAL_PEERPID`、`#!` 脚本执行、`/var/jb` 的文件归属），Android 专用部分不取。
@@ -421,7 +435,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 ### 贯穿各版本
 
-- **GPU（M5）**：地图、相机预览、游戏、部分墙纸和动画最终都卡在没有 Metal 上。与 0.0.2 并行调研，它决定 0.0.2 和 0.0.4 有多少项能真正解决。
+- **GPU（M5）**：地图、相机预览、游戏、部分墙纸和动画最终都卡在没有 Metal 上。与 0.0.2 并行调研，它决定 0.0.2 和 0.0.4 有多少项能真正解决。0.2.x 已经做到：Metal 和 OpenGL ES 跑在 Mac 的 GPU 上（见上）。
 - **上游**：独立发展，短期不提 PR（0.2 节）。上游修了与本项目相关的问题时按需挑着合并。
 - **命名**：项目名定为 Carryseed（2026-12-13 由 Pipsill 改名，0.1.0 仍叫 Pipsill），对外以"based on iDroid"说明来源。上游 `TRADEMARKS.md` 不允许改动过的版本使用 iDroid 的名字或相近的名字，因此不叫 iDroidMac。
 
