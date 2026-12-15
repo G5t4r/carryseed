@@ -1,0 +1,128 @@
+# Plan: a Metal backend for the Mac GPU (0.3)
+
+Status: proposal, not started. Owner of the decision: the maintainer.
+
+## Why
+
+Today a frame takes this path:
+
+```
+iOS Metal -> reims-graphics.bundle -> wire (vsock) -> gpu-host -> reims-vgpu core
+  -> RtPlatform -> metal2vulkan (AIR -> SPIR-V) -> KosmicKrisp (SPIR-V -> MSL -> Metal) -> GPU
+```
+
+The Vulkan detour is inherited from upstream, whose hosts are Linux, Windows and Android. On a
+Mac both ends are Metal on the same family of Apple GPUs, so the two translations buy nothing and
+cost a lot. Shader translation is where most rendering bugs and first-open stalls come from, and
+the bundle carries Mesa, KosmicKrisp and the Vulkan loader only for this.
+
+## What we found (2026-12-14)
+
+- **The wire carries Metal itself.** reims-vgpu sends one message per Metal call the guest makes,
+  with its raw values (architecture.md D4, D5). Shaders arrive as the guest's metallib bytes
+  (`GpuDevice::new_library(data)`). Nothing in iOS has to change.
+- **The backend is already a seam.** reims-vgpu's core is generic over one `Platform` trait whose
+  methods mirror Metal's: about 390 methods, plus about 180 encoder commands (`BlitCmd` 26,
+  `ComputeCmd` 33, `RenderCmd` 95, ICB 22). The API adds `ApiPlatform` (about 15 methods: guest
+  memory, the display's images, block sources). `RtPlatform` (about 52,000 lines) and the
+  testkit's `FakePlatform` implement it today.
+- **macOS Metal runs iOS metallibs.** A kernel compiled with the iOS SDK loads with
+  `newLibraryWithData:` in a macOS process and computes the right answer, like the macOS build of
+  the same source. (Compute only so far; see the open questions.)
+- **Apple's ParavirtualizedGraphics is not an option.** It needs Apple's paravirtual GPU driver
+  inside the guest, which our iOS firmware does not have (its GPU drivers are
+  `AGXMetalG14.bundle`, `AGXGPURawCounterBundle.bundle` and `AppleMetalGLRenderer.bundle`), and
+  its protocols are private. Upstream retired its support for it.
+
+## The design
+
+A new crate in reims-vgpu, `reims-vgpu-metal`, with `MetalPlatform`: core's `Platform` and the
+API's `ApiPlatform` over the host's real `MTLDevice`, through objc2.
+
+- **One Metal call per platform method.** The trait already names each Metal selector, so most
+  methods are a send. Exceptions are caught at each send by the existing message layer
+  (D34, D35); a guest value Metal would abort on is checked first where Metal's abort would end
+  gpu-host.
+- **Guest memory.** Buffers over guest RAM are `newBufferWithBytesNoCopy:` over gpu-host's
+  mapping of the guest RAM (one shared memory object, page aligned). Apple silicon's memory is
+  unified and coherent, so the synchronization `RtPlatform` does for guest writes (`buffer.rs`,
+  `copied.rs`) mostly goes away.
+- **Surfaces.** Textures over iOS surfaces are linear textures over those buffers
+  (`newTextureWithDescriptor:offset:bytesPerRow:`), within Metal's alignment rules; a surface that
+  breaks them gets a private texture and copies, as today.
+- **Shaders.** The guest's metallib goes to `newLibraryWithData:` as it is. No translation and no
+  cache of our own: Metal's shader cache applies.
+- **Capabilities.** Answered from the host device. The guest claims an A15 (Apple8); an M1 is
+  Apple7, so `supportsFamily:` and the limits are the host's truth, as they should be.
+- **Display.** The window draws the scanout into the `CAMetalLayer` gpu-host already hands over
+  (patch `window-draw-into-a-CAMetalLayer...`), with a Metal blit, and keeps the present notice
+  timing of patch 0028.
+- **Choosing the backend.** A cargo feature builds the library on Metal; gpu-host links one or the
+  other. During development both builds ship side by side and `CARRYSEED_GPU_BACKEND=metal|vulkan`
+  picks one at start, for A/B comparisons. The release that makes Metal the default keeps Vulkan
+  one more minor version as a fallback, then drops it with Mesa, KosmicKrisp and the loader.
+- **What does not change.** iOS, `reims-graphics.bundle`, the wire, ikernel, gpu-host's protocol
+  with ikernel, and reims-vgpu's core. Upstream fixes to the core still merge.
+
+Rules that apply (AGENTS.md): the work is commits on the `idroid` branch of
+`work/src/reims-vgpu`, exported with `scripts/gpu-sources.sh save` as patches under
+`gpu/patches/reims-vgpu/`, one change a patch, under `GPL-2.0-or-later OR LGPL-3.0-or-later`.
+Only Metal's public API; nothing of Apple's is read or committed.
+
+## Milestones
+
+Each ends with something that can be run and measured. The estimates are rough.
+
+**M0: Baseline (a few days).** Before changing anything, measure today's path so gains can be
+shown: frame times of swipes and scrolling, the first-open stall of 10 chosen apps, gpu-host's CPU
+and GPU time at idle and in motion, rendering bugs known per app, the app's size. Write them in
+`docs/mac-gpu.md`.
+
+**M1: Spike, compute (1-2 weeks).** Crate skeleton; device, capabilities, command queues and
+buffers, completion handlers; buffers over guest RAM; libraries from guest metallibs; compute
+pipelines and the compute encoder.
+Exit: the reims-vgpu tests of those pieces pass on `MetalPlatform`, and a guest compute test
+runs in iOS. Also try render pipelines, function constants and dynamic libraries from iOS
+metallibs, the biggest remaining unknowns.
+
+**M2: Render, to the home screen (2-3 weeks).** Render passes and pipelines, textures, samplers,
+depth and stencil, blits, heaps, events and shared events, textures over surfaces (YCbCr and XR10
+included).
+Exit: iOS boots to the home screen on `MetalPlatform`, and SpringBoard, Settings and Photos look
+as on the Vulkan path.
+
+**M3: Display and speed (about 1 week).** The window's present on Metal, the present notice
+timing, no extra copy where a surface can be shown as it is.
+Exit: swipes at 60 fps with no regression from M0, and first-open stalls measured against M0.
+
+**M4: Coverage (3-4 weeks).** Indirect command buffers, argument buffers, resource IDs and GPU
+addresses, raster order groups, tile and mesh shaders, rasterization rate maps, function tables,
+the OpenGL ES renderer path, video. An app matrix (the system apps and common App Store apps),
+each compared with the Vulkan path by screenshot.
+Exit: no app worse than on Vulkan; the list of apps that got better.
+
+**M5: Hardening and release (about 2 weeks).** Fault injection with the testkit's `Faults`; guest
+values Metal aborts on never end gpu-host; memory pressure; M1 (Apple7) and a newer Mac both
+tested. Release as 0.3 with Metal the default and Vulkan selectable; drop Vulkan in a later 0.3.x
+once nothing needs it.
+
+Total: about two to three months of steady work.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Something in iOS's system metallibs does not load on macOS (render, tile or mesh functions, binary archives for A15) | Tried in M1, before the bulk of the work; a binary archive falls back to AIR |
+| A raw guest value makes Metal abort gpu-host, ending every app's graphics | The existing per-send exception catch; checks before sends Metal aborts on; fault injection in M5 |
+| The guest expects A15 features an M1 lacks | Answer the host's real capabilities; the Vulkan path has the same limit today |
+| Guest RAM mapping does not meet `newBufferWithBytesNoCopy:`'s alignment | It is one page-aligned shared memory object; offsets inside it use a buffer's offset |
+| Two backends to keep during the change | Time-boxed: Vulkan stays only until M5's app matrix shows no regressions |
+
+## Open questions
+
+- Do render, tile and mesh functions, function constants and dynamic libraries from iOS
+  metallibs work on macOS as compute did? (M1)
+- Can the display show an iOS surface without a copy (an IOSurface over the guest's pages is not
+  possible; a texture over the buffer may be)? (M3)
+- How much of `RtPlatform`'s answer layer (`fault.rs`, `answers.rs`, `unbuilt.rs`) still has a
+  job when real Metal answers? Probably little. (M1, M2)
