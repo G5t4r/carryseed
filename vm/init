@@ -78,6 +78,11 @@ mount -t devpts devpts /dev/pts
 busybox hostname carryseed
 # A direct host shutdown signal also works without an ACPI event daemon.
 socat VSOCK-LISTEN:27044,reuseaddr EXEC:'/bin/kill -TERM 1' &
+# carryseed.shell=1 (development, krun-vm's CARRYSEED_DEBUG_SHELL): a root shell on vsock 27047,
+# which krun-vm offers only on its own sockets directory.
+if grep -qw 'carryseed\.shell=1' /proc/cmdline; then
+    socat VSOCK-LISTEN:27047,reuseaddr,fork EXEC:/bin/sh,stderr &
+fi
 log "Configuring networking"
 ip link set lo up
 # libkrun without a network proxy has no eth0: iOS then runs offline.

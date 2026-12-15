@@ -131,7 +131,10 @@ final class GuestVM: NSObject {
     static let shared = GuestVM()
     private let files = FileManager.default
     private let resources = Bundle.main.resourceURL?.appendingPathComponent("vm")
-    let disk = URL.applicationSupportDirectory.appendingPathComponent("Carryseed/data.img")
+    // CARRYSEED_DATA_DIR: another folder for the data disk and the GPU caches, for tests that
+    // must not touch the user's iOS.
+    let disk = (ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"].map { URL(fileURLWithPath: $0) }
+        ?? URL.applicationSupportDirectory.appendingPathComponent("Carryseed")).appendingPathComponent("data.img")
     let log = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed/vm.log")
     private let gpuBin = Bundle.main.resourceURL?.appendingPathComponent("gpu/bin")
     // Linux (vm/) and the VM with the Mac's GPU (gpu/, bundle-gpu.sh) are both in the bundle.

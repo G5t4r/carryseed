@@ -35,6 +35,8 @@ extern char** environ;
 
 #define RAM_BASE "0x80000000"  // libkrun's aarch64 RAM, without firmware
 static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080};
+// CARRYSEED_DEBUG_SHELL=1 (development): a root shell in the VM's Linux on SOCKETS-DIR/27047.sock.
+static const uint32_t debug_shell_port = 27047;
 
 // The VM lasts no longer than the process that started it (Carryseed.app): when that ends, by
 // a crash, a kill or a Force Quit, the guest is asked to shut down (port 27044, as the app asks)
@@ -225,10 +227,13 @@ int main(int argc, char** argv) {
   // ("--log,missing"), which vm/init hands to ikernel as carryseed.args=.
   char cmdline[1024];
   const char* extra = getenv("CARRYSEED_KERNEL_ARGS");
+  const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");
+  const bool debug_shell = shell_env && !strcmp(shell_env, "1");
   int cl = snprintf(cmdline, sizeof cmdline,
                     "console=hvc0 root=/dev/vda ro rootfstype=ext4 init=/sbin/carryseed-init quiet "
-                    "hugepagesz=1G hugepages=2 carryseed.gpu=vsock:2:5555%s%s",
-                    extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "");
+                    "hugepagesz=1G hugepages=2 carryseed.gpu=vsock:2:5555%s%s%s",
+                    extra && *extra ? " carryseed.args=" : "", extra && *extra ? extra : "",
+                    debug_shell ? " carryseed.shell=1" : "");
   if (cl < 0 || (size_t)cl >= sizeof cmdline || (extra && strpbrk(extra, " \t\n"))) {
     fprintf(stderr, "krun-vm: CARRYSEED_KERNEL_ARGS must be short and have no spaces (commas between)\n");
     return 1;
@@ -250,6 +255,12 @@ int main(int argc, char** argv) {
     snprintf(path, sizeof path, "%s/%u.sock", dir, ports[i]);
     unlink(path);
     CALL(krun_add_vsock_port2, ctx, ports[i], path, true);
+  }
+  if (debug_shell) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%u.sock", dir, debug_shell_port);
+    unlink(path);
+    CALL(krun_add_vsock_port2, ctx, debug_shell_port, path, true);
   }
   char console[1024];
   snprintf(console, sizeof console, "%s", argc == 10 ? argv[9] : "");
