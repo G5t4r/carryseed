@@ -560,7 +560,12 @@ void add_virtual_services() {
                   {"IOProviderClass", str("IOResources")},
                   {"IOMatchCategory", str(gpu::kServiceClass)},
                   {"MetalPluginName", str("reims-graphics")},
-                  {"MetalPluginClassName", str("RgfxMetalDevice")}};
+                  {"MetalPluginClassName", str("RgfxMetalDevice")},
+                  // OpenGL ES (OpenGLES.framework) reads its renderer's bundle in
+                  // /System/Library/Extensions from the accelerator: the firmware's only one,
+                  // OpenGL ES on Metal, which then draws through the Metal device above.
+                  // Without it, EAGLContext's init returns nil.
+                  {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")}};
   publish(std::move(n));
 }
 

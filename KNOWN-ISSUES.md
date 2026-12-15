@@ -26,6 +26,11 @@ two-plane surface.)
 
 Not checked with the GPU yet: Measure and Apple Vision Pro (they need ARKit).
 
+**Apps you install** (unencrypted `.ipa`, checked on 0.2.3): Aidoku, Delta, UTM Remote and
+ScriptWidget open and work. OpenGL ES works since 0.2.3 (before it, an app that makes an
+`EAGLContext`, such as Delta, crashed at launch). ScriptWidget's code editor (a transparent web
+view) draws black.
+
 Also known:
 
 - Camera: preview and photos come from the Mac's camera or a movie (Settings > Device > Camera),
