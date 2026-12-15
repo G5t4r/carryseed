@@ -163,6 +163,15 @@ to the panel link). `CAContext`/`CALayerHost` are private QuartzCore classes, th
 Chromium's GPU process uses. Checked: page swipes drawn in the window from the layer while the
 panel link carried 2 frames.
 
+**A swap waits for its copy's submission, not its end.** ikernel's swap thread holds each swap
+until gpu-host says the window has the picture (`kPresentCopied`), and only then gives the
+compositor its surface back. reims-vgpu sent that notice once the window's draw had finished on
+the GPU, after the drawable's take: 7 to 25 ms a frame, and backboardd, whose next frame waits
+for the surface, fell to every other refresh (17 and 33 ms in turn) while the Home Screen moved.
+As on Android it now goes when the draw's submission is scheduled (patch `reims-vgpu/0028`):
+swipes run at 16 to 17 ms a frame with 2 to 10 ms to the window (`--log frames`, Apple M6,
+**measured** 2026-12-14).
+
 **Each process's own blocks.** The region and the surface RAM are 1 GiB huge pages, which cannot
 be split into grants, so every process first mapped both whole. ikernel now maps them through
 `/dev/mem` by guest-physical address: each block the host grants, unmapped on free, and each

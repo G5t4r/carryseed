@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Mon, 14 Dec 2026 20:22:51 -0800
+Subject: [PATCH] window: tell the host of a window copy at its submission on
+ macOS too
+
+A host that gives its own CAMetalLayer (gpu-host on a Mac) holds the guest's swap until the
+window draw has read the surface. The notice came only once the draw had finished on the GPU,
+after the drawable's take and the copy, 7 to 25 ms a frame, and the compositor, whose next
+frame waits for the surface, fell to every other refresh while it moved. As on Android, a draw
+whose source is written only behind it on the one queue reports the copy once its submission
+is scheduled.
+
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu/src/graphics/rt_window.rs | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
+index 02d837747861ca57370eabf52966a01f5794b352..73b44d7d7d2e70c4204105c97b6f32eca93c0081 100644
+--- a/crates/reims-vgpu/src/graphics/rt_window.rs
++++ b/crates/reims-vgpu/src/graphics/rt_window.rs
+@@ -172,7 +172,7 @@ struct RtPresenter {
+     swapchain: RtSwapchain,
+ }
+ 
+-#[cfg(target_os = "android")]
++#[cfg(any(target_os = "android", target_os = "macos"))]
+ impl super::DrawnPresents<RtPlatform> {
+     /// A drawable's scheduled callback runs after Vulkan accepted its submission, or on
+     /// retirement with Error. Only the former orders the next GPU write after this copy.
+@@ -226,7 +226,7 @@ impl Presenter for RtPresenter {
+                 if !swapchain.encode_ready(frame, &command_buffer) {
+                     return None;
+                 }
+-                #[cfg(target_os = "android")]
++                #[cfg(any(target_os = "android", target_os = "macos"))]
+                 presents.on_window_submission(command_buffer.rt()).ok()?;
+                 presents.after(&command_buffer);
+                 if window_times::on() {
+@@ -273,7 +273,7 @@ mod tests {
+         }
+     }
+ 
+-    #[cfg(target_os = "android")]
++    #[cfg(any(target_os = "android", target_os = "macos"))]
+     #[test]
+     fn copy_notice_survives_a_draw_that_retires_without_running() {
+         use super::super::{DisplayHold, DisplayHoldAnswers};
