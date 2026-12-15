@@ -689,6 +689,9 @@ private final class SetupView: NSView {
     private var state: State?
     private var polling: Task<Void, Never>?
     private var content: NSStackView?
+    /// Where the ready page's top lies, from this view's top: every later page puts its seed and
+    /// name there too, so they stay put as Start iOS turns the page into the progress.
+    private var headerTop: CGFloat?
 
     init() {
         super.init(frame: .zero)
@@ -707,6 +710,11 @@ private final class SetupView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
         dirtyRect.fill()
+    }
+
+    override func layout() {
+        super.layout()
+        if state == .ready, let content { headerTop = bounds.height - content.frame.maxY }
     }
 
     // The page before iOS is started: the devices and a Start iOS button. Carryseed does not
@@ -734,8 +742,9 @@ private final class SetupView: NSView {
             return
         }
 
-        let vm = GuestVM.shared
-        render(.setup(vm.state == "Pending" ? -2 : -1))
+        // Until Linux answers it is not known whether this is the first start: the page says
+        // only that iOS is starting, and shows the setup's steps once it is (or Linux failed).
+        render(GuestVM.shared.failure == nil ? .starting : .setup(-1))
         guard let url = webPanelURL?.appendingPathComponent("api/setup") else { return }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
         polling = Task { [weak self] in
@@ -749,9 +758,10 @@ private final class SetupView: NSView {
                    let status = try? JSONDecoder().decode(Status.self, from: data) {
                     lastSuccess = clock.now
                     self?.update(status)
-                } else if clock.now - lastSuccess > .seconds(5) {
-                    if clock.now - lastSuccess > .seconds(45) { self?.render(.unresponsive) }
-                    else { self?.render(.setup(-1)) }
+                } else if clock.now - lastSuccess > .seconds(45) {
+                    self?.render(.unresponsive)
+                } else if GuestVM.shared.failure != nil {
+                    self?.render(.setup(-1))
                 }
                 try? await clock.sleep(until: next)
             }
@@ -777,18 +787,28 @@ private final class SetupView: NSView {
         }
     }
 
+    // One page that changes in place. Every state has the same head: the seed, the name and a
+    // line under it. Before iOS is started the line says what Carryseed is, and the devices
+    // and the Start iOS button follow. Once started the devices give way to the one chosen, on
+    // the line, and the button to the progress: "Starting iOS…", and the setup's steps where
+    // this is the first start (or Linux failed).
     private func render(_ newState: State) {
         guard state != newState else { return }
         state = newState
+        if newState != .ready { SeedView.plant() }  // Start iOS: the seed sprouts
         content?.removeFromSuperview()
-        let stack = column([appIcon(size: 64)], spacing: 16)
+        let seed = SeedView(size: 128)
+        let stack = column([seed], spacing: 16)
         content = stack
         addSubview(stack)
         let preferred = stack.widthAnchor.constraint(equalTo: widthAnchor, constant: -40)
         preferred.priority = .defaultHigh
+        let place = newState != .ready && headerTop != nil
+            ? stack.topAnchor.constraint(equalTo: topAnchor, constant: headerTop!)
+            : stack.centerYAnchor.constraint(equalTo: centerYAnchor)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            place,
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
             stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
             preferred,
@@ -798,35 +818,58 @@ private final class SetupView: NSView {
             stack.addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        func title(_ text: String) -> NSTextField {
+        func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
+                   color: NSColor = .labelColor) -> NSTextField {
             let label = NSTextField(wrappingLabelWithString: text)
-            label.font = .systemFont(ofSize: 20, weight: .bold)
+            label.font = .systemFont(ofSize: size, weight: weight)
+            label.textColor = color
             label.alignment = .center
             return label
         }
+
+        let name = label("Carryseed", size: 30, weight: .bold)
+        add(name)
+        let line = label(newState == .ready ? "iOS on your Mac" : devices[0].subtitle ?? "", size: 15,
+                         color: .secondaryLabelColor)
+        add(line)
+        stack.setCustomSpacing(18, after: seed)
+        stack.setCustomSpacing(6, after: name)
+        stack.setCustomSpacing(44, after: line)
+
         switch newState {
-        case .starting:
-            stack.addArrangedSubview(NSStackView(views: [spinner(), title("Starting iOS…")]))
         case .ready:
-            add(title("Carryseed"))
-            add(deviceGrid())
+            let devices = deviceGrid(tall: true)
+            add(devices)
+            stack.setCustomSpacing(28, after: devices)
             let button = NSButton(title: "Start iOS", target: self, action: #selector(pressedStart))
             button.bezelStyle = .push
-            button.controlSize = .large
+            button.controlSize = .extraLarge
+            button.bezelColor = .controlAccentColor
+            button.font = .systemFont(ofSize: 15, weight: .semibold)
+            button.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.imageHugsTitle = true
             button.keyEquivalent = "\r"
-            stack.addArrangedSubview(button)
-            let note = NSTextField(wrappingLabelWithString:
-                "The first start downloads about 11 GB of iOS firmware from Apple and takes a while. Later starts take seconds.")
-            note.font = .systemFont(ofSize: 12)
-            note.textColor = .secondaryLabelColor
-            note.alignment = .center
-            add(note)
+            add(button)
+            button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            stack.setCustomSpacing(16, after: button)
+            add(label("The first start downloads about 11 GB of iOS firmware from Apple and takes a while. "
+                      + "Later starts take seconds.", size: 12, color: .secondaryLabelColor))
+        case .starting:
+            let row = NSStackView(views: [spinner(), label("Starting iOS…", size: 15, weight: .semibold)])
+            row.spacing = 8
+            stack.addArrangedSubview(row)
         case .setup, .unresponsive:
             let step: Int
             if case .setup(let current) = newState { step = current } else { step = -1 }
-            let error = newState == .unresponsive ? "Linux hasn’t answered for 45 seconds. Carryseed will keep trying." : GuestVM.shared.failure
-            add(title(error == nil ? "Setting up Carryseed" : "Linux unavailable"))
-            add(deviceGrid())
+            let error = newState == .unresponsive ? "Linux hasn’t answered for 45 seconds. Carryseed will keep trying."
+                : GuestVM.shared.failure
+            let heading = NSStackView(views: [
+                error == nil ? spinner() : symbol("exclamationmark.triangle.fill", size: 15, color: .systemOrange),
+                label(error == nil ? "Setting up iOS…" : "Linux unavailable", size: 15, weight: .semibold),
+            ])
+            heading.spacing = 8
+            stack.addArrangedSubview(heading)
             let steps = column([], spacing: 10)
             steps.alignment = .leading
             add(steps)
@@ -843,10 +886,10 @@ private final class SetupView: NSView {
                     : step == index ? spinner() : icon
                 if failed { mark.setAccessibilityLabel("Failed") }
                 mark.widthAnchor.constraint(equalToConstant: 16).isActive = true
-                let label = NSTextField(wrappingLabelWithString: text)
-                label.font = .systemFont(ofSize: 12, weight: step == index ? .semibold : .regular)
-                label.textColor = step < index ? .secondaryLabelColor : .labelColor
-                let row = NSStackView(views: [mark, label])
+                let text = NSTextField(wrappingLabelWithString: text)
+                text.font = .systemFont(ofSize: 13, weight: step == index ? .semibold : .regular)
+                text.textColor = step < index ? .secondaryLabelColor : .labelColor
+                let row = NSStackView(views: [mark, text])
                 row.spacing = 8
                 steps.addArrangedSubview(row)
                 row.widthAnchor.constraint(lessThanOrEqualTo: steps.widthAnchor).isActive = true
@@ -860,30 +903,27 @@ private final class SetupView: NSView {
                 }
             }
             if let error {
-                add(NSTextField(wrappingLabelWithString: error))
+                add(label(error, size: 12, color: .secondaryLabelColor))
                 stack.addArrangedSubview(NSStackView(views: [
                     NSButton(title: "Restart", target: vm, action: #selector(GuestVM.restart)),
                     NSButton(title: "Show Log", target: vm, action: #selector(GuestVM.showLog)),
                 ]))
                 return
             }
-            let note = NSTextField(wrappingLabelWithString:
-                "The first setup downloads about 11 GB and takes a while. Later starts take seconds.")
-            note.font = .systemFont(ofSize: 12)
-            note.textColor = .secondaryLabelColor
-            add(note)
+            add(label("The first start downloads about 11 GB and takes a while. Later starts take seconds.",
+                      size: 12, color: .secondaryLabelColor))
         }
     }
 
-    private func deviceGrid() -> NSView {
+    private func deviceGrid(tall: Bool = false) -> NSView {
         let heading = NSTextField(labelWithString: "Device")
-        heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        let grid = column([heading], spacing: 8)
+        heading.font = .systemFont(ofSize: tall ? 15 : 13, weight: .semibold)
+        let grid = column([heading], spacing: tall ? 12 : 8)
         grid.alignment = .leading
         for index in stride(from: 0, to: devices.count, by: 2) {
-            let row = NSStackView(views: devices[index...].prefix(2).map(card))
+            let row = NSStackView(views: devices[index...].prefix(2).map { card($0, tall: tall) })
             row.distribution = .fillEqually
-            row.spacing = 8
+            row.spacing = tall ? 12 : 8
             grid.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
         }
@@ -908,23 +948,23 @@ private final class SetupView: NSView {
         return view
     }
 
-    private func card(_ device: Device) -> NSView {
+    private func card(_ device: Device, tall: Bool = false) -> NSView {
         let selected = device.subtitle != nil
         let box = NSBox()
         box.boxType = .custom
-        box.cornerRadius = 10
+        box.cornerRadius = tall ? 14 : 10
         box.borderWidth = selected ? 2 : 1
         box.borderColor = selected ? .controlAccentColor : .separatorColor
         box.fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
         box.toolTip = device.subtitle.map { "Selected device · \($0)" }
             ?? "\(device.name) support is coming soon."
-        let image = symbol(device.symbol, size: 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
-        image.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let image = symbol(device.symbol, size: tall ? 28 : 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
+        image.heightAnchor.constraint(equalToConstant: tall ? 36 : 28).isActive = true
         let name = NSTextField(labelWithString: device.name)
-        name.font = .systemFont(ofSize: 12, weight: .semibold)
+        name.font = .systemFont(ofSize: tall ? 14 : 12, weight: .semibold)
         name.textColor = selected ? .labelColor : .secondaryLabelColor
         let detail = NSTextField(labelWithString: device.subtitle ?? "  Coming soon  ")
-        detail.font = .systemFont(ofSize: 10, weight: .medium)
+        detail.font = .systemFont(ofSize: tall ? 11 : 10, weight: .medium)
         detail.textColor = .secondaryLabelColor
         if !selected {
             detail.drawsBackground = true
@@ -933,20 +973,20 @@ private final class SetupView: NSView {
             detail.layer?.cornerRadius = 7
             detail.layer?.masksToBounds = true
         }
-        let body = column([image, name, detail], spacing: 4)
+        let body = column([image, name, detail], spacing: tall ? 6 : 4)
         box.contentViewMargins = .zero
         box.titlePosition = .noTitle
         box.contentView?.addSubview(body)
         body.centerXAnchor.constraint(equalTo: box.centerXAnchor).isActive = true
         body.centerYAnchor.constraint(equalTo: box.centerYAnchor).isActive = true
-        box.heightAnchor.constraint(equalToConstant: 86).isActive = true
+        box.heightAnchor.constraint(equalToConstant: tall ? 116 : 86).isActive = true
         if selected {
             let check = symbol("checkmark.circle.fill", size: 13, color: .controlAccentColor)
             check.setAccessibilityLabel("Selected")
             check.translatesAutoresizingMaskIntoConstraints = false
             box.contentView?.addSubview(check)
-            check.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -7).isActive = true
-            check.topAnchor.constraint(equalTo: box.topAnchor, constant: 7).isActive = true
+            check.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: tall ? -9 : -7).isActive = true
+            check.topAnchor.constraint(equalTo: box.topAnchor, constant: tall ? 9 : 7).isActive = true
         }
         return box
     }
