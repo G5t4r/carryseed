@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 10:36:11 -0800
+Subject: [PATCH] graphics: let the device take libraries of other platforms
+
+The GpuDevice's allow_foreign_libraries (allowLibrariesFromOtherPlatforms)
+was sent by nothing since the Metal platform's removal. Metal on macOS
+refuses a library of an older format that names no platform with
+"This library format is not supported on this platform" until the
+device allows them: Flutter's Impeller shaders (format 2.2) were refused,
+and a Flutter app stopped at its first frame on the Metal platform. It is
+now sent once at the graphics device's make, after the texture id
+reservation; rt's is a no-op.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu/src/graphics.rs | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index d2a2e24b26688dc9dd24fb13d7756582a23372c5..34ee7b5b2e572b686c21c10b53c06933a32e58ee 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -833,6 +833,13 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             let gpu_device = platform.metal_device(None).ok_or(Error::HostResources)?;
+             // Before anything else of this device makes a queue or a texture on it.
+             reserve_guest_texture_ids(platform.as_ref(), &gpu_device);
++            // The guest's libraries are iOS's, and an app's may be of an older format with no
++            // platform named (Flutter's Impeller shaders: format 2.2): Metal on macOS refuses both
++            // until the device takes libraries of other platforms (no-op on rt).
++            {
++                use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
++                gpu_device.allow_foreign_libraries();
++            }
+             let clock = Arc::clone(&platform);
+             let pool = CompilePool::new(Box::new(move || clock.clock().now_mono()));
+             let identity = gpu_device.identity_caps();

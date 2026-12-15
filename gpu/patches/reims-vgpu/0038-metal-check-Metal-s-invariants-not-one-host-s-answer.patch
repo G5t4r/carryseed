@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 09:30:48 -0800
+Subject: [PATCH] metal: check Metal's invariants, not one host's answers, in
+ the tests
+
+The crate's tests recorded answers of the M3 Max under macOS 27.0.1. An
+Apple M6 under 27.2 answers otherwise where nothing depends on the value:
+supportsFamily: -1009 is true, BGRA8's texture buffer alignment is 4, a
+depth-stencil state has a gpuResourceID of its own, a plain buffer lies
+2 KiB further, a released pipeline's record is not reused, and
+newTiledTextureWithDescriptor:offset:bytesPerRow: is gone (the platform
+already refuses the tiled texture where Metal lacks it). The tests now
+check what holds on both; the two that record one host's numbering are
+ignored by default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu/device.rs      | 15 ++++++++++++---
+ crates/reims-vgpu-metal/src/gpu/rate_map.rs    |  5 ++++-
+ crates/reims-vgpu-metal/src/gpu/resource.rs    | 17 ++++++++++++++---
+ crates/reims-vgpu-metal/tests/numbering.rs     |  4 ++++
+ crates/reims-vgpu-metal/tests/spi_encodings.rs | 11 ++++++++++-
+ 5 files changed, 44 insertions(+), 8 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/device.rs b/crates/reims-vgpu-metal/src/gpu/device.rs
+index 61626179c3017d952a6e059ea36c599c50acfaba..390cdb9d9567e886274cf04622f76177b619d799 100644
+--- a/crates/reims-vgpu-metal/src/gpu/device.rs
++++ b/crates/reims-vgpu-metal/src/gpu/device.rs
+@@ -1398,7 +1398,9 @@ pub(crate) mod tests {
+         let c = dev().caps();
+         assert_eq!(c.sample_counts[0], Ok(true));
+         assert!(c.primitive_types.iter().all(Result::is_ok));
+-        assert_eq!(c.families[6], Ok(false));
++        // supportsFamily: -1009 answers without raising; true on an Apple M6 under macOS 27.2,
++        // false on the M3 Max under 27.0.1, so only the answer's coming is checked.
++        assert!(c.families[6].is_ok());
+         assert!(c.write_rounding_modes.iter().all(Result::is_ok));
+         assert!(c.min_linear_alignment_bgra8.clone().unwrap() > 0);
+     }
+@@ -1797,9 +1799,16 @@ pub(crate) mod tests {
+             Some(d.own_memory_budget()),
+             identity.sizes.recommended_max_working_set_size
+         );
+-        // BGRA8Unorm (80): 16-byte texture buffers, and a 4-byte texel's 64x64 tile in 16 KiB.
++        // BGRA8Unorm (80): a power-of-two texture buffer alignment (16 bytes on the M3 Max, 4 on
++        // the M6), and a 4-byte texel's 64x64 tile in 16 KiB.
+         let bgra8 = identity.formats.iter().find(|f| f.format == 80).unwrap();
+-        assert_eq!(bgra8.texture_buffer_alignment, Some(16));
++        assert!(
++            bgra8
++                .texture_buffer_alignment
++                .is_some_and(|a| a.is_power_of_two()),
++            "{:?}",
++            bgra8.texture_buffer_alignment
++        );
+         assert_eq!(bgra8.sparse_tiles.unwrap()[0], [64, 64, 1]);
+         // BC1_RGBA (130), which Metal asserts on, is not asked.
+         let bc1 = identity.formats.iter().find(|f| f.format == 130).unwrap();
+diff --git a/crates/reims-vgpu-metal/src/gpu/rate_map.rs b/crates/reims-vgpu-metal/src/gpu/rate_map.rs
+index 68ce67320cc102a7f08d47d4df66a04b9334ce0e..36eb2edc75ff24fb48a1329c97e0db608dfcaaf4 100644
+--- a/crates/reims-vgpu-metal/src/gpu/rate_map.rs
++++ b/crates/reims-vgpu-metal/src/gpu/rate_map.rs
+@@ -976,8 +976,11 @@ mod tests {
+     /// An ICB-capable pipeline made after a pass over a mutable map in which the guest drew has
+     /// the identifier Metal gives with no such pass: the pass makes no pipeline. A pass that draws
+     /// nothing makes the no-draw pipeline, which moves that identifier, by 0x200 in this sequence
+-    /// (measured on the M3 Max, macOS 27.0.1, 6 runs alike)
++    /// (measured on the M3 Max, macOS 27.0.1, 6 runs alike). Metal's own numbering: an Apple M6
++    /// under macOS 27.2 does not reuse a released pipeline's record, so the identifiers this
++    /// counts on are that host's alone (run it with `--ignored` there).
+     #[test]
++    #[ignore = "Metal's pipeline numbering as measured on the M3 Max under macOS 27.0.1"]
+     fn only_a_drawless_pass_moves_later_pipelines_identifiers() {
+         use reims_vgpu_vulkan::core::platform::resource::RenderPipeline as _;
+ 
+diff --git a/crates/reims-vgpu-metal/src/gpu/resource.rs b/crates/reims-vgpu-metal/src/gpu/resource.rs
+index 2f3edf771aa17f2df9bd703bd916b3078761defd..bd2b5ede45b32669678cd4c2465847081a2921e3 100644
+--- a/crates/reims-vgpu-metal/src/gpu/resource.rs
++++ b/crates/reims-vgpu-metal/src/gpu/resource.rs
+@@ -1836,7 +1836,14 @@ mod tests {
+                     assert_eq!(site.kind, DeathKind::UncaughtObjc);
+                     assert_eq!(site.file, sel);
+                 }
+-                Ok(v) => assert_eq!((raises, v), (false, 0), "{sel}"),
++                // gpuResourceID answers 0 on the M3 Max under macOS 27.0.1 and an id of its own on
++                // the M6 under 27.2; resourceIndex, where it does not raise, 0.
++                Ok(v) => {
++                    assert!(!raises, "{sel}");
++                    if sel != "gpuResourceID" {
++                        assert_eq!(v, 0, "{sel}");
++                    }
++                }
+             }
+         }
+     }
+@@ -1861,8 +1868,12 @@ mod tests {
+             ),
+         ] {
+             let r = catch_death(|| f(&k.depth_stencil).map_err(|t| t.site().file));
+-            let expected = if raises { Err(sel) } else { Ok(0) };
+-            assert_eq!(r, Ok(expected), "{sel} comes back as Err where it raises");
++            if raises {
++                assert_eq!(r, Ok(Err(sel)), "{sel} comes back as Err where it raises");
++            } else {
++                // Its value is the host's (see depth_stencil_state_getters_raise).
++                assert!(matches!(r, Ok(Ok(_))), "{sel}: {r:?}");
++            }
+         }
+     }
+ }
+diff --git a/crates/reims-vgpu-metal/tests/numbering.rs b/crates/reims-vgpu-metal/tests/numbering.rs
+index 24f19245fe584652f9351c160d6de693b5416b90..21810cd1aad21604ec3fc7b4bdb2e16ccd563afd 100644
+--- a/crates/reims-vgpu-metal/tests/numbering.rs
++++ b/crates/reims-vgpu-metal/tests/numbering.rs
+@@ -117,7 +117,11 @@ fn sequence(d: &MetalDevice) -> Vec<(&'static str, u64)> {
+     v
+ }
+ 
++// The addresses and ids Metal gives a fresh process, as recorded on the M3 Max under macOS
++// 27.0.1. An Apple M6 under 27.2 places a plain buffer 2 KiB further, so this records that host's
++// numbering alone (run it with `--ignored` there; RVG_NUMBERING_PRINT prints this host's).
+ #[test]
++#[ignore = "Metal's numbering as recorded on the M3 Max under macOS 27.0.1"]
+ fn a_fresh_process_numbers_as_recorded() {
+     let d = MetalPlatform::system_default_device().expect("a Metal device");
+     let v = sequence(&d);
+diff --git a/crates/reims-vgpu-metal/tests/spi_encodings.rs b/crates/reims-vgpu-metal/tests/spi_encodings.rs
+index 0e4186bb46d94d301e533c2a2493d399353808ba..7e2f3613fb7cf604d9612f29a78277a9c3f6d62f 100644
+--- a/crates/reims-vgpu-metal/tests/spi_encodings.rs
++++ b/crates/reims-vgpu-metal/tests/spi_encodings.rs
+@@ -643,7 +643,13 @@ fn check_method(row: &Row, m: &Method) -> Result<(), String> {
+     Ok(())
+ }
+ 
+-/// Every method `spi` declares matches the runtime's method on each of its receivers (D41)
++/// The methods the platform sends only after `respondsToSelector:` answers YES, which a host's
++/// Metal may lack: macOS 27.2 has no `newTiledTextureWithDescriptor:offset:bytesPerRow:` (the
++/// tiled texture is then refused).
++const OPTIONAL: &[&str] = &["newTiledTextureWithDescriptor:offset:bytesPerRow:"];
++
++/// Every method `spi` declares matches the runtime's method on each of its receivers (D41), where
++/// the receiver has it; only an [`OPTIONAL`] one may be missing
+ #[test]
+ fn every_spi_declaration_matches_the_runtime() {
+     let live = runtime_classes();
+@@ -653,6 +659,9 @@ fn every_spi_declaration_matches_the_runtime() {
+         let sel = Sel::register(&CString::new(row.selector).unwrap());
+         let cls = class_named(row.receiver, &live);
+         let Some(m) = cls.instance_method(sel).or_else(|| cls.class_method(sel)) else {
++            if OPTIONAL.contains(&row.selector) {
++                continue;
++            }
+             failures.push(format!("{}: no method {}", row.receiver, row.selector));
+             continue;
+         };

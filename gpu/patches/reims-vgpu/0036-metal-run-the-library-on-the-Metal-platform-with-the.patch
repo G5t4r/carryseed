@@ -19,14 +19,14 @@ Signed-off-by: Everett <everettjf@live.com>
  Cargo.toml                                    |   1 -
  crates/reims-vgpu-c/Cargo.toml                |   3 +
  crates/reims-vgpu/Cargo.toml                  |  18 +++
- crates/reims-vgpu/src/graphics.rs             |  34 ++++
- .../reims-vgpu/src/graphics/metal_window.rs   | 151 ++++++++++++++++++
+ crates/reims-vgpu/src/graphics.rs             |  36 ++++-
+ .../reims-vgpu/src/graphics/metal_window.rs   | 152 ++++++++++++++++++
  crates/reims-vgpu/src/lib.rs                  |   7 +
  crates/reims-vgpu/src/platform.rs             |   2 +
  crates/reims-vgpu/src/platform/metal.rs       |  15 +-
  crates/reims-vgpu/src/singleton.rs            |  15 ++
  xtask/src/dist.rs                             |  42 +++--
- 11 files changed, 277 insertions(+), 17 deletions(-)
+ 11 files changed, 279 insertions(+), 18 deletions(-)
  create mode 100644 crates/reims-vgpu/src/graphics/metal_window.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -129,7 +129,7 @@ index 1727525d8348db452d6c649a911c3468e3b8cfbc..d56e270805bd9ce1264091657fb31451
  windows-sys = { workspace = true, features = [
      "Win32_Foundation",
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index d174d1dd9ef0e8daf17aba2617a09f0db242b235..758675ccfa1b7b10a1e98f92f974389634a39d62 100644
+index d174d1dd9ef0e8daf17aba2617a09f0db242b235..b417613f8238790669ba36436fc5a13a53f9ea86 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
 @@ -202,6 +202,8 @@ mod nvidia;
@@ -141,29 +141,40 @@ index d174d1dd9ef0e8daf17aba2617a09f0db242b235..758675ccfa1b7b10a1e98f92f9743896
  mod sink;
  mod slow_answers;
  mod snapshot;
-@@ -2577,6 +2579,22 @@ struct DisplayHoldAnswers {
+@@ -2577,6 +2579,9 @@ struct DisplayHoldAnswers {
      copied: Option<DrainAnswer>,
  }
  
 +impl<P: Platform> DrawnPresents<P> {
-+    /// The copy notice of the surface the draw reads, given once `command_buffer`, the window's
-+    /// draw, is scheduled: a platform's window whose submission is its scheduling (Metal's).
-+    #[cfg(all(target_os = "macos", feature = "metal"))]
-+    pub(super) fn on_window_scheduled(&self, command_buffer: &P::CommandBuffer) {
-+        use reims_vgpu_vulkan::core::platform::command::CommandBuffer as _;
-+        if let Some(source) = self.hold.as_ref().filter(|h| h.queued) {
-+            let source = Arc::clone(source);
-+            let _ = command_buffer.add_scheduled_handler(
-+                OnFault::Die,
-+                Box::new(move || source.notify_copied()),
-+            );
-+        }
-+    }
 +}
 +
  #[cfg(any(target_os = "android", target_os = "macos"))]
  impl DisplayHold {
      fn notify_copied(&self) {
+@@ -3109,9 +3114,22 @@ impl<P: Platform> DrawnPresents<P> {
+     /// texture lies over, the host's video writing a cache), the answers go once the draw has
+     /// finished, with the block.
+     pub(crate) fn after(self, command_buffer: &P::CommandBuffer) {
++        self.after_on(command_buffer, true);
++    }
++
++    /// As [`after`](Self::after), for a window whose draw runs on a queue of its own, not the
++    /// guest's (the Metal platform's): Metal orders no command buffer of one queue after another
++    /// queue's by their scheduling, so the guest's next write of the surface may run before the
++    /// draw reads it. The answers and the copy notice wait for the draw's completion.
++    #[cfg(all(target_os = "macos", feature = "metal"))]
++    pub(crate) fn after_completion(self, command_buffer: &P::CommandBuffer) {
++        self.after_on(command_buffer, false);
++    }
++
++    fn after_on(self, command_buffer: &P::CommandBuffer, one_queue: bool) {
+         let DrawnPresents { answers, hold } = self;
+         let held = !answers.drawing.is_empty();
+-        let at_scheduling = hold.as_ref().is_none_or(|hold| hold.queued);
++        let at_scheduling = one_queue && hold.as_ref().is_none_or(|hold| hold.queued);
+         let answers = if held && at_scheduling {
+             // rt's one queue (above): the guest's next write of the surface runs after the draw.
+             let let_go = move || {
 @@ -7232,6 +7250,15 @@ impl Screen for WindowScreen {
      }
  }
@@ -196,10 +207,10 @@ index d174d1dd9ef0e8daf17aba2617a09f0db242b235..758675ccfa1b7b10a1e98f92f9743896
  }
 diff --git a/crates/reims-vgpu/src/graphics/metal_window.rs b/crates/reims-vgpu/src/graphics/metal_window.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d28970376c5a16788027982c84804b042e88f8b8
+index 0000000000000000000000000000000000000000..00bf7272c99787608267ece1951e575d2b155bfa
 --- /dev/null
 +++ b/crates/reims-vgpu/src/graphics/metal_window.rs
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,152 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 +//! A graphics display's window sink on the Metal platform: [`MetalScanoutSink`] makes a presenter
 +//! over the window's own `CAMetalLayer` ([`VulkanTarget::metal_layer`]), whose draws take the
@@ -211,9 +222,10 @@ index 0000000000000000000000000000000000000000..d28970376c5a16788027982c84804b04
 +//! Animation lets any thread do: the scanout's device, BGRA8, not framebuffer-only (the scanout is
 +//! blitted in), and each draw's drawable size.
 +//!
-+//! **The copy notice** (`DisplayHold`'s `copied`) is given once the frame's command buffer is
-+//! scheduled, as the rt platform's window gives it at its submission: the guest's compositor
-+//! takes its surface back without waiting for the frame's end on the GPU.
++//! **The copy notice** (`DisplayHold`'s `copied`) and the presents' answers are given at the
++//! frame's completion, not its scheduling as on the rt platform: the window draws on a queue of
++//! its own, and Metal orders no other queue's command buffers after it, so the guest's
++//! compositor may write its surface again only once the draw has read it.
 +
 +use std::sync::Arc;
 +
@@ -334,12 +346,12 @@ index 0000000000000000000000000000000000000000..d28970376c5a16788027982c84804b04
 +            let presented = self.draw.scoped(|| {
 +                let (command_buffer, presents) =
 +                    self.draw.encode(&texture, region, cursor, overlay)?;
-+                presents.on_window_scheduled(&command_buffer);
 +                let shown: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*next);
 +                msg::get("presentDrawable:", || {
 +                    command_buffer.get().presentDrawable(shown);
 +                });
-+                presents.after(&command_buffer);
++                // The window's queue is not the guest's: let go at the draw's completion.
++                presents.after_completion(&command_buffer);
 +                no_catch(command_buffer.commit(OnFault::Die));
 +                Some(())
 +            });

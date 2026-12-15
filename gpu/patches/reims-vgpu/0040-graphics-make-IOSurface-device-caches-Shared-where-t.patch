@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 10:28:31 -0800
+Subject: [PATCH] graphics: make IOSurface device caches Shared where the
+ platform asks
+
+ApiPlatform::SHARED_SURFACE_CACHES (false by default, true on the Metal
+platform) makes every IOSurface device cache a Shared buffer rather than
+a Private one. The Metal platform makes a two-plane YCbCr or XR10 texture
+only over an IOSurface laid on a buffer's bytes, which a Private buffer
+has none of, so the textures over a cached video frame (Freeform's
+welcome video, a camera's preview) were refused. On Apple silicon's
+unified memory a Shared buffer is as fast for the GPU.
+
+Tests: the surface_cache tests that pass without this pass with it (eight
+fail on an Apple M6 either way, on KosmicKrisp).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu/src/graphics.rs             |  3 +++
+ crates/reims-vgpu/src/graphics/decode/mod.rs  |  5 ++++
+ .../src/graphics/decode/surface_cache.rs      | 26 ++++++++++++++-----
+ crates/reims-vgpu/src/platform.rs             |  6 +++++
+ crates/reims-vgpu/src/platform/metal.rs       |  5 ++++
+ 5 files changed, 39 insertions(+), 6 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index b417613f8238790669ba36436fc5a13a53f9ea86..d2a2e24b26688dc9dd24fb13d7756582a23372c5 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -1200,6 +1200,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             if offerable & u64::from(RGFX_FEATURE_SURFACE_DEFERRED_ASK) != 0 {
+                 decoder.set_deferred_asks();
+             }
++            if P::SHARED_SURFACE_CACHES {
++                decoder.set_shared_surface_caches();
++            }
+             if offerable & RGFX_FEATURE_SURFACE_DEFERRED_CARRY != 0 {
+                 decoder.set_deferred_carries();
+             }
+diff --git a/crates/reims-vgpu/src/graphics/decode/mod.rs b/crates/reims-vgpu/src/graphics/decode/mod.rs
+index 1ab515644b60c7838a7f5154c589490a56a33f3c..e2d3815e78e146c4c37d963df3de656225c5de7f 100644
+--- a/crates/reims-vgpu/src/graphics/decode/mod.rs
++++ b/crates/reims-vgpu/src/graphics/decode/mod.rs
+@@ -2219,6 +2219,11 @@ impl<P: Platform> GraphicsDecoder<P> {
+         self.surface_caches.set_deferred_asks();
+     }
+ 
++    /// Makes the IOSurface device caches Shared from now on (`ApiPlatform::SHARED_SURFACE_CACHES`).
++    pub(crate) fn set_shared_surface_caches(&self) {
++        self.surface_caches.set_shared();
++    }
++
+     /// Has a deferral carry its surface's resident pages where it has some from now on, as the
+     /// device offers `SURFACE_DEFERRED_CARRY` ([`Self::deferred_surface_pages`]): set once, at
+     /// the device's make.
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+index c730987fc9fb6e4ecb83ff73fd9d76eceb7c9943..e49e8829626882511ccfdf0b8351a4ca979e191d 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -3150,6 +3150,8 @@ pub(crate) struct SurfaceCaches<P: Platform> {
+     /// Whether caches of surfaces of two planes are made exportable, for the host's video to
+     /// import ([`Caches::set_exportable`]).
+     exportable: bool,
++    /// Whether caches are made Shared, not Private ([`Caches::set_shared`]).
++    shared: bool,
+     /// The blocks whose caches owe their first fill ([`SurfaceCache::first_fill`]).
+     owed: Owed,
+     /// The blocks of the begins answered before the fills they make ([`Caches::before_answering`]),
+@@ -3626,6 +3628,7 @@ impl<P: Platform> SurfaceCaches<P> {
+             deferred_carries: false,
+             into_pages: Vec::new(),
+             exportable: false,
++            shared: false,
+             owed: Owed {
+                 blocks: HashSet::default(),
+                 unlocked: Arc::clone(&unlocked),
+@@ -4755,6 +4758,7 @@ impl<P: Platform> SurfaceCaches<P> {
+     fn maker(&self) -> CacheMaker {
+         CacheMaker {
+             exportable: self.exportable,
++            storage: if self.shared { STORAGE_SHARED } else { STORAGE_PRIVATE },
+             dma_buf: self.dma_buf,
+             #[cfg(windows)]
+             drawn: self.drawn.is_some(),
+@@ -9113,6 +9117,9 @@ struct CacheMaker {
+     /// Caches of surfaces of two planes are made exportable, for the host's video to import
+     /// ([`Caches::set_exportable`]).
+     exportable: bool,
++    /// The caches' storage mode, in `MTLResourceOptions`: Private, or Shared where the caches
++    /// were made so ([`Caches::set_shared`]).
++    storage: u64,
+     /// Laid-out caches of two planes are made with their memory a dma-buf
+     /// ([`Caches::set_dma_buf`]).
+     dma_buf: bool,
+@@ -9196,18 +9203,18 @@ impl CacheMaker {
+             true => device.new_deferred_exportable_buffer_of_length(
+                 ON,
+                 length,
+-                STORAGE_PRIVATE,
++                self.storage,
+                 aligned,
+                 handle,
+             ),
+             false => match handle {
+                 SurfaceHandle::Opaque => {
+-                    device.new_exportable_buffer_of_length(ON, length, STORAGE_PRIVATE, aligned)
++                    device.new_exportable_buffer_of_length(ON, length, self.storage, aligned)
+                 }
+                 SurfaceHandle::DmaBuf => device.new_dma_buf_buffer_of_length_padding_unobserved(
+                     ON,
+                     length,
+-                    STORAGE_PRIVATE,
++                    self.storage,
+                     aligned,
+                 ),
+             },
+@@ -9234,19 +9241,19 @@ impl CacheMaker {
+         // first use alone ("Deferred memory").
+         let made = match layout {
+             _ if self.shaped => {
+-                device.new_deferred_buffer_of_length(ON, length, STORAGE_PRIVATE)?
++                device.new_deferred_buffer_of_length(ON, length, self.storage)?
+             }
+             Some(_) => {
+                 let made = device.new_buffer_of_length_padding_unobserved(
+                     ON,
+                     length,
+-                    STORAGE_PRIVATE,
++                    self.storage,
+                     aligned,
+                 )?;
+                 counts.aligned = aligned.is_some() && made.is_some();
+                 made
+             }
+-            None => device.new_buffer_of_length(ON, length, STORAGE_PRIVATE)?,
++            None => device.new_buffer_of_length(ON, length, self.storage)?,
+         };
+         // A laid-out cache of two planes for the host's video on Windows is a buffer as any
+         // other's, whose surface's planes lie over the textures its pictures are drawn into
+@@ -10977,6 +10984,12 @@ impl<P: Platform> Caches<P> {
+         self.lock().exportable = true;
+     }
+ 
++    /// Makes every cache from now on Shared, not Private, so its bytes have a CPU address
++    /// (`ApiPlatform::SHARED_SURFACE_CACHES`): set once, at the device's make, before any cache.
++    pub(crate) fn set_shared(&self) {
++        self.lock().shared = true;
++    }
++
+     /// Makes each laid-out cache of two planes from now on with its memory a dma-buf where the
+     /// platform makes one, for the host's video to decode its pictures into (`graphics::vaapi`):
+     /// set once, at the device's make, before any cache, where the device's video decodes into
+@@ -14833,6 +14846,7 @@ pub(super) mod tests {
+         let queue = device.new_command_queue().unwrap();
+         let maker = CacheMaker {
+             exportable: false,
++            storage: STORAGE_PRIVATE,
+             dma_buf: false,
+             #[cfg(windows)]
+             drawn: false,
+diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.rs
+index 8ca2194ae89e702a63ab7ae2ef1e6ba6345555c8..cb818caa83979d98cb16d880ec7d40838fb05bbe 100644
+--- a/crates/reims-vgpu/src/platform.rs
++++ b/crates/reims-vgpu/src/platform.rs
+@@ -111,6 +111,12 @@ pub trait ApiPlatform: Platform {
+     /// (`graphics::decode::unkept`). False by default: the platform keeps every pin.
+     const PINS_IN_BLOCKS: bool = false;
+ 
++    /// Whether a graphics device on the platform makes its IOSurface device caches Shared rather
++    /// than Private, so their bytes have a CPU address: where the platform makes a texture of a
++    /// surface plane only over a host IOSurface laid on a buffer's bytes (the Metal platform's
++    /// two-plane YCbCr and XR10 textures), a cache's must have them. False by default.
++    const SHARED_SURFACE_CACHES: bool = false;
++
+     /// Whether a graphics device on the platform stages its IOSurface device caches' copies
+     /// (`graphics::decode::surface_cache`, "Staged copies"): through the host's CPU and a Shared
+     /// buffer of each copy's own, with no import of a surface's pages, where an import of the
+diff --git a/crates/reims-vgpu/src/platform/metal.rs b/crates/reims-vgpu/src/platform/metal.rs
+index d07e7ec885713d75f4620d32cafacf07d74e75c2..1cc19b53a34dc16957eca276ae75cd22ac981bbb 100644
+--- a/crates/reims-vgpu/src/platform/metal.rs
++++ b/crates/reims-vgpu/src/platform/metal.rs
+@@ -10,6 +10,11 @@ use reims_vgpu_metal::platform::Obj;
+ use super::*;
+ 
+ impl ApiPlatform for MetalPlatform {
++    /// Metal makes a two-plane YCbCr or XR10 texture only over an IOSurface, which the platform
++    /// lays on the buffer's bytes (reims-vgpu-metal's `surface_wrap`): a cache's buffer needs a CPU
++    /// address, and on Apple silicon's unified memory a Shared buffer is as fast for the GPU.
++    const SHARED_SURFACE_CACHES: bool = true;
++
+     fn process() -> Arc<MetalPlatform> {
+         crate::singleton::metal_platform()
+     }

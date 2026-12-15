@@ -1,0 +1,476 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Tue, 15 Dec 2026 09:57:00 -0800
+Subject: [PATCH] metal: make two-plane YCbCr and XR10 textures over an
+ IOSurface on the buffer
+
+Metal makes a texture of the two-plane YCbCr and XR10 formats (500, 503,
+505, 540, 542, 550, 551) only with newTextureWithDescriptor:iosurface:plane:
+over an IOSurfaceRef; over a buffer, and on its own, it answers nil
+(measured on an Apple M6 under macOS 27.2). So the guest's textures over
+the luma plane of a video frame or camera picture were refused, and video
+and the camera's preview drew nothing on the Metal platform.
+
+new_texture_over_surface_plane now makes one with Metal's IOSurface
+creator over an IOSurface that lies on the buffer's own bytes:
+IOSurfaceCreate with IOSurfaceAddressRanges (kIOSurfaceClientAddressRanges,
+exported but not in the SDK's headers) lays the surface in place on them,
+no copy and no entitlement asked, its planes laid as the surface's facts
+say (plane 0 where the asked plane lies, plane 1 at the chroma offset,
+element sizes by its OSType, its matrix). The texture keeps the buffer as
+an associated object. Without facts, over a Private buffer, or for a plane
+layout it does not know, the answer is nil as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ crates/reims-vgpu-metal/src/gpu.rs            |   1 +
+ crates/reims-vgpu-metal/src/gpu/resource.rs   |  27 +-
+ .../reims-vgpu-metal/src/gpu/surface_wrap.rs  | 318 ++++++++++++++++++
+ crates/reims-vgpu-metal/src/spi/methods.rs    |  24 ++
+ .../reims-vgpu-metal/tests/spi_encodings.rs   |   3 +-
+ 5 files changed, 364 insertions(+), 9 deletions(-)
+ create mode 100644 crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
+
+diff --git a/crates/reims-vgpu-metal/src/gpu.rs b/crates/reims-vgpu-metal/src/gpu.rs
+index 0b7535b69550d036c6a3ba8cf1a03fe7e192e5c1..e2b91a94f3d09cff632a01c197fd41fe1a9b3acd 100644
+--- a/crates/reims-vgpu-metal/src/gpu.rs
++++ b/crates/reims-vgpu-metal/src/gpu.rs
+@@ -19,6 +19,7 @@ pub mod event;
+ pub mod icb;
+ pub mod rate_map;
+ pub mod resource;
++mod surface_wrap;
+ pub mod shaders;
+ 
+ use std::ptr::NonNull;
+diff --git a/crates/reims-vgpu-metal/src/gpu/resource.rs b/crates/reims-vgpu-metal/src/gpu/resource.rs
+index bd2b5ede45b32669678cd4c2465847081a2921e3..b101e89f9be1d1a830c0cab8634f0d9b396f0255 100644
+--- a/crates/reims-vgpu-metal/src/gpu/resource.rs
++++ b/crates/reims-vgpu-metal/src/gpu/resource.rs
+@@ -179,20 +179,31 @@ impl reims_vgpu_vulkan::core::platform::resource::Buffer<MetalPlatform> for Meta
+         .map(created)
+     }
+ 
+-    /// Metal's `newTextureWithDescriptor:offset:bytesPerRow:` at the plane's offset and rows:
+-    /// Metal makes a texture over a surface's plane only over an `IOSurfaceRef`, and no public
+-    /// call makes one over a buffer's bytes. A format Metal makes no texture of over a buffer (a
+-    /// two-plane YCbCr or XR10 one among them) is that creator's nil, whatever the facts; any
+-    /// other is made as over the buffer, the facts unread. A BC1 or BC7 texture is that
+-    /// creator's nil, which Metal's IOSurface creator answers over the surface itself (measured
+-    /// on the M3 Max under macOS 27 with no validation layer).
++    /// Metal's `newTextureWithDescriptor:offset:bytesPerRow:` at the plane's offset and rows, for
++    /// every format Metal makes over a buffer, the facts unread. A two-plane YCbCr or XR10 texture,
++    /// which Metal makes only over an `IOSurfaceRef`, is made with Metal's IOSurface creator over
++    /// an IOSurface lying on the buffer's own bytes, laid out by the facts
++    /// ([`super::surface_wrap`]); nil where there are no facts, the buffer is Private, or the
++    /// facts lay out no surface it makes. A BC1 or BC7 texture is the buffer creator's nil, which
++    /// Metal's IOSurface creator answers over the surface itself (measured on the M3 Max under
++    /// macOS 27 with no validation layer).
+     fn new_texture_over_surface_plane(
+         &self,
+         on: OnFault,
+         descriptor: &<MetalPlatform as Platform>::TextureDescriptor,
+         plane: SurfacePlane,
+     ) -> RaiseResult<Option<<MetalPlatform as Platform>::Texture>> {
+-        self.new_texture(on, descriptor, plane.offset, plane.bytes_per_row)
++        let format = msg::get("pixelFormat", || descriptor.get().pixelFormat()).0.to_u64();
++        if !super::surface_wrap::wraps(format) {
++            return self.new_texture(on, descriptor, plane.offset, plane.bytes_per_row);
++        }
++        let Some(facts) = plane.facts else {
++            return Ok(None);
++        };
++        Ok(msg::get("newTextureWithDescriptor:iosurface:plane:", || {
++            super::surface_wrap::texture(self.get(), descriptor.get(), &plane, &facts)
++        })
++        .map(Obj::from_retained))
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs b/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8c54f3a646e0a85d7b11a3e706217be72ca326e
+--- /dev/null
++++ b/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
+@@ -0,0 +1,318 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! Textures of the two-plane formats over a buffer's own bytes, through an IOSurface that lies on
++//! them.
++//!
++//! Metal makes a two-plane YCbCr or XR10 texture (pixel formats 500, 503, 505, 540, 542, 550 and
++//! 551) only with `newTextureWithDescriptor:iosurface:plane:` over an `IOSurfaceRef`: neither
++//! `newTextureWithDescriptor:` nor a buffer's `newTextureWithDescriptor:offset:bytesPerRow:` makes
++//! one (both answer nil, measured on an Apple M6 under macOS 27.2). The guest's surface lies in a
++//! buffer that stands for it ([`SurfacePlane`]), so the texture is made over an IOSurface whose
++//! memory is that buffer's: `IOSurfaceCreate` with `IOSurfaceAddressRanges` (IOSurface's
++//! `kIOSurfaceClientAddressRanges`, exported but not in the SDK's headers) set to the buffer's
++//! bytes, an `{address, length}` pair of u64, lays the surface on them in place (its base address
++//! is theirs; measured on the same host, where no entitlement is asked). Its planes are laid as the
++//! surface's facts say: plane 0 where the asked plane lies, plane 1 at the facts' chroma offset,
++//! each plane's element size and size from the surface's pixel format, and the facts' matrix.
++//!
++//! The IOSurface is released once the texture holds it (a texture over an IOSurface retains it).
++//! The buffer, whose bytes the surface lies on and does not own, is kept by the texture as an
++//! associated object, so its memory outlives every use of the texture.
++
++use std::ffi::c_void;
++use std::ptr::NonNull;
++
++use objc2::rc::Retained;
++use objc2::runtime::{AnyObject, ProtocolObject};
++use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString};
++use objc2_metal::{MTLBuffer, MTLResource, MTLStorageMode, MTLTexture};
++use reims_vgpu_vulkan::core::platform::values::{SurfaceFacts, SurfaceMatrix, SurfacePlane};
++
++use crate::msg::{get, value};
++use crate::spi::methods::{DeviceSpi as _, IOSurfaceOpaque};
++
++/// The pixel formats Metal makes over an IOSurface alone: the two-plane YCbCr and XR10 ones.
++pub(crate) fn wraps(pixel_format: u64) -> bool {
++    matches!(pixel_format, 500 | 503 | 505 | 540 | 542 | 550 | 551)
++}
++
++#[link(name = "IOSurface", kind = "framework")]
++unsafe extern "C" {
++    fn IOSurfaceCreate(properties: *const c_void) -> *mut IOSurfaceOpaque;
++    static kIOSurfaceClientAddressRanges: &'static NSString;
++    static kIOSurfaceYCbCrMatrix: &'static NSString;
++}
++
++#[link(name = "CoreFoundation", kind = "framework")]
++unsafe extern "C" {
++    fn CFRelease(cf: *const c_void);
++}
++
++#[link(name = "objc")]
++unsafe extern "C" {
++    fn objc_setAssociatedObject(
++        object: *const AnyObject,
++        key: *const c_void,
++        value: *const AnyObject,
++        policy: usize,
++    );
++}
++
++/// `OBJC_ASSOCIATION_RETAIN`.
++const ASSOCIATION_RETAIN: usize = 0x301;
++
++/// The key the texture keeps its buffer under.
++static KEPT_BUFFER: u8 = 0;
++
++/// One plane's layout: element size in bytes, and its width and height in elements.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct PlaneShape {
++    bytes_per_element: u64,
++    width: u64,
++    height: u64,
++}
++
++/// The two planes of a surface of OSType `os_type`, `width` x `height`: luma (or the XR10 colour)
++/// and chroma (or the XR10 alpha). `None` for an OSType this does not lay out.
++fn planes_of(os_type: u32, width: u64, height: u64) -> Option<[PlaneShape; 2]> {
++    let half = |n: u64| n.div_ceil(2);
++    let plane = |bytes_per_element, width, height| PlaneShape {
++        bytes_per_element,
++        width,
++        height,
++    };
++    let code = os_type.to_be_bytes();
++    Some(match &code {
++        // 8-bit 4:2:0, video and full range.
++        b"420v" | b"420f" => [
++            plane(1, width, height),
++            plane(2, half(width), half(height)),
++        ],
++        // 10-bit 4:2:0 in 16-bit elements.
++        b"x420" | b"xf20" => [
++            plane(2, width, height),
++            plane(4, half(width), half(height)),
++        ],
++        // 8-bit 4:4:4.
++        b"444v" | b"444f" => [plane(1, width, height), plane(2, width, height)],
++        // 10-bit 4:4:4 in 16-bit elements.
++        b"x444" | b"xf44" => [plane(2, width, height), plane(4, width, height)],
++        // 8-bit 4:2:2.
++        b"422v" | b"422f" => [plane(1, width, height), plane(2, half(width), height)],
++        // XR10 colour with an 8-bit alpha plane.
++        b"b3a8" => [plane(4, width, height), plane(1, width, height)],
++        _ => return None,
++    })
++}
++
++/// The CoreVideo string of a matrix, as IOSurface keeps it.
++fn matrix_string(m: SurfaceMatrix) -> Option<&'static str> {
++    Some(match m {
++        SurfaceMatrix::Itu601 => "ITU_R_601_4",
++        SurfaceMatrix::Itu709 => "ITU_R_709_2",
++        SurfaceMatrix::Itu2020 => "ITU_R_2020",
++        SurfaceMatrix::Smpte240M1995 => "SMPTE_240M_1995",
++        SurfaceMatrix::DciP3 => "DCI_P3",
++        SurfaceMatrix::P3D65 => "P3_D65",
++        SurfaceMatrix::Other => return None,
++    })
++}
++
++/// An object as `id`, for a dictionary's values.
++fn any<T: objc2::Message>(object: Retained<T>) -> Retained<AnyObject> {
++    // SAFETY: every Objective-C object is an `AnyObject`.
++    unsafe { Retained::cast_unchecked(object) }
++}
++
++fn number(v: u64) -> Retained<AnyObject> {
++    any(value("numberWithUnsignedLongLong:", || NSNumber::new_u64(v)))
++}
++
++fn dict(pairs: &[(&NSString, Retained<AnyObject>)]) -> Retained<NSDictionary<NSString, AnyObject>> {
++    let keys: Vec<&NSString> = pairs.iter().map(|(k, _)| *k).collect();
++    let values: Vec<&AnyObject> = pairs.iter().map(|(_, v)| &**v).collect();
++    value("dictionaryWithObjects:forKeys:count:", || {
++        NSDictionary::from_slices(&keys, &values)
++    })
++}
++
++/// The IOSurface properties of a surface lying on `[base, base + length)`, laid out as `plane`
++/// and `facts` say; `None` where they do not describe a two-plane surface this lays out, or a
++/// plane runs past `length`.
++fn properties(
++    base: u64,
++    length: u64,
++    plane: &SurfacePlane,
++    facts: &SurfaceFacts,
++) -> Option<Retained<NSDictionary<NSString, AnyObject>>> {
++    if plane.plane != 0 || facts.plane_count != 2 || facts.chroma_bytes_per_row == 0 {
++        return None;
++    }
++    let [luma, chroma] = planes_of(facts.pixel_format, facts.width, facts.height)?;
++    let rows = [
++        (plane.offset, plane.bytes_per_row, luma),
++        (facts.chroma_offset, facts.chroma_bytes_per_row, chroma),
++    ];
++    let mut infos = Vec::with_capacity(2);
++    for (offset, bytes_per_row, shape) in rows {
++        let row_bytes = shape.width.checked_mul(shape.bytes_per_element)?;
++        if bytes_per_row < row_bytes || shape.height == 0 {
++            return None;
++        }
++        let size = bytes_per_row.checked_mul(shape.height)?;
++        let end = offset.checked_add(size - bytes_per_row)?.checked_add(row_bytes)?;
++        if end > length {
++            return None;
++        }
++        let k = |s: &str| value("stringWithUTF8String:", || NSString::from_str(s));
++        let (kw, kh, kr, ke, ko, ks) = (
++            k("IOSurfacePlaneWidth"),
++            k("IOSurfacePlaneHeight"),
++            k("IOSurfacePlaneBytesPerRow"),
++            k("IOSurfacePlaneBytesPerElement"),
++            k("IOSurfacePlaneOffset"),
++            k("IOSurfacePlaneSize"),
++        );
++        infos.push(dict(&[
++            (&kw, number(shape.width)),
++            (&kh, number(shape.height)),
++            (&kr, number(bytes_per_row)),
++            (&ke, number(shape.bytes_per_element)),
++            (&ko, number(offset)),
++            (&ks, number(size.min(length - offset))),
++        ]));
++    }
++    let infos: Vec<&NSDictionary<NSString, AnyObject>> = infos.iter().map(|d| &**d).collect();
++    let plane_info = any(value("arrayWithObjects:count:", || NSArray::from_slice(&infos)));
++    let ranges = [base, length];
++    // SAFETY: two u64 values, read for the data's copy.
++    let bytes = unsafe { std::slice::from_raw_parts(ranges.as_ptr().cast::<u8>(), 16) };
++    let ranges = any(value("dataWithBytes:length:", || NSData::with_bytes(bytes)));
++    let k = |s: &str| value("stringWithUTF8String:", || NSString::from_str(s));
++    let (kw, kh, kp, ki, ka) = (
++        k("IOSurfaceWidth"),
++        k("IOSurfaceHeight"),
++        k("IOSurfacePixelFormat"),
++        k("IOSurfacePlaneInfo"),
++        k("IOSurfaceAllocSize"),
++    );
++    // SAFETY: IOSurface's exported key strings.
++    let (k_ranges, k_matrix) = unsafe { (kIOSurfaceClientAddressRanges, kIOSurfaceYCbCrMatrix) };
++    let mut pairs: Vec<(&NSString, Retained<AnyObject>)> = vec![
++        (&kw, number(facts.width)),
++        (&kh, number(facts.height)),
++        (&kp, number(u64::from(facts.pixel_format))),
++        (&ki, plane_info),
++        (&ka, number(length)),
++        (k_ranges, ranges),
++    ];
++    if let Some(m) = facts.ycbcr_matrix.and_then(matrix_string) {
++        pairs.push((
++            k_matrix,
++            any(value("stringWithUTF8String:", || NSString::from_str(m))),
++        ));
++    }
++    Some(dict(&pairs))
++}
++
++/// A texture of `descriptor` (a [`wraps`] format) over plane 0 of the surface `buffer` stands
++/// for, through an IOSurface on the buffer's bytes; `None` where the buffer has no CPU bytes (a
++/// Private one), the facts lay out no surface this makes, or IOSurface or Metal refuses.
++pub(crate) fn texture(
++    buffer: &ProtocolObject<dyn MTLBuffer>,
++    descriptor: &objc2_metal::MTLTextureDescriptor,
++    plane: &SurfacePlane,
++    facts: &SurfaceFacts,
++) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
++    if get("storageMode", || buffer.storageMode()) == MTLStorageMode::Private {
++        return None;
++    }
++    let base = NonNull::new(get("contents", || buffer.contents()).as_ptr())?.as_ptr() as u64;
++    let length = get("length", || buffer.length()) as u64;
++    let props = properties(base, length, plane, facts)?;
++    // SAFETY: a dictionary of IOSurface's keys; the answer is one reference the caller owns.
++    let surface = unsafe { IOSurfaceCreate(Retained::as_ptr(&props).cast()) };
++    if surface.is_null() {
++        return None;
++    }
++    let device = get("device", || buffer.device());
++    let made = get("newTextureWithDescriptor:iosurface:plane:", || {
++        device.newTextureWithDescriptor_iosurface_plane(descriptor, surface.cast_const(), 0)
++    });
++    // SAFETY: the reference IOSurfaceCreate gave; the texture holds its own.
++    unsafe { CFRelease(surface.cast_const().cast()) };
++    let made = made?;
++    // SAFETY: both are live objects; the texture retains the buffer until it is freed.
++    unsafe {
++        objc_setAssociatedObject(
++            Retained::as_ptr(&made).cast(),
++            std::ptr::from_ref(&KEPT_BUFFER).cast(),
++            std::ptr::from_ref(buffer).cast(),
++            ASSOCIATION_RETAIN,
++        );
++    }
++    Some(made)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The 8-bit 4:2:0 planes: chroma half each way, rounded up, in two-byte elements
++    #[test]
++    fn a_420_surface_s_planes() {
++        let [l, c] = planes_of(u32::from_be_bytes(*b"420f"), 65, 33).unwrap();
++        assert_eq!((l.bytes_per_element, l.width, l.height), (1, 65, 33));
++        assert_eq!((c.bytes_per_element, c.width, c.height), (2, 33, 17));
++        assert!(planes_of(u32::from_be_bytes(*b"BGRA"), 4, 4).is_none());
++    }
++
++    /// A texture of format 500 is made over a Shared buffer's bytes through the wrapping IOSurface,
++    /// at the facts' size; a Private buffer, with no bytes to lie on, makes none
++    #[test]
++    fn a_two_plane_texture_lies_on_the_buffer_s_bytes() {
++        use objc2_metal::{
++            MTLCreateSystemDefaultDevice, MTLDevice as _, MTLResourceOptions, MTLTextureDescriptor,
++        };
++        let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
++        let buffer = device
++            .newBufferWithLength_options(0x8000, MTLResourceOptions::StorageModeShared)
++            .unwrap();
++        // SAFETY: the buffer's 0x8000 Shared bytes.
++        unsafe {
++            std::ptr::write_bytes(buffer.contents().as_ptr().cast::<u8>(), 0x40, 0x8000);
++        }
++        // SAFETY: a plain 2D descriptor of format 500.
++        let descriptor = unsafe {
++            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
++                std::mem::transmute::<u64, objc2_metal::MTLPixelFormat>(500),
++                64,
++                64,
++                false,
++            )
++        };
++        let plane = SurfacePlane {
++            plane: 0,
++            offset: 0,
++            bytes_per_row: 64,
++            planar: true,
++            facts: None,
++        };
++        let facts = SurfaceFacts {
++            pixel_format: u32::from_be_bytes(*b"420f"),
++            plane_count: 2,
++            width: 64,
++            height: 64,
++            chroma_offset: 0x4000,
++            chroma_bytes_per_row: 64,
++            ycbcr_matrix: Some(SurfaceMatrix::Itu709),
++        };
++        let t = texture(&buffer, &descriptor, &plane, &facts).expect("a texture");
++        assert_eq!(t.pixelFormat().0, 500);
++        assert_eq!((t.width(), t.height()), (64, 64));
++        // A Private buffer has no bytes to lie on.
++        let private = device
++            .newBufferWithLength_options(0x8000, MTLResourceOptions::StorageModePrivate)
++            .unwrap();
++        assert!(texture(&private, &descriptor, &plane, &facts).is_none());
++    }
++}
+diff --git a/crates/reims-vgpu-metal/src/spi/methods.rs b/crates/reims-vgpu-metal/src/spi/methods.rs
+index d2bcaa58706639eef2d81f575c34eaff5d90e786..3a3122dfad0c2d9676774625fee8a11ea2ec5366 100644
+--- a/crates/reims-vgpu-metal/src/spi/methods.rs
++++ b/crates/reims-vgpu-metal/src/spi/methods.rs
+@@ -59,12 +59,36 @@ pub type Deallocator = DynBlock<dyn Fn(*mut c_void, u64)>;
+ // The device.
+ // -------------------------------------------------------------------------------------------------
+ 
++/// `struct __IOSurface`, opaque: an `IOSurfaceRef` is a pointer to one, which is how Metal's
++/// IOSurface creator's argument is encoded.
++#[repr(C)]
++pub struct IOSurfaceOpaque {
++    _private: [u8; 0],
++}
++
++// SAFETY: `IOSurfaceRef` is `struct __IOSurface *`, whose encoding this is.
++unsafe impl objc2::RefEncode for IOSurfaceOpaque {
++    const ENCODING_REF: objc2::Encoding =
++        objc2::Encoding::Pointer(&objc2::Encoding::Struct("__IOSurface", &[]));
++}
++
+ /// `MTLDeviceSPI`, the device's creators whose arguments objc2-metal cannot carry, and `-name`
+ /// with a nil result carried.
+ ///
+ /// # Safety
+ /// The implementor is an `id<MTLDevice>`.
+ pub unsafe trait DeviceSpi: Message {
++    /// Metal's IOSurface creator, which objc2-metal declares only with its IOSurface feature.
++    fn newTextureWithDescriptor_iosurface_plane(
++        &self,
++        descriptor: &MTLTextureDescriptor,
++        surface: *const IOSurfaceOpaque,
++        plane: usize,
++    ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
++        // SAFETY: a live descriptor, an IOSurfaceRef the caller holds and an NSUInteger plane,
++        // returning a retained texture.
++        unsafe { msg_send![self, newTextureWithDescriptor: descriptor, iosurface: surface, plane: plane] }
++    }
+     fn allowLibrariesFromOtherPlatforms(&self) {
+         unsafe { msg_send![self, allowLibrariesFromOtherPlatforms] }
+     }
+diff --git a/crates/reims-vgpu-metal/tests/spi_encodings.rs b/crates/reims-vgpu-metal/tests/spi_encodings.rs
+index 7e2f3613fb7cf604d9612f29a78277a9c3f6d62f..7de556d1b5c1f6c17a21ec6f717ff2f0dd96b8f2 100644
+--- a/crates/reims-vgpu-metal/tests/spi_encodings.rs
++++ b/crates/reims-vgpu-metal/tests/spi_encodings.rs
+@@ -344,6 +344,7 @@ MTLBufferDescriptor new @@:
+ MTLRasterizationRateLayerDescriptor initWithSampleCount: @@:{?=QQQ}
+ MTLResourceAddressRangeArray initWithRanges:count: @@:^{MTLAddressRange=QQ}Q
+ MTLDevice allowLibrariesFromOtherPlatforms v@:
++MTLDevice newTextureWithDescriptor:iosurface:plane: @@:@^{__IOSurface=}Q
+ MTLDevice deviceLinearTextureAlignmentBytes Q@:
+ MTLDevice doubleFPConfig Q@:
+ MTLDevice featureProfile Q@:
+@@ -681,7 +682,7 @@ fn every_spi_declaration_matches_the_runtime() {
+ #[test]
+ fn spi_inventory() {
+     let rows = spi();
+-    assert_eq!(rows.len(), 248);
++    assert_eq!(rows.len(), 249);
+     for row in rows {
+         let _ = row_types(&row);
+     }
