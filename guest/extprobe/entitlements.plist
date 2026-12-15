@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?><!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.developer.team-identifier</key>
+	<string>PROBETEAM1</string>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.dev.carryseed.extprobe</string>
+	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>PROBETEAM1.dev.carryseed.extprobe.shared</string>
+	</array>
+</dict>
+</plist>

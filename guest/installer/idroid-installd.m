@@ -231,6 +231,32 @@ static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSStr
   return result;
 }
 
+// libproc (not in the iOS SDK's headers).
+extern int proc_listallpids(void* buffer, int buffersize);
+extern int proc_pidpath(int pid, void* buffer, uint32_t buffersize);
+
+// Ends the processes running from an app's bundle container (the app and its extensions)
+// before the bundle moves, as an iOS install or uninstall does: left running, an updated app
+// would go on with the old build. dir: the container's resolved path.
+static void endBundleProcesses(NSString* dir) {
+  if (!dir.length) return;
+  NSString* prefix = [dir stringByAppendingString:@"/"];
+  static pid_t pids[8192];
+  int n = proc_listallpids(pids, sizeof pids);
+  int ended = 0;
+  for (int i = 0; i < n && i < (int)(sizeof pids / sizeof pids[0]); ++i) {
+    char path[PATH_MAX];
+    if (pids[i] <= 1 || proc_pidpath(pids[i], path, sizeof path) <= 0) continue;
+    NSString* p = @(path);
+    if (([p hasPrefix:prefix] || [[@"/private" stringByAppendingString:p] hasPrefix:prefix]) && kill(pids[i], SIGKILL) == 0)
+      ended++;
+  }
+  if (ended) {
+    NSLog(@"%@: ended %d running process(es) of the app", dir.lastPathComponent, ended);
+    usleep(200000);  // a moment for them to go
+  }
+}
+
 static RegisterBundle const rebuildRegistration = ^BOOL(NSString* ident, NSString* path, BOOL required, NSDictionary* info) {
   LSApplicationWorkspace* ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   NSDate* t0 = [NSDate date];
@@ -353,6 +379,8 @@ static NSString* installEntry(NSString* entry, NSString** name, NSSet* blocked, 
   NSURL* bundle = container(@"MCMAppContainer", bundleID, &err);
   if (!bundle || !container(@"MCMAppDataContainer", bundleID, &err))
     return [NSString stringWithFormat:@"No container for it: %@", err.localizedDescription];
+  char resolvedBundle[PATH_MAX];
+  if (realpath(bundle.path.fileSystemRepresentation, resolvedBundle)) endBundleProcesses(@(resolvedBundle));
   LSApplicationWorkspace* ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   return replaceInstall(entry, bundle.path, bundleID, apps[0], [ws applicationIsInstalled:bundleID],
                         info, rebuildRegistration, report);
@@ -440,6 +468,7 @@ static NSString* uninstallApp(NSString* ident) {
   }
   if (!app) return @"Its bundle container holds no app.";
   if (mkdir(kTransactions.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) return @"No room to set it aside.";
+  endBundleProcesses(dir);
   NSString* from = [dir stringByAppendingPathComponent:app];
   NSString* aside = [kTransactions stringByAppendingPathComponent:
       [@".retired-" stringByAppendingString:NSUUID.UUID.UUIDString]];
