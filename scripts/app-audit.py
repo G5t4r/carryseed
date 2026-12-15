@@ -16,7 +16,9 @@ carryseed-idroid-1; IDROID_AUDIT_WAIT seconds after launching, default 8).
 
 For the Mac's libkrun VM, set CARRYSEED_WEB to its web panel (http://127.0.0.1:PORT, which
 opens apps through POST /api/open) and CARRYSEED_CONSOLE to the VM's console log (ikernel's
-crash lines). "running" is then left unknown: the VM has no `docker exec`.
+crash lines). "running" is then left unknown: the VM has no `docker exec`. With
+CARRYSEED_HOST_LOG set to gpu-host's log (the VM's vm.log), each app also records the host's
+warnings and errors that came while it opened, to compare the GPU backends app by app.
 """
 import json
 import os
@@ -71,6 +73,7 @@ CONTAINER = os.environ.get("CARRYSEED_CONTAINER", "carryseed-idroid-1")
 WAIT = float(os.environ.get("IDROID_AUDIT_WAIT", "8"))
 WEB = os.environ.get("CARRYSEED_WEB")
 CONSOLE = os.environ.get("CARRYSEED_CONSOLE")
+HOST_LOG = os.environ.get("CARRYSEED_HOST_LOG")
 
 
 class Panel:
@@ -145,6 +148,29 @@ def crashes(since, exe):
     return [l for l in text.splitlines() if pat.search(l)][:5]
 
 
+def host_size():
+    try:
+        return os.path.getsize(HOST_LOG) if HOST_LOG else 0
+    except OSError:
+        return 0
+
+
+def host_warnings(since):
+    """gpu-host's distinct WARN/ERROR lines (numbers masked) written since `since`."""
+    if not HOST_LOG:
+        return []
+    with open(HOST_LOG, "rb") as f:
+        f.seek(since)
+        text = f.read().decode("utf-8", "replace")
+    seen = []
+    for line in text.splitlines():
+        if re.search(r"reims-vgpu (WARN|ERROR)|panicked", line):
+            key = re.sub(r"0x[0-9a-f]+|\d+", "N", line)[:160]
+            if key not in seen:
+                seen.append(key)
+    return seen[:8]
+
+
 # SpringBoard's "Turn On Location Services" alert (Location Services are off) stays over
 # every app opened after the one that asked. Its Cancel button sits here.
 ALERT_CANCEL = (0.684, 0.562)
@@ -173,7 +199,8 @@ def audit(out, names):
     p = Panel()
     p.frames.settled(0.3)
     results = []
-    for name, bid, exe in APPS:
+    # Find My's location dialog stays over every app opened after it, so Find My goes last.
+    for name, bid, exe in sorted(APPS, key=lambda a: a[0] == "Find My"):
         if names and name not in names:
             continue
         p.home()
@@ -182,6 +209,7 @@ def audit(out, names):
         time.sleep(1.0)
         since = (console_size() if CONSOLE else
                  time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1)) + "Z")
+        host_since = host_size()
         opened = open_app(bid)
         time.sleep(WAIT)
         alert = alert_up(p.frames.settled(1.0))
@@ -190,26 +218,30 @@ def audit(out, names):
             time.sleep(0.08)
             panel.touch(p.s, 2, *ALERT_CANCEL)
             time.sleep(1.5)
-        names = running()
-        alive = None if names is None else exe[:15] in names
+        procs = running()
+        alive = None if procs is None else exe[:15] in procs
         file = re.sub(r"[^A-Za-z0-9]+", "-", name).strip("-") + ".png"
         px = p.shot(os.path.join(out, file))
         crash = crashes(since, exe)
         r = {"name": name, "bundle": bid, "exe": exe, "opened": opened,
              "running": alive, "crashes": crash,
-             "flat": round(blank(px), 2), "shot": file, "alert": alert}
+             "flat": round(blank(px), 2), "shot": file, "alert": alert,
+             "host_warnings": host_warnings(host_since)}
         results.append(r)
         print(f"{name:18} opened={opened!s:5} running={alive!s:5} "
-              f"flat={r['flat']:.2f} crashes={len(crash)}", flush=True)
+              f"flat={r['flat']:.2f} crashes={len(crash)} host_warnings={len(r['host_warnings'])}",
+              flush=True)
     p.home()
     with open(os.path.join(out, "report.json"), "w") as f:
         json.dump(results, f, indent=1)
     with open(os.path.join(out, "report.md"), "w") as f:
-        f.write("| App | Request sent | Running after %gs | Crash lines | Flat share | Screenshot |\n" % WAIT)
-        f.write("| --- | --- | --- | --- | --- | --- |\n")
+        f.write("| App | Request sent | Running after %gs | Crash lines | Host warnings | Flat share "
+                "| Screenshot |\n" % WAIT)
+        f.write("| --- | --- | --- | --- | --- | --- | --- |\n")
         for r in results:
             f.write(f"| {r['name']} | {'yes' if r['opened'] else 'no'} | "
                     f"{ {True: 'yes', False: 'no', None: '?'}[r['running']]} | {len(r['crashes'])} | "
+                    f"{len(r['host_warnings'])} | "
                     f"{r['flat']} | {r['shot']} |\n")
     return results
 
