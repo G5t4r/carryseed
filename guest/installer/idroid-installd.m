@@ -591,6 +591,10 @@ static void setLocation(const char *args) {
   NSLog(@"location: set (accuracy %.0f m)", accuracy);
 }
 
+// libSystem's request to launchd for a shut down or restart (what halt(8) calls).
+extern int reboot3(uint64_t howto, ...);
+#define RB_HALT 0x08  // <sys/reboot.h> (macOS SDK; not in the iOS SDK): halt, do not reboot
+
 static void openAppByte(char c) {
   static char line[256];
   static size_t len;
@@ -617,6 +621,13 @@ static void openAppByte(char c) {
   }
   if (!strncmp(line, "-location ", 10)) {
     setLocation(line + 10);
+    return;
+  }
+  // "-shutdown": the Mac is quitting. Shut iOS down the way its Power Off does: launchd stops
+  // its jobs and calls reboot(RB_HALT), which ends the system (ikernel), and then the VM.
+  if (!strcmp(line, "-shutdown")) {
+    NSLog(@"shutting down for the host");
+    if (reboot3(RB_HALT) != 0) NSLog(@"reboot3: %s", strerror(errno));
     return;
   }
   if (!strncmp(line, "-uninstall ", 11)) {

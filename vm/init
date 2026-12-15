@@ -23,11 +23,23 @@ shutdown() {
     trap - EXIT
     trap '' TERM INT "$power_signal"
     set +e
+    # First ask iOS to shut down as its Power Off does (idroid-installd, which reads this FIFO
+    # while iOS runs): launchd stops its jobs, then ends the system. Up to 8 seconds; the Mac
+    # app waits 20 for the whole VM.
+    if [ -n "${service:-}" ] && kill -0 "$service" 2>/dev/null && [ -p /data/open-app.fifo ] &&
+        timeout 1 sh -c 'printf -- "-shutdown\n" > /data/open-app.fifo' 2>/dev/null; then
+        log "Shutting iOS down"
+        for _ in $(seq 1 40); do
+            kill -0 "$service" 2>/dev/null || break
+            sleep 0.2
+        done
+        if kill -0 "$service" 2>/dev/null; then log "iOS still running after 8 seconds"; else log "iOS shut down"; fi
+    fi
     log "Stopping guest processes"
     kill -TERM -1
     # Most processes end at once. Give the rest up to 3 seconds, going on as soon as they have
-    # all ended; whatever still runs is killed. (iOS's processes end here as on a crash, not as
-    # at an iOS shutdown: launchd does not shut iOS down on a TERM.)
+    # all ended; whatever still runs is killed. (Whatever iOS left running ends here as on a
+    # crash: launchd does not shut iOS down on a TERM.)
     for _ in $(seq 1 15); do
         others || break
         sleep 0.2

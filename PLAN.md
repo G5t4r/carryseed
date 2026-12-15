@@ -417,9 +417,9 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 兼容性一（0.2.9）：微信 8.0.81 能打开（#1 的 `brk` 没再出现）；QQ（exec 字符串按 XNU 排布）、Goodnotes（`memorystatus_available_memory`）修好；微博、小红书、X、Reddit、Obsidian 等 11 个解密 App 能打开；GPU 回复慢时 vsock 不再卡死所有连接（libkrun 补丁）。
 - [ ] 兼容性二：开源 App 与 Flutter App 的兼容表（上游记录过 Flutter 黑屏，tiann/iDroid#341）；App 扩展（小组件、分享扩展）、App Group 和钥匙串权限。
 - [x] 体验（0.2.9）：多个 IPA 排队安装、显示进度；上传前检查 FairPlay 加密（`LC_ENCRYPTION_INFO` 的 `cryptid`），直接说明"App Store 的加密包无法运行"，不再装完才崩；失败时给出具体原因。
-- [ ] 管理：Mac App 的菜单里列出已装的 App，能卸载，能覆盖更新并保留数据。
-- [ ] 原子安装：安装失败时回滚，不留半装的 App；卸载时同时清掉 LaunchServices 里的记录（借鉴 #1381 的做法）。
-- [ ] iOS 正常关机：`idroid-installd` 加一个关机命令，App 退出时让 launchd 按 iOS 自己的流程停掉服务再调 `reboot()`（ikernel 已支持）。现在关机时 iOS 进程是被 Linux 的 TERM 直接结束的，相当于崩溃（0.2.8 的记录）。装 App 的改进本来就要改 installd，一并做。
+- [x] 管理：Mac App 的菜单里列出已装的 App，能卸载（0.2.9）；覆盖安装即更新，数据容器保留（0.2.10 验证）。
+- [x] 原子安装：安装失败时回滚，不留半装的 App（安装日志 `.install.plist`，上游 #759）；卸载时同时清掉 LaunchServices 里的记录（0.2.9）。
+- [x] iOS 正常关机（0.2.10）：Mac App 退出时，`vm/init` 经 `idroid-installd` 调 `reboot3(RB_HALT)`，launchd 按 iOS 自己的流程停掉服务再 `reboot()`，约 7 秒；超过 8 秒才退回到 Linux 的 TERM/KILL。为此 ikernel 补了 `proc_terminate`（launchd 停服务用的调用，之前未实现，launchd 等不到服务退出）和 `EVFILT_SIGNAL`（libdispatch 的信号源）。
 - 边界不变：只面向未加密的 IPA；解密工具和绕过手段不进仓库。
 
 ### 0.3 Metal 直连
