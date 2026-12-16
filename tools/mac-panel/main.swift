@@ -1451,6 +1451,11 @@ private struct PackagesState: Decodable {
     let safeMode: String?
 }
 
+// A view whose first subview sits at the top, for scrolling lists.
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 // GET /api/tweak-apps (docker/web-panel.py): the apps roothide's tweaks may go into.
 private struct TweakApps: Decodable {
     struct App: Decodable {
@@ -1961,22 +1966,16 @@ private final class Settings: NSObject {
                 rows.addArrangedSubview(box)
                 boxes.append((box, app.bundle))
             }
-            let document = NSView()
-            document.translatesAutoresizingMaskIntoConstraints = false
-            rows.translatesAutoresizingMaskIntoConstraints = false
+            // The list is laid out once at its full height in a flipped view (first row at the
+            // top), and the scroll view only moves it: no constraint ties it to the visible part.
+            let size = rows.fittingSize
+            let document = FlippedView(frame: NSRect(x: 0, y: 0, width: 280, height: size.height + 8))
+            rows.frame = NSRect(x: 4, y: 4, width: 272, height: size.height)
             document.addSubview(rows)
-            NSLayoutConstraint.activate([
-                rows.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 4),
-                rows.topAnchor.constraint(equalTo: document.topAnchor, constant: 4),
-                rows.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -4),
-                document.widthAnchor.constraint(equalToConstant: 280),
-            ])
             let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 320))
             scroll.hasVerticalScroller = true
             scroll.borderType = .bezelBorder
             scroll.documentView = document
-            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor).isActive = true
-            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor).isActive = true
 
             let alert = NSAlert()
             alert.messageText = "Tweaks go into these apps"
