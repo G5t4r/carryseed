@@ -4,3 +4,7 @@ __pycache__/
 .DS_Store
 .env
 docker-compose.override.yml
+/site/node_modules/
+/site/build/
+/site/.docusaurus/
+/site/docs/

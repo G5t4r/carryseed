@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Generates the architecture diagrams under site/diagrams/ (used by README.md and the website).
+# Generates the architecture diagrams under site/static/diagrams/ (used by README.md and the website).
 # Run: python3 tools/gen_diagrams.py
 import os, html
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'site', 'diagrams')
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'site', 'static', 'diagrams')
 SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
 MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 C = dict(violet='#a78bfa', pink='#f472b6', orange='#fb923c', yellow='#facc15',

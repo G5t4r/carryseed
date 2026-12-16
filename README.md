@@ -6,7 +6,13 @@
 </p>
 
 <p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <a href="https://carryseed.com/">Website</a> ·
+  <a href="https://carryseed.com/docs/">Docs</a> ·
+  <a href="https://carryseed.com/blog/">Blog</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="PLAN.md">Plan and roadmap (Chinese)</a> ·
   <a href="KNOWN-ISSUES.md">Known issues</a> ·
@@ -54,10 +60,13 @@ app's window.
   your Mac's keyboard as a hardware keyboard, Home / power / volume buttons, sound through the
   Mac's speakers, and a settings window for the battery level and charging.
 - Install your own unencrypted `.ipa` apps by dropping them on the window.
-- Most of the 49 built-in apps open and work, and the Home Screen has its wallpaper.
+- All 49 built-in apps open, and the Home Screen has its wallpaper.
+- Coming in 0.4 (on `main`, not released yet): the [Sileo](https://getsileo.app/) package
+  manager with rootless Procursus packages, and tweaks loaded into SpringBoard and apps. Both are
+  off until you turn them on in Settings ([user guide](docs/user-guide.md#packages-and-tweaks-sileo)).
 
-Graphics, video playback and recording go through the Mac's GPU and media engines. See
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
+Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
+media engines. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
 
 ## How it differs from the Xcode Simulator
 
@@ -102,7 +111,7 @@ brew install --cask everettjf/tap/carryseed
 **2. Open Carryseed.** The first start downloads the firmware (~11 GB) from Apple's servers and
 sets up iOS, which takes a few minutes; later starts take seconds.
 
-![First run: download the firmware from Apple, prepare it with fwprep, boot to the Home Screen](site/diagrams/first-run.svg)
+![First run: download the firmware from Apple, prepare it with fwprep, boot to the Home Screen](site/static/diagrams/first-run.svg)
 
 The [user guide](docs/user-guide.md) explains each step, the controls, installing apps and what
 to do when something goes wrong. To build the app yourself (Docker is needed for building only),
@@ -116,10 +125,10 @@ it helps others find the project.
 | Version | Goal |
 | --- | --- |
 | 0.1.x | First public release: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
-| **0.2.x** | **The Mac's GPU** (current): iOS draws with Metal and OpenGL ES on the Mac's GPU, video goes through the Mac's VideoToolbox, one libkrun VM on macOS 27. Patch releases also check every built-in app on the GPU and make installing apps better: compatibility, a queue with progress, a clear message for encrypted App Store apps, a list of installed apps with uninstall and update, and a proper iOS shutdown |
-| 0.3 | Metal straight to Metal: iOS's Metal runs on the Mac's Metal with no Vulkan in between, for fewer rendering bugs and shorter first-open pauses ([plan](docs/metal-backend-plan.md)) |
-| 0.4 | Loading plugins into apps, for learning how tweaks work, the roothide way: each app opts in, and apps that do not see a stock iOS |
-| Later | A package manager for roothide packages; ARM Linux and Windows |
+| 0.2.x | The Mac's GPU: iOS draws with Metal and OpenGL ES on the Mac's GPU, video goes through the Mac's VideoToolbox, one libkrun VM on macOS 27; better app installing (a queue with progress, a list of installed apps with uninstall and update) and a proper iOS shutdown |
+| **0.3.x** | **Metal straight to Metal** (current): iOS's Metal runs on the Mac's Metal with no Vulkan in between, so apps open about a quarter sooner and use less CPU; Safari videos play and camera recordings save |
+| 0.4 | Packages and tweaks, the rootless way, both off until you turn them on: the Sileo package manager with Procursus packages (downloaded from their projects when you turn it on), and tweaks loaded into SpringBoard and apps, with a safe mode that names a tweak that crashes |
+| Later | Tweaks the roothide way (each app opts in, and apps that do not see a stock iOS); ARM Linux and Windows |
 
 Details are in section 8 of [PLAN.md](PLAN.md).
 
@@ -127,15 +136,15 @@ Details are in section 8 of [PLAN.md](PLAN.md).
 
 iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel is replaced:
 
-![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's GPU and shows the screen in the app's window](site/diagrams/architecture.svg)
+![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's GPU and shows the screen in the app's window](site/static/diagrams/architecture.svg)
 
 - **`ikernel` plays XNU.** Every system call iOS makes is intercepted via Linux `seccomp` and
   answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
 - **Real processes.** Each iOS process is a Linux process in the VM, sharing kernel
   state through shared memory.
 - **Metal on the Mac's GPU.** iOS's Metal driver hands its work to `ikernel`, which passes it
-  over vsock to `gpu-host` on the Mac. `gpu-host` (`reims-vgpu`) runs those calls on the Mac's
-  own Metal and draws the screen straight into the app's window. OpenGL ES runs on top of Metal, and video
+  over vsock to `gpu-host` on the Mac. `gpu-host` runs those calls on the Mac's own Metal, with
+  no translation in between, and draws the screen straight into the app's window. OpenGL ES runs on top of Metal, and video
   goes through the Mac's VideoToolbox.
 - **Hardware described, not emulated.** The display, touch, keys, speaker and battery are
   exposed to iOS as its own devices and connected to the Mac over local links.
@@ -143,16 +152,21 @@ iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel 
   framework; its RAM is shared memory that `gpu-host` maps too, and its network goes through
   gvproxy.
 
-![One system call, step by step: svc #0x80, trapped by seccomp, answered by ikernel, result back in the registers](site/diagrams/system-call.svg)
+![One system call, step by step: svc #0x80, trapped by seccomp, answered by ikernel, result back in the registers](site/static/diagrams/system-call.svg)
 
 For details see [docs/architecture.md](docs/architecture.md) (iDroid's, which Carryseed shares)
 and [docs/mac-gpu.md](docs/mac-gpu.md) for the VM and the GPU path on the Mac.
 
 ## Documentation
 
+The documentation is also on the website, at [carryseed.com/docs](https://carryseed.com/docs/),
+built from these files.
+
 | Document | Contents |
 | --- | --- |
 | [docs/user-guide.md](docs/user-guide.md) | Setting up and using Carryseed |
+| [docs/vm.md](docs/vm.md) | Building Carryseed.app yourself |
+| [docs/mac-gpu.md](docs/mac-gpu.md) | The VM and the GPU path on the Mac |
 | [PLAN.md](PLAN.md) | Carryseed's design on the Mac, measurements, milestones and roadmap (Chinese) |
 | [tools/mac-panel/README.md](tools/mac-panel/README.md) | The Mac app: building, controls, battery settings |
 | [docs/building.md](docs/building.md) | Building from source and host-side firmware setup |

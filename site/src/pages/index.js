@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import React, { useState } from 'react';
+import Link from '@docusaurus/Link';
+import Layout from '@theme/Layout';
+import CodeBlock from '@theme/CodeBlock';
+import videos from '@site/src/data/videos';
+import styles from './index.module.css';
+
+const github = 'https://github.com/everettjf/carryseed';
+
+// A YouTube video that loads only when played: until then, its thumbnail and no YouTube request.
+function Video({ id, title }) {
+  const [playing, setPlaying] = useState(false);
+  return (
+    <figure className={styles.video}>
+      <div className={styles.frame}>
+        {playing ? (
+          <iframe
+            src={`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`}
+            title={title}
+            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+            allowFullScreen
+          />
+        ) : (
+          <button type="button" className={styles.poster} onClick={() => setPlaying(true)} aria-label={`Play: ${title}`}>
+            <img src={`https://i.ytimg.com/vi/${id}/hqdefault.jpg`} alt="" loading="lazy" />
+            <span className={styles.play} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+      <figcaption>{title}</figcaption>
+    </figure>
+  );
+}
+
+function Videos() {
+  if (videos.length === 0) return null;
+  const [first, ...rest] = videos;
+  return (
+    <section className={styles.section} id="videos">
+      <h2>See it run</h2>
+      <Video {...first} />
+      {rest.length > 0 && (
+        <div className={styles.videoGrid}>
+          {rest.map((v) => (
+            <Video key={v.id} {...v} />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const features = [
+  {
+    title: 'The real iPhone firmware',
+    text: 'SpringBoard, the Lock Screen, system daemons and all 49 built-in apps, from Apple’s unmodified iOS 27.2.1, running natively on Apple Silicon.',
+  },
+  {
+    title: 'On your Mac’s GPU',
+    text: 'iOS’s Metal runs on the Mac’s own Metal with nothing in between. Video plays and records through the Mac’s media engines.',
+  },
+  {
+    title: 'Your own apps',
+    text: 'Drop an unencrypted .ipa on the window to install it. A Mac window with touch, pinch, keyboard, buttons and sound.',
+  },
+  {
+    title: 'An ordinary app',
+    text: 'Signed and notarized. No SIP changes, no kernel extensions, no administrator password: iOS runs in a small VM on Apple’s Hypervisor framework.',
+  },
+];
+
+const compare = [
+  ['', 'Carryseed', 'Xcode Simulator', 'vphone-cli'],
+  ['Runs', 'iPhone firmware binaries', 'iOS built for macOS', 'the whole iPhone, its kernel too'],
+  ['Installs iPhone .ipa builds', 'Yes', 'No, Simulator builds', 'Yes'],
+  ['Mac protections (SIP, AMFI)', 'Stay on', 'Stay on', 'Loosened'],
+  ['Kernel', 'Clean-room stand-in for XNU', 'macOS', 'Apple’s iOS kernel'],
+];
+
+const roadmap = [
+  ['0.1.x', 'iOS boots on the Mac, the built-in apps work, your own .ipa apps install.'],
+  ['0.2.x', 'The Mac’s GPU: Metal and OpenGL ES on the Mac’s GPU, video through VideoToolbox; app installing with a queue, uninstall and update.'],
+  ['0.3.x', 'Metal straight to Metal (current): apps open about a quarter sooner and use less CPU; Safari videos play, camera recordings save.', true],
+  ['0.4', 'Packages and tweaks the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.'],
+  ['Later', 'Tweaks the roothide way; ARM Linux and Windows.'],
+];
+
+export default function Home() {
+  return (
+    <Layout description="Run unmodified iOS user space on an Apple Silicon Mac without CPU emulation.">
+      <header className={styles.hero}>
+        <div className={styles.container}>
+          <h1 className={styles.title}>
+            <img src="/favicon.svg" alt="" />
+            Carryseed
+          </h1>
+          <p className={styles.tagline}>
+            Run the user space of an unmodified iOS on an Apple Silicon Mac. No CPU emulation.
+          </p>
+          <div className={styles.actions}>
+            <Link className="button button--primary button--lg" href={`${github}/releases/latest`}>
+              Download for Mac
+            </Link>
+            <Link className="button button--secondary button--outline button--lg" to="/docs/">
+              Read the guide
+            </Link>
+            <Link className={styles.star} href={github}>
+              ★ Star on GitHub
+            </Link>
+          </div>
+          <div className={styles.install}>
+            <CodeBlock language="bash">brew install --cask everettjf/tap/carryseed</CodeBlock>
+            <p>
+              macOS 27 or later on Apple Silicon, 16 GB of memory recommended, about 40 GB of free disk. The first start
+              downloads about 11 GB of firmware directly from Apple; later starts take seconds.
+            </p>
+          </div>
+        </div>
+      </header>
+      <main className={styles.container}>
+        <Videos />
+        <section className={styles.section}>
+          <div className={styles.features}>
+            {features.map((f) => (
+              <div key={f.title} className={styles.feature}>
+                <h3>{f.title}</h3>
+                <p>{f.text}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+        <section className={styles.section} id="how-it-works">
+          <h2>How it works</h2>
+          <p>
+            iPhones and Apple Silicon Macs share the arm64 architecture, so iOS code runs directly on your Mac’s CPU and
+            only the kernel is replaced. Carryseed’s <code>ikernel</code> plays XNU inside a small Linux VM that ships in
+            the app: every system call iOS makes is trapped and answered there. iOS’s Metal calls go over vsock to{' '}
+            <code>gpu-host</code> on the Mac, which runs them on the Mac’s own Metal and draws straight into the window.{' '}
+            <Link to="/docs/architecture/">More in the docs</Link>.
+          </p>
+          <img
+            className={styles.diagram}
+            src="/diagrams/architecture.svg"
+            width="1200"
+            height="760"
+            loading="lazy"
+            alt="Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. Their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac’s own Metal and shows the screen in the app’s window."
+          />
+        </section>
+        <section className={styles.section} id="compare">
+          <h2>How it compares</h2>
+          <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead>
+                <tr>
+                  {compare[0].map((h, i) => (
+                    <th key={i} scope="col">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {compare.slice(1).map(([row, ...cells]) => (
+                  <tr key={row}>
+                    <th scope="row">{row}</th>
+                    {cells.map((c, i) => (
+                      <td key={i}>{c}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className={styles.note}>
+            App Store apps are encrypted, so they don’t run. For day-to-day app development, the Simulator is still the
+            better tool.
+          </p>
+        </section>
+        <section className={styles.section} id="roadmap">
+          <h2>Roadmap</h2>
+          <ol className={styles.roadmap}>
+            {roadmap.map(([v, text, current]) => (
+              <li key={v} className={current ? styles.current : undefined}>
+                <strong>{v}</strong>
+                <span>{text}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+        <section className={styles.section} id="thanks">
+          <h2>Thanks to iDroid</h2>
+          <p>
+            Carryseed is an independent fork of <Link href="https://github.com/tiann/iDroid">iDroid</Link> by tiann and
+            contributors, who built <code>ikernel</code>, <code>fwprep</code> and the Linux service Carryseed runs on.
+            Bringing it to the Mac meant changes too large to go back upstream, so please{' '}
+            <Link href={`${github}/issues`}>report Carryseed problems to Carryseed</Link>. Questions and ideas are welcome
+            on <Link href="https://t.me/carryseed">Telegram</Link> and{' '}
+            <Link href="https://discord.gg/qBrwsf8aF3">Discord</Link>.
+          </p>
+        </section>
+      </main>
+    </Layout>
+  );
+}

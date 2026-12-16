@@ -1,4 +1,5 @@
-# Publishes site/ (static, no build) to GitHub Pages whenever it changes on main.
+# Builds the Docusaurus site in site/ and publishes it to GitHub Pages whenever it, or a document
+# it is built from (docs/, README-level documents), changes on main.
 # Set the Pages source to "GitHub Actions" with the custom domain carryseed.com.
 # Project URL: https://carryseed.com/
 name: Site
@@ -6,7 +7,15 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/site.yml']
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - 'KNOWN-ISSUES.md'
+      - 'CONTRIBUTING.md'
+      - 'TRADEMARKS.md'
+      - 'tools/mac-panel/README.md'
+      - 'tests/abi/README.md'
+      - '.github/workflows/site.yml'
   workflow_dispatch:
 
 permissions:
@@ -26,9 +35,18 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+        working-directory: site
+      - run: npm run build
+        working-directory: site
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: site/build
       - id: deployment
         uses: actions/deploy-pages@v5

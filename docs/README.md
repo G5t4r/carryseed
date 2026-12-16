@@ -1,8 +1,19 @@
 # Carryseed documentation
 
 Developer and technical documentation for Carryseed, a fork of [iDroid](https://github.com/tiann/iDroid).
-To set up and use Carryseed on a Mac, read the [user guide](user-guide.md). The documents below
-come from iDroid and describe the Android design Carryseed inherits.
+To set up and use Carryseed on a Mac, read the [user guide](user-guide.md). These files are also
+published at [carryseed.com/docs](https://carryseed.com/docs/).
+
+## Carryseed on the Mac
+
+- [User guide](user-guide.md): installing, the controls, installing apps, packages and tweaks, and
+  what to do when something goes wrong.
+- [Build Carryseed for Apple silicon](vm.md): building Carryseed.app yourself.
+- [A Metal device for iOS on the Mac](mac-gpu.md): the VM and the GPU path on the Mac.
+- [The Metal backend](metal-backend-plan.md): how iOS's Metal came to run on the Mac's Metal (0.3).
+
+The documents below come from iDroid. `ikernel`, `fwprep` and the guest helpers work as they
+describe; their parts about the Android app do not apply to Carryseed.
 
 ## Documents
 
@@ -20,6 +31,7 @@ come from iDroid and describe the Android design Carryseed inherits.
 ## Top-level project files
 
 - [README.md](../README.md) — user-facing overview, demo, requirements, and quick start.
+  [README.zh-CN.md](../README.zh-CN.md) is its Simplified Chinese version.
 - [AGENTS.md](../AGENTS.md) — concise entry point and progressive-disclosure guide for
   coding agents.
 - [KNOWN-ISSUES.md](../KNOWN-ISSUES.md) — known user-facing issues, device requirements, and

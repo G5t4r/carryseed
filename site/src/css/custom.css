@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Carryseed's colors: a deep green on paper, a seed orange, as on the app's icon. */
+:root {
+  --ifm-color-primary: #006959;
+  --ifm-color-primary-dark: #005f50;
+  --ifm-color-primary-darker: #00594c;
+  --ifm-color-primary-darkest: #00493e;
+  --ifm-color-primary-light: #007362;
+  --ifm-color-primary-lighter: #007966;
+  --ifm-color-primary-lightest: #008974;
+  --ifm-background-color: #faf9f2;
+  --ifm-navbar-background-color: #faf9f2;
+  --ifm-font-color-base: #172f29;
+  --ifm-code-font-size: 92%;
+  --ifm-footer-background-color: #152e28;
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #89e2c0;
+  --ifm-color-primary-dark: #6ddbb2;
+  --ifm-color-primary-darker: #5fd7aa;
+  --ifm-color-primary-darkest: #36cb93;
+  --ifm-color-primary-light: #a5e9ce;
+  --ifm-color-primary-lighter: #b3edd6;
+  --ifm-color-primary-lightest: #dcf7ec;
+  --ifm-background-color: #101c19;
+  --ifm-navbar-background-color: #101c19;
+  --ifm-font-color-base: #ebf1e8;
+  --ifm-footer-background-color: #0b1512;
+}
+
+.footer--dark {
+  --ifm-footer-link-color: #c9ded4;
+}

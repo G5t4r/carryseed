@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
   <!-- Carryseed's icon: a seed putting out two leaves. tools/mac-panel/build.sh renders it into
-       the app's icon; site/favicon.svg is a copy. -->
+       the app's icon; site/static/favicon.svg is a copy. -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#34A86A"/>

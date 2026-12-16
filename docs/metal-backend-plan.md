@@ -1,6 +1,6 @@
 # Plan: a Metal backend for the Mac GPU (0.3)
 
-Status: planned for 0.3 (PLAN.md, section 8), not started; developed on a branch alongside the 0.2.x patch releases.
+Status: done. Shipped in 0.3.0 beside the Vulkan path; since 0.3.1 it is the only path. This page keeps the plan and what we found on the way.
 
 ## Why
 
