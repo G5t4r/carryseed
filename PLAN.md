@@ -234,7 +234,9 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 ---
 
-## 5. Phase 2：GPU 加速（待调研，未立项）
+## 5. Phase 2：GPU 加速（已完成：路线 A，见第 8 节 0.2.x 与 0.3）
+
+> 2026-12-14 选定路线 A：保留 Linux VM，换成 libkrun（Hypervisor.framework），客体内存与 `gpu-host` 共享；0.2 经 Vulkan，0.3 起直接调 Mac 的 Metal。本节保留当时的调研记录。
 
 ### 5.1 Mac 的 GPU 很强，为什么用不上
 
@@ -338,7 +340,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
   - 声音：点铃声后 `mac-panel` 先后打印 `Audio … playing 48000 Hz, 2 channels` 和 `Audio output: the output device is pulling sound`，即 Mac 默认输出设备（Mac mini Speakers）的渲染线程取到了非静音采样。扬声器实际出声已由人耳确认（2026-12-13）。
 - [x] **M4 实测**（2026-12-13）：第 4 节已补上启动时间、界面帧率、面板链路吞吐和 `net_dgram_write` 开销的实测数字。
 - [x] **M4 之后的补充**（2026-12-13）：`mac-panel` 标题栏的设备按键与捏合开关；电池电量可设（容器上报、`/api/battery`、网页面板控件、`mac-panel` 设置窗口），实测状态栏图标随设置变化。
-- [ ] **M5 GPU 调研**：按 5.5 的顺序完成三项调研，在路线 A 与 B 之间给出选择，或明确结论为不可行。第一项（读 `reims-vgpu` 源码）提前到现在做，见第 8 节。
+- [x] **M5 GPU 调研**（2026-12-14）：选路线 A（Linux VM 加共享内存），0.2.0 用 Mac 的 GPU，0.3.0 改为 Metal 直连，见第 8 节。
 
 发布相关的事项归入第 8 节的 0.1.0。
 
@@ -348,7 +350,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 M1–M4 完成后的方向（2026-12-13 定）。
 
-**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定，12-15 调整）：装 App 的改进并入 0.2.x，按 patch 版本陆续发布；0.3 Metal 直连，0.4 插件加载（roothide 方式）；包管理再往后。0.3 工作量最大，在分支上与 0.2.x 并行推进。
+**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定，12-15 调整）：装 App 的改进并入 0.2.x，按 patch 版本陆续发布；0.3 Metal 直连；0.4 包管理与插件注入，照上游 #2113 用 rootless 方式（原定的 roothide 方式往后放）。三者都已发布（2026-12-15）；0.4 之后的版本待定，候选见「下一版本（待定）」。
 
 顺序：
 
@@ -395,9 +397,10 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 完成 0.3 节其余的改名与合规项：介绍本项目的文档用 Carryseed，沿用的 iDroid 文档在开头注明。
 - [x] 把开发分支合入 `main`，打标签 `v0.1.0`，在 GitHub 上建 Release，写明对应源码（2026-12-13 发布：https://github.com/everettjf/carryseed/releases/tag/v0.1.0）。
 - [x] 一份面向使用者的上手说明（[docs/user-guide.md](docs/user-guide.md)）：装容器运行时、`docker compose up --build`、构建并打开 `mac-panel`。
-- [ ] 注册 GitHub 组织与域名、商标检索：不阻塞 0.1.0。
+- [x] 域名：carryseed.com（项目网站，`site/`）。
+- [ ] 注册 GitHub 组织、商标检索：不阻塞 0.1.0。
 
-### 0.2.x 用 Mac 的 GPU（当前）
+### 0.2.x 用 Mac 的 GPU
 
 2026-12-14 调整方向：只做 Mac、只走 GPU，一条路线。去掉 VZ 虚拟机、Docker 外部模式、lavapipe、QEMU 和 Android，也不再保留 CPU 渲染回退；要求 macOS 27 及以上（0.2.1）。架构见 [docs/mac-gpu.md](docs/mac-gpu.md) 与 README 的架构图。
 
@@ -436,7 +439,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] Safari 网页里播放视频几秒后 backboardd 自己 abort、主屏幕重启（0.3.1）：Core Animation 在 IOKit 里找到为 cameracaptured 放的设备缩放器（AppleM2ScalerCSCDriver），把缩放的视频帧交给它，打不开就 abort。ikernel 现在只让被告知是真机的程序（cameracaptured）看到它。
 - 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
 
-### 0.4 Sileo 包管理与插件注入（rootless，照 iDroid#2113；0.4.0 于 2026-12-15 发布）
+### 0.4 Sileo 包管理与插件注入（当前；rootless，照 iDroid#2113；0.4.0 于 2026-12-15 发布）
 
 2026-12-15 定：照上游 [tiann/iDroid#2113](https://github.com/tiann/iDroid/pull/2113)（#1381 的后续，未合并）的 rootless 方式做，包管理和插件注入都在 0.4，原定的 roothide 方式往后放。两个开关，都默认关闭：先开 Sileo（包管理），再单独开插件注入；安全启动时都跳过。关掉开关下次冷启动生效，已装的包和图标保留。
 
@@ -457,6 +460,14 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 回归（开关默认关）：49 个系统 App 都打开、无崩溃；Reddit、Runestone、Obsidian、X 四个 IPA 装上并打开。NewTerm 3 beta 能开 zsh（#2113 里的 `Exec format error` 这里没有）。
 - [x] 另修：ikernel 加 `kern.ngroups`（16，与 XNU 一致，新 ABI 测试 `tests/abi/ngroups.c`）。Darwin 的 `sysconf(_SC_NGROUPS_MAX)` 读它，apt 降权到 `_apt` 前用它分配组列表，之前 sysctl 失败让 apt 崩溃（`std::bad_alloc`）；Sileo 传 `APT::Sandbox::User=root` 所以没碰到，命令行 apt 会。fwprep 写 `/var/jb/etc/zshenv`（没有包拥有它，用户改过的不动）：App 继承的 PATH 没有 `/var/jb`，zsh 首次设置脚本先于 zprofile 运行，找不到 `rm`。
 - [x] DNS：`idroid-dns` 之前对 A 以外的问题一律答「没有记录」（存在的 SRV、TXT、MX 也查不到，不存在的名字也不报 NXDOMAIN）。现在 ikernel 加 `net.idroid.dnsquery`，把原样的查询发给 VM 的 DNS 服务器、原样带回回答；AAAA、SVCB、HTTPS 仍答空（guest 没有 IPv6 和 QUIC）。实测 jabber.org 的 SRV、google.com 的 TXT、gmail.com 的 MX 都能查到，不存在的名字回 NXDOMAIN，经 mDNSResponder 的 `DNSServiceQueryRecord` 也拿到真实 SRV。
+
+### 下一版本（待定）
+
+0.4 之后的版本号与内容还没定。候选：
+
+- **roothide 方式**（见下）：插件按 App 开启，没开启的 App 看到原厂系统。
+- **硬件补齐**：相机录制稳定、定位、运动传感器（0.0.2 与 0.2.x 的余项）。
+- **ARM Linux 窗口端**（见「之后的平台」）。
 
 ### 之后（待定）：roothide 方式
 
