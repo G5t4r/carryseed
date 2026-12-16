@@ -37,6 +37,7 @@ the phone screen automatically. Later starts reuse the prepared system.
 | Click on a screen that is off | Wake it, as the side button does |
 | Command-Up / Command-Down | Volume (the level shows at the left edge) |
 | Command-O | Install an app |
+| Command-Left / Command-Right, or Device > Rotate Left / Right | Turn the phone: apps with a landscape layout turn with it |
 | Command-comma | Settings (battery level and charging) |
 
 The toolbar has the same commands. iOS starts at its Lock Screen: swipe up from the bottom to

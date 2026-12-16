@@ -1016,6 +1016,22 @@ private final class PanelView: NSView {
         }
     }
     var panelSize: CGSize = .zero
+    // Quarter turns of the phone (MotionSensors.setTurn): 1 turned left, -1 turned right. The
+    // picture turns with it; gestures are kept as the window has them and turned into the
+    // panel's own coordinates as they are sent.
+    var turn = 0 {
+        didSet { needsLayout = true }
+    }
+    var displaySize: CGSize { turn == 0 ? panelSize : CGSize(width: panelSize.height, height: panelSize.width) }
+
+    // A point of the window's picture (0...1, from its top left) on the panel.
+    private func toPanel(_ p: CGPoint) -> CGPoint {
+        switch turn {
+        case 1: return CGPoint(x: 1 - p.y, y: p.x)
+        case -1: return CGPoint(x: p.y, y: 1 - p.x)
+        default: return p
+        }
+    }
     let installStatus = Banner()
     let confirmation = Banner()
     let hud = Banner()
@@ -1109,8 +1125,12 @@ private final class PanelView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let rect = panelSize == .zero ? bounds : AVMakeRect(aspectRatio: panelSize, insideRect: bounds)
-        screenLayer.frame = rect
+        let rect = panelSize == .zero ? bounds : AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
+        // The panel's picture upright in its own bounds, turned about the rect's center.
+        screenLayer.setAffineTransform(.identity)
+        screenLayer.bounds = CGRect(origin: .zero, size: turn == 0 ? rect.size : CGSize(width: rect.height, height: rect.width))
+        screenLayer.position = CGPoint(x: rect.midX, y: rect.midY)
+        screenLayer.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(turn) * .pi / 2))
         screenLayer.cornerRadius = min(rect.width, rect.height) * 0.12
         placeHostLayer()
         CATransaction.commit()
@@ -1351,7 +1371,7 @@ private final class PanelView: NSView {
             swipe = touch
         }
         guard var touch = swipe, touch.session == session else { return }
-        let rect = AVMakeRect(aspectRatio: panelSize, insideRect: bounds)
+        let rect = AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
         guard rect.width > 0, rect.height > 0 else { return }
         // The deltas follow the Mac's scroll direction setting, so the content moves as it
         // would in a Mac app.
@@ -1396,7 +1416,7 @@ private final class PanelView: NSView {
 
     private func position(_ event: NSEvent, clamp: Bool) -> CGPoint? {
         guard panelSize.width > 0, panelSize.height > 0 else { return nil }
-        let rect = AVMakeRect(aspectRatio: panelSize, insideRect: bounds)
+        let rect = AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
         guard rect.width > 0, rect.height > 0 else { return nil }
         let point = convert(event.locationInWindow, from: nil)
         if !clamp && !rect.contains(point) { return nil }
@@ -1410,7 +1430,8 @@ private final class PanelView: NSView {
         // one a touch happened when it arrived, and each is sent as its event comes.
         var packet = Data(capacity: gesture.pinch ? 40 : 20)
         func appendContact(_ finger: UInt32, x: CGFloat, y: CGFloat) {
-            packet.append(inputRecord(touchMagic, finger, phase, Float(x).bitPattern, Float(y).bitPattern))
+            let p = toPanel(CGPoint(x: x, y: y))
+            packet.append(inputRecord(touchMagic, finger, phase, Float(p.x).bitPattern, Float(p.y).bitPattern))
         }
         appendContact(1, x: gesture.point.x, y: gesture.point.y)
         if let second = gesture.second {
@@ -2795,9 +2816,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             if size != view.panelSize {
                 view.panelSize = size
                 view.needsLayout = true
-                window.contentAspectRatio = size
-                window.contentMinSize = CGSize(width: 300, height: 300 * size.height / size.width)
-                resizeWindow(width: view.bounds.width)
+                fitWindowToPicture(width: view.bounds.width)
             }
             latestImage = image
         }
@@ -2846,7 +2865,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     @objc private func zoomDisplay(_ sender: NSMenuItem) {
-        let actual = view.panelSize == .zero ? 390 : view.panelSize.width / 3
+        let actual = view.panelSize == .zero ? 390 : view.displaySize.width / 3
         resizeWindow(width: sender.tag == 0 ? actual : view.bounds.width * (sender.tag > 0 ? 1.1 : 1/1.1))
     }
 
@@ -2865,8 +2884,47 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
+    // The window's shape is the picture's, upright or turned.
+    private func fitWindowToPicture(width: CGFloat) {
+        let size = view.displaySize
+        guard size.width > 0, size.height > 0 else { return }
+        window.contentAspectRatio = size
+        window.contentMinSize = CGSize(width: 300, height: 300 * size.height / size.width)
+        resizeWindow(width: width)
+    }
+
+    // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
+    // iOS turns the app if it has a landscape layout; the window turns the picture either way.
+    @objc private func rotateDevice(_ sender: NSMenuItem) {
+        let turn = max(-1, min(1, view.turn + sender.tag))
+        guard turn != view.turn else { return }
+        // The picture keeps its scale: points of the window a pixel of the panel.
+        let before = view.displaySize
+        let scale = before.width > 0 ? view.bounds.width / before.width : 1.0 / 3
+        view.turn = turn
+        panel.motion.setTurn(turn)
+        fitWindowToPicture(width: view.displaySize.width * scale)
+    }
+
+    // A picture as it is seen in the window, turned as the phone is.
+    private func turnedImage(_ image: CGImage) -> CGImage {
+        guard view.turn != 0 else { return image }
+        let w = image.height, h = image.width
+        guard let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                          | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return image }
+        // Turned left, the picture's top goes to the left: counterclockwise.
+        context.translateBy(x: CGFloat(w) / 2, y: CGFloat(h) / 2)
+        context.rotate(by: CGFloat(view.turn) * .pi / 2)
+        context.draw(image, in: CGRect(x: -CGFloat(image.width) / 2, y: -CGFloat(image.height) / 2,
+                                       width: CGFloat(image.width), height: CGFloat(image.height)))
+        return context.makeImage() ?? image
+    }
+
     @objc private func screenshot() {
-        guard let image = latestImage, !wasDark else {
+        guard let latest = latestImage, !wasDark else {
             confirm("No frame available")
             return
         }
@@ -2874,6 +2932,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         date.locale = Locale(identifier: "en_US_POSIX")
         date.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss.SSS"
         let name = "Carryseed Screenshot \(date.string(from: Date())).png"
+        let image = turnedImage(latest)
         Task {
             do {
                 try await Task.detached(priority: .userInitiated) {
@@ -3255,6 +3314,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                                    keyEquivalent: "")
         pinchItem?.target = self
         device.addItem(.separator())
+        for (title, key, tag) in [("Rotate Left", "\u{f702}", 1), ("Rotate Right", "\u{f703}", -1)] {
+            let item = device.addItem(withTitle: title, action: #selector(rotateDevice(_:)), keyEquivalent: key)
+            item.target = self
+            item.tag = tag
+            item.image = NSImage(systemSymbolName: tag > 0 ? "rotate.left" : "rotate.right", accessibilityDescription: title)
+        }
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(restartSpringBoard),
                        keyEquivalent: "").target = self
         device.addItem(.separator())

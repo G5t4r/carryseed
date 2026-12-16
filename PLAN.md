@@ -504,9 +504,12 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 #### 0.6 硬件与系统接口
 
-- [ ] 运动：Mac 没有陀螺仪，Settings > Device 设倾斜角度，或给一个「摇一摇」。
-- [ ] 蓝牙、NFC、蜂窝：逐项明确标为不支持，App 不卡在等待上。
-- [ ] 缺的系统调用和 IOKit 接口：跑一遍 `--log missing` 统计，按出现频率补。
+- [x] 转屏：Device > Rotate Left / Right（⌘← / ⌘→）。iOS 收到方向（copyEvent 答当前方向，移植自上游 f2adafd），有横屏布局的 App 跟着转；窗口转画面、触摸和截图跟着转，画面比例不变。
+- [ ] 摇一摇：没有 App 为摇一摇打开加速度计，iOS 走的是协处理器的手势事件，格式不公开；先不做。
+- [x] 内存回收：记下 runningboardd 给每个进程的 jetsam 优先级；内存不到 20% 先回收空闲档（挂起的 App 和它的 WebKit 进程），不到 12% 再回收后台 App 和扩展。以前连开几十个 App 后内存耗尽，Safari 打不开网页。
+- [x] Network.framework 常用的 socket 选项：SO_NREAD、SO_NWRITE、TCP keepalive、TCP_NOTSENT_LOWAT、TCP_CONNECTION_INFO 等，按这台 Mac 的 XNU 实现（ABI 测试 netopt）。
+- [x] 蓝牙、NFC、蜂窝：48 个系统 App 摸底，没有卡在等待上的（Remote 提示开 Wi-Fi，电话提示插 SIM，都是正常提示）。
+- [ ] 缺的系统调用和 IOKit 接口：`--log missing` 摸底已跑；其余高频项都是不影响使用的查询。
 
 #### 0.7 手机里的 Skydive：AI 替你操作 iOS（2026-12-16 定）
 

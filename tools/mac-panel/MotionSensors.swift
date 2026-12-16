@@ -11,6 +11,11 @@ final class MotionSensors {
     private var orientationOn = false
     private var attitude = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
     private var heading: Float = 0
+    // Quarter turns from portrait: 1 turned left (its top to the left, UIDeviceOrientation
+    // landscape left), -1 turned right. `turned` once it has been away from portrait.
+    private var turn = 0
+    private var turned = false
+    private var orientationSend: ((Data) -> Void)?
 
     // Held a little up from flat, top edge raised, as a phone is in the hand: flat on its back it
     // has no portrait or landscape, and the Camera app then takes its photos as landscape.
@@ -29,14 +34,46 @@ final class MotionSensors {
               * simd_quatf(angle: pitch * radians, axis: [1, 0, 0])
               * simd_quatf(angle: roll * radians, axis: [0, 1, 0])
         queue.async {
-            self.attitude = q.normalized
+            self.held = q.normalized
+            self.attitude = self.turned(self.held)
             self.heading = Float(((heading % 360) + 360) % 360)
+        }
+    }
+
+    private var held = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+
+    // The phone as held, then turned about the axis out of its screen.
+    private func turned(_ q: simd_quatf) -> simd_quatf {
+        (q * simd_quatf(angle: Float(turn) * .pi / 2, axis: [0, 0, 1])).normalized
+    }
+
+    // Turns the phone: its orientation goes to iOS at once when iOS listens for it.
+    func setTurn(_ quarterTurns: Int) {
+        queue.async { [self] in
+            turn = quarterTurns
+            if quarterTurns != 0 { turned = true }
+            attitude = turned(held)
+            // Orientation is an event, not a stream: iOS gives it no rate, so it goes on any
+            // link that has asked for a sensor.
+            orientationSend?(sample(5))
+        }
+    }
+
+    // UIDeviceOrientation: 1 portrait, 3 landscape left, 4 landscape right, 5 face up. Held
+    // a little up from flat, the phone says face up until it is first turned; then portrait,
+    // so that turning it back turns the apps back.
+    private var orientation: Float {
+        switch turn {
+        case 1: return 3
+        case -1: return 4
+        default: return turned ? 1 : 5
         }
     }
 
     func rate(sensor: UInt32, intervalUs: UInt32, send: @escaping (Data) -> Void) {
         guard (1...7).contains(sensor) else { return }
         queue.async { [self] in
+            orientationSend = send
             if sensor == 5 {
                 let enabled = intervalUs != 0
                 if enabled && !self.orientationOn { send(self.sample(sensor)) }
@@ -62,6 +99,7 @@ final class MotionSensors {
             for timer in timers.values { timer.cancel() }
             timers.removeAll()
             orientationOn = false
+            orientationSend = nil
         }
     }
 
@@ -78,8 +116,9 @@ final class MotionSensors {
                                      q.z.bitPattern, q.w.bitPattern)  // IDDM
             packet.append(Data(count: 28))  // rotation rate, user acceleration, reserved
             return packet
+        case 5: v = [orientation, 0, 0]
         case 6, 7: v = [heading, 5, 0]  // the coprocessor's compass: degrees from magnetic north, accuracy
-        default: v = [5, 0, 0]  // face up
+        default: v = .zero
         }
         return inputRecord(0x4e534449, sensor, v.x.bitPattern, v.y.bitPattern, v.z.bitPattern)  // IDSN
     }
