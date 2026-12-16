@@ -48,11 +48,12 @@ level of the sound you hear. iOS takes the Mac's time zone from the Mac app.
 iOS has no GPS here; the Mac app gives it a position. Choose it in Settings > Device > Location
 (or Device > Location):
 
-- **This Mac's Location** (the default): macOS asks once whether Carryseed may use your
+- **Custom** (the default): iOS is at Waikiki, Honolulu, until you choose a place on Apple's map
+  (Choose on Map…: click the map, drag the pin, or search for a place) or type a latitude and
+  longitude. Carryseed reads nothing of where you are, so macOS asks nothing.
+- **This Mac's Location**: macOS asks, when you choose it, whether Carryseed may use your
   location. If you decline, allow it later in System Settings > Privacy & Security > Location
   Services.
-- **Custom**: choose a place on Apple's map (Choose on Map…: click the map, drag the pin, or
-  search for a place), or type a latitude and longitude.
 - **None**: iOS gets no position.
 
 Each iOS app still asks for permission the first time, as on a phone.

@@ -680,7 +680,7 @@ private final class SetupView: NSView {
         Device(name: "Apple Watch", symbol: "applewatch"),
     ]
     private enum State: Equatable {
-        case ready, starting, setup(Int), unresponsive
+        case ready, starting, stopping, setup(Int), unresponsive
     }
     private var start: (() -> Void)?
 
@@ -793,6 +793,9 @@ private final class SetupView: NSView {
     // the line, and the button to the progress: "Starting iOS…", and the setup's steps where
     // this is the first start (or Linux failed).
     private func render(_ newState: State) {
+        // While Linux shuts down (quitting, or Restart iOS) the screen goes too: say so, not
+        // "Starting iOS…".
+        let newState = newState != .ready && GuestVM.shared.state == "Stopping" ? .stopping : newState
         guard state != newState else { return }
         state = newState
         if newState != .ready { SeedView.plant() }  // Start iOS: the seed sprouts
@@ -855,8 +858,9 @@ private final class SetupView: NSView {
             stack.setCustomSpacing(16, after: button)
             add(label("The first start downloads about 11 GB of iOS firmware from Apple and takes a while. "
                       + "Later starts take seconds.", size: 12, color: .secondaryLabelColor))
-        case .starting:
-            let row = NSStackView(views: [spinner(), label("Starting iOS…", size: 15, weight: .semibold)])
+        case .starting, .stopping:
+            let text = newState == .stopping ? "Stopping iOS…" : "Starting iOS…"
+            let row = NSStackView(views: [spinner(), label(text, size: 15, weight: .semibold)])
             row.spacing = 8
             stack.addArrangedSubview(row)
         case .setup, .unresponsive:
@@ -1451,9 +1455,106 @@ private struct PackagesState: Decodable {
     let safeMode: String?
 }
 
-// A view whose first subview sits at the top, for scrolling lists.
-private final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
+// Settings > Packages > Choose Apps…: the apps, under an "iOS" and an "Installed apps"
+// heading, each with a checkbox, in a table.
+@MainActor
+private final class TweakAppPicker: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    private enum Row {
+        case heading(String)
+        case app(TweakApps.App)
+    }
+    private var rows: [Row] = []
+    private var chosen: Set<String>
+    private var keep: NSTableView?
+
+    init(_ apps: [TweakApps.App]) {
+        chosen = Set(apps.filter(\.picked).map(\.bundle))
+        super.init()
+        var section = ""
+        for app in apps {
+            let heading = app.kind == "installed" ? "Installed apps" : "iOS"
+            if heading != section {
+                section = heading
+                rows.append(.heading(heading))
+            }
+            rows.append(.app(app))
+        }
+    }
+
+    // The ticked apps, in the list's order.
+    var picked: [String] {
+        rows.compactMap { if case .app(let app) = $0, chosen.contains(app.bundle) { app.bundle } else { nil } }
+    }
+
+    func scrollView(size: NSSize) -> NSScrollView {
+        let table = NSTableView()
+        let column = NSTableColumn(identifier: .init("app"))
+        column.width = size.width - 20
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.rowHeight = 22
+        table.intercellSpacing = NSSize(width: 0, height: 2)
+        table.selectionHighlightStyle = .none
+        table.style = .plain
+        table.backgroundColor = .clear
+        table.dataSource = self
+        table.delegate = self
+        keep = table
+        let scroll = NSScrollView(frame: NSRect(origin: .zero, size: size))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        scroll.drawsBackground = false
+        scroll.documentView = table
+        table.reloadData()
+        return scroll
+    }
+
+    // The alert sizes its views when laid out, which leaves the table scrolled partway down.
+    func scrollToTop() {
+        guard let table = keep, let clip = table.enclosingScrollView?.contentView else { return }
+        clip.scroll(to: .zero)
+        table.enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        if case .heading = rows[row] { true } else { false }
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        switch rows[row] {
+        case .heading(let title):
+            let label = tableView.makeView(withIdentifier: .init("heading"), owner: nil) as? NSTextField
+                ?? {
+                    let label = NSTextField(labelWithString: "")
+                    label.identifier = .init("heading")
+                    label.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+                    return label
+                }()
+            label.stringValue = title
+            return label
+        case .app(let app):
+            let box = tableView.makeView(withIdentifier: .init("app"), owner: nil) as? NSButton
+                ?? {
+                    let box = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggle(_:)))
+                    box.identifier = .init("app")
+                    return box
+                }()
+            box.title = app.name
+            box.toolTip = app.bundle
+            box.state = chosen.contains(app.bundle) ? .on : .off
+            box.tag = row
+            return box
+        }
+    }
+
+    @objc private func toggle(_ sender: NSButton) {
+        guard rows.indices.contains(sender.tag), case .app(let app) = rows[sender.tag] else { return }
+        if sender.state == .on { chosen.insert(app.bundle) } else { chosen.remove(app.bundle) }
+    }
 }
 
 // GET /api/tweak-apps (docker/web-panel.py): the apps roothide's tweaks may go into.
@@ -1946,36 +2047,9 @@ private final class Settings: NSObject {
                 packagesStatus.stringValue = "Could not get the apps from iOS."
                 return
             }
-            let rows = NSStackView()
-            rows.orientation = .vertical
-            rows.alignment = .leading
-            rows.spacing = 6
-            var boxes: [(NSButton, String)] = []
-            var section = ""
-            for app in list.apps {
-                let heading = app.kind == "installed" ? "Installed apps" : "iOS"
-                if heading != section {
-                    section = heading
-                    let label = NSTextField(labelWithString: heading)
-                    label.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
-                    rows.addArrangedSubview(label)
-                }
-                let box = NSButton(checkboxWithTitle: app.name, target: nil, action: nil)
-                box.state = app.picked ? .on : .off
-                box.toolTip = app.bundle
-                rows.addArrangedSubview(box)
-                boxes.append((box, app.bundle))
-            }
-            // The list is laid out once at its full height in a flipped view (first row at the
-            // top), and the scroll view only moves it: no constraint ties it to the visible part.
-            let size = rows.fittingSize
-            let document = FlippedView(frame: NSRect(x: 0, y: 0, width: 280, height: size.height + 8))
-            rows.frame = NSRect(x: 4, y: 4, width: 272, height: size.height)
-            document.addSubview(rows)
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 320))
-            scroll.hasVerticalScroller = true
-            scroll.borderType = .bezelBorder
-            scroll.documentView = document
+            // A table: only the visible rows are views, and it scrolls as AppKit's lists do.
+            let picker = TweakAppPicker(list.apps)
+            let scroll = picker.scrollView(size: NSSize(width: 300, height: 320))
 
             let alert = NSAlert()
             alert.messageText = "Tweaks go into these apps"
@@ -1983,22 +2057,32 @@ private final class Settings: NSObject {
             alert.accessoryView = scroll
             alert.addButton(withTitle: "Save")
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn, let base = webPanelURL else { return }
-            var request = URLRequest(url: base.appendingPathComponent("api/tweak-apps"),
-                                     cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: [
-                "bundles": boxes.filter { $0.0.state == .on }.map(\.1),
-            ])
-            let status = (try? await URLSession.shared.data(for: request))
-                .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
-            packagesStatus.textColor = status == 200 ? .secondaryLabelColor : .systemRed
-            let count = boxes.filter { $0.0.state == .on }.count
-            packagesStatus.stringValue = status == 200
-                ? (count == 0 ? "Tweaks go into no app." : "Tweaks go into \(count) app\(count == 1 ? "" : "s").")
-                : "Could not save the apps."
+            // Keyboard focus starts on Save, not on a checkbox in the list (which would scroll to it).
+            alert.window.initialFirstResponder = alert.buttons[0]
+            // A sheet, not runModal: this runs in a main-actor task, and a modal loop inside it
+            // would hold the main queue, which AppKit's scrolling needs.
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertFirstButtonReturn else { return }
+                Task { await self?.saveTweakApps(picker.picked) }
+            }
+            DispatchQueue.main.async { picker.scrollToTop() }
         }
+    }
+
+    private func saveTweakApps(_ bundles: [String]) async {
+        guard let base = webPanelURL else { return }
+        var request = URLRequest(url: base.appendingPathComponent("api/tweak-apps"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["bundles": bundles])
+        let status = (try? await URLSession.shared.data(for: request))
+            .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+        packagesStatus.textColor = status == 200 ? .secondaryLabelColor : .systemRed
+        let count = bundles.count
+        packagesStatus.stringValue = status == 200
+            ? (count == 0 ? "Tweaks go into no app." : "Tweaks go into \(count) app\(count == 1 ? "" : "s").")
+            : "Could not save the apps."
     }
 
     @objc private func changeTweaks() {
@@ -2268,8 +2352,9 @@ private final class TimeZoneSync {
     }
 }
 
-// Gives iOS a position (POST /api/location): this Mac's, from Core Location (macOS asks the
-// user once), a fixed one the user types, or none. iOS has no GPS here; the container hands
+// Gives iOS a position (POST /api/location): a fixed one (Waikiki, Honolulu, until the user picks
+// a place), this Mac's from Core Location (macOS asks the user once, only when this is chosen),
+// or none. iOS has no GPS here; the container hands
 // the position to locationd as a simulated location and gives it again after each boot.
 // Sent when it moves 20 m or more, when the choice changes, and every 10 s until the web panel
 // answers (the container may start after the app).
@@ -2285,12 +2370,16 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
     private var started = false
     var changed: (() -> Void)?
 
+    // Where iOS is until the user chooses: no position of theirs is read, so macOS asks nothing.
+    static let defaultPlace = CLLocationCoordinate2D(latitude: 21.2766, longitude: -157.8275)
+
     private(set) var mode: Mode {
-        get { Mode(rawValue: defaults.string(forKey: "LocationMode") ?? "") ?? .mac }
+        get { Mode(rawValue: defaults.string(forKey: "LocationMode") ?? "") ?? .custom }
         set { defaults.set(newValue.rawValue, forKey: "LocationMode") }
     }
 
-    var custom: CLLocationCoordinate2D? {
+    // The place the user picked, if any.
+    private var picked: CLLocationCoordinate2D? {
         let pair = (defaults.array(forKey: "LocationCustom") ?? []).compactMap {
             ($0 as? NSNumber)?.doubleValue ?? ($0 as? String).flatMap(Double.init)
         }
@@ -2298,6 +2387,8 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
         let coordinate = CLLocationCoordinate2D(latitude: pair[0], longitude: pair[1])
         return CLLocationCoordinate2DIsValid(coordinate) ? coordinate : nil
     }
+
+    var custom: CLLocationCoordinate2D? { picked ?? Self.defaultPlace }
 
     var macCoordinate: CLLocationCoordinate2D? { latest?.coordinate }
 
@@ -2393,7 +2484,9 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
         case .none:
             return "iOS gets no position."
         case .custom:
-            guard let c = custom else { return "Enter a latitude and longitude." }
+            guard let c = picked else {
+                return "iOS is at Waikiki, Honolulu. Choose This Mac's Location to use where you are."
+            }
             return String(format: "iOS is at %.5f, %.5f.", c.latitude, c.longitude)
         case .mac:
             if denied { return "Not allowed: turn on Carryseed in System Settings > Privacy & Security > Location Services." }
@@ -2722,7 +2815,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             presented = 0
             fpsStart = now
         }
-        let state = !started ? "Not started" : !visible ? "Paused" : snapshot.session == nil ? "Waiting for the Carryseed service…"
+        let state = !started ? "Not started" : vm.state == "Stopping" ? "Stopping iOS…"
+            : !visible ? "Paused" : snapshot.session == nil ? "Waiting for the Carryseed service…"
             : latestImage == nil ? "Starting iOS…" : "Connected"
         if connection != state {
             connection = state
