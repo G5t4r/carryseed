@@ -217,6 +217,13 @@ final class GuestVM: NSObject {
         return device.bool(forKey: Self.tweaksKey) ? "sileo,tweaks" : "sileo"
     }
 
+    // App-wide, read at each VM start. Follow the fastest screen unless explicitly set.
+    static var refresh: Int {
+        let chosen = UserDefaults.standard.integer(forKey: "displayRefresh")
+        if chosen == 60 || chosen == 120 { return chosen }
+        return NSScreen.screens.contains { $0.maximumFramesPerSecond >= 120 } ? 120 : 60
+    }
+
     private func report(_ status: String, _ error: String? = nil) {
         state = status
         failure = error
@@ -341,6 +348,7 @@ private final class GPUBoot {
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_DEVICE"] = model.rawValue
             env["CARRYSEED_MODE"] = "\(Int(model.pixels.width))x\(Int(model.pixels.height))"
+            if env["CARRYSEED_REFRESH"] == nil { env["CARRYSEED_REFRESH"] = String(GuestVM.refresh) }
             // (Set already: a test's choice, which leaves Settings' as they are.)
             if env["CARRYSEED_PACKAGES"] == nil { env["CARRYSEED_PACKAGES"] = packages }
             vm.environment = env
