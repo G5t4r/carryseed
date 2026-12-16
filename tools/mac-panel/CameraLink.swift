@@ -21,11 +21,19 @@ private func writeCamera(_ fd: Int32, _ data: Data) -> Bool {
 }
 
 final class CameraLink: @unchecked Sendable {
-    static let shared = CameraLink()
+    private let device: Device
+    private var videoPath: String?
+    private var selection: Source
+
+    @MainActor init(device: Device) {
+        self.device = device
+        selection = Self.source(device)
+        videoPath = device.string(forKey: "CameraVideoPath")
+    }
     enum Source: String, CaseIterable { case mac, video, none }
     static var available: Bool { AVCaptureDevice.default(for: .video) != nil }
-    static var source: Source {
-        let saved = UserDefaults.standard.string(forKey: "CameraSource").flatMap(Source.init)
+    @MainActor static func source(_ device: Device) -> Source {
+        let saved = device.string(forKey: "CameraSource").flatMap(Source.init)
         if let saved, saved != .mac { return saved }
         return available ? .mac : .none
     }
@@ -40,15 +48,21 @@ final class CameraLink: @unchecked Sendable {
     private var shutter = false
     private var lastFrame: UInt64 = 0
 
-    func choose(_ source: Source, movie: URL? = nil) {
-        if let movie { UserDefaults.standard.set(movie.path, forKey: "CameraVideoPath") }
-        UserDefaults.standard.set(source.rawValue, forKey: "CameraSource")
-        frames.async { self.reload() }
+    @MainActor func choose(_ source: Source, movie: URL? = nil) {
+        if let movie { device.set(movie.path, forKey: "CameraVideoPath") }
+        device.set(source.rawValue, forKey: "CameraSource")
+        let selection = Self.source(device)
+        let path = device.string(forKey: "CameraVideoPath")
+        frames.async {
+            self.selection = selection
+            self.videoPath = path
+            self.reload()
+        }
     }
 
     func start(port: UInt16) {
-        socketQueue.async {
-            while true {
+        socketQueue.async { [weak self] in
+            while let self {
                 if let socket = connectLoopback(port) {
                     let opened = self.serve(socket)
                     close(socket)
@@ -92,10 +106,10 @@ final class CameraLink: @unchecked Sendable {
         let next = CameraInput(queue: frames)
         next.deliver = { [weak self] pixel in self?.send(pixel) }
         input = next
-        switch Self.source {
+        switch selection {
         case .mac: next.openCamera()
         case .video:
-            if let path = UserDefaults.standard.string(forKey: "CameraVideoPath") {
+            if let path = videoPath {
                 next.play(URL(fileURLWithPath: path))
             }
         case .none: break

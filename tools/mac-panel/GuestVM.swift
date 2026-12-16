@@ -55,7 +55,6 @@ private func loopbackListener() throws -> (Int32, UInt16) {
 // The socket gpu-host shows the screen through (gpu/host/display_out_mac.mm), while the VM runs;
 // nil otherwise.
 final class HostDisplaySocket: @unchecked Sendable {
-    static let shared = HostDisplaySocket()
     private let lock = NSLock()
     private var value: String?
     var path: String? {
@@ -87,12 +86,28 @@ final class PortBridge: @unchecked Sendable {
     let guestPort: UInt32
     private(set) var port: UInt16 = 0
     private let listener: Int32
+    private let source: DispatchSourceRead
     @MainActor var forward: String?  // the VM's socket for this port
 
     init(guestPort: UInt32) throws {
         self.guestPort = guestPort
         (listener, port) = try loopbackListener()
-        Thread.detachNewThread { [self] in accepting() }
+        let fd = listener
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.accepting() } }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+    }
+
+    deinit { source.cancel() }
+
+    @MainActor private func forwardClient(_ client: Int32) {
+        guard let forward else { close(client); return }
+        DispatchQueue.global().async {
+            guard let guest = connectUnix(forward) else { close(client); return }
+            Self.relay(client, guest)
+        }
     }
 
     private static func relay(_ client: Int32, _ guest: Int32) {
@@ -108,34 +123,38 @@ final class PortBridge: @unchecked Sendable {
         done.notify(queue: .global()) { close(client); close(guest) }
     }
 
-    private func accepting() {
+    @MainActor private func accepting() {
         while true {
             let client = accept(listener, nil, nil)
             if client < 0 { if errno == EINTR || errno == ECONNABORTED { continue }; return }
             var one: Int32 = 1
             _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             _ = setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
-            DispatchQueue.main.async { [self] in
-                guard let forward else { close(client); return }
-                DispatchQueue.global().async {
-                    guard let guest = connectUnix(forward) else { close(client); return }
-                    Self.relay(client, guest)
-                }
-            }
+            forwardClient(client)
         }
     }
 }
 
 @MainActor
 final class GuestVM: NSObject {
-    static let shared = GuestVM()
+    let device: Device
+    let displaySocket = HostDisplaySocket()
+    var shouldStart: (() -> Bool)?
+    var webPanelURL: URL? {
+        guard running, ports.count == 5 else { return nil }
+        return URL(string: "http://127.0.0.1:\(ports[2])")
+    }
     private let files = FileManager.default
     private let resources = Bundle.main.resourceURL?.appendingPathComponent("vm")
-    // CARRYSEED_DATA_DIR: another folder for the data disk and the GPU caches, for tests that
-    // must not touch the user's iOS.
-    let disk = (ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"].map { URL(fileURLWithPath: $0) }
-        ?? URL.applicationSupportDirectory.appendingPathComponent("Carryseed")).appendingPathComponent("data.img")
-    let log = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed/vm.log")
+    var disk: URL { device.disk }
+    let log: URL
+
+    init(device: Device) {
+        self.device = device
+        let logs = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed")
+        log = (device.legacy ? logs : logs.appendingPathComponent(device.id)).appendingPathComponent("vm.log")
+    }
+
     private let gpuBin = Bundle.main.resourceURL?.appendingPathComponent("gpu/bin")
     // Linux (vm/) and the VM with the Mac's GPU (gpu/, bundle-gpu.sh) are both in the bundle.
     private var complete: Bool {
@@ -187,16 +206,10 @@ final class GuestVM: NSObject {
     // The kind iOS last reported installed ("rootless" or "roothide"; absent: none), so that
     // Settings holds the other back while iOS is not running to say.
     nonisolated static let installedKey = "packagesInstalled"
-    nonisolated static var packages: String? {
-        let defaults = UserDefaults.standard
-        if defaults.bool(forKey: roothideKey) { return "roothide" }
-        guard defaults.bool(forKey: sileoKey) else { return defaults.bool(forKey: removeKey) ? "remove" : nil }
-        return defaults.bool(forKey: tweaksKey) ? "sileo,tweaks" : "sileo"
-    }
-
-    static func setting(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> Int {
-        let value = UserDefaults.standard.integer(forKey: key)
-        return min(range.upperBound, max(range.lowerBound, value == 0 ? fallback : value))
+    var packages: String? {
+        if device.bool(forKey: Self.roothideKey) { return "roothide" }
+        guard device.bool(forKey: Self.sileoKey) else { return device.bool(forKey: Self.removeKey) ? "remove" : nil }
+        return device.bool(forKey: Self.tweaksKey) ? "sileo,tweaks" : "sileo"
     }
 
     private func report(_ status: String, _ error: String? = nil) {
@@ -208,12 +221,7 @@ final class GuestVM: NSObject {
     private func prepareDisk(reset: Bool) throws {
         let directory = disk.deletingLastPathComponent()
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        if diskLock == nil {
-            let lock = open(directory.appendingPathComponent("vm.lock").path,
-                            O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK, 0o600)
-            guard lock >= 0 else { throw systemError() }
-            diskLock = FileHandle(fileDescriptor: lock, closeOnDealloc: true)
-        }
+        diskLock = try Device.lock(directory)
         if reset && files.fileExists(atPath: disk.path) { try files.removeItem(at: disk) }
         let fd = open(disk.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
         if fd < 0 && errno == EEXIST { return }
@@ -243,9 +251,9 @@ final class GuestVM: NSObject {
     }
 
     func start(reset: Bool = false) {
-        guard !active else { return }
-        cpu = Self.setting("vmCPU", Self.defaultCPU, Self.cpuRange)
-        memory = (Self.setting("vmMemory", Self.defaultMemory, Self.memoryRange) + 1023) / 1024 * 1024
+        guard !active, shouldStart?() != false else { return }
+        cpu = device.cpu
+        memory = device.memory
         guard complete, let gpuBin, let resources else {
             report("Failed", "This copy of Carryseed is incomplete. Download it again from carryseed’s releases.")
             return
@@ -259,8 +267,10 @@ final class GuestVM: NSObject {
             gpu = boot
             Task {
                 let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk, log: log,
-                                            cpu: cpu, memory: memory, bridges: bridges) { report("Running") }
+                                            cpu: cpu, memory: memory, bridges: bridges,
+                                            display: displaySocket, packages: packages) { report("Running") }
                 gpu = nil
+                diskLock = nil
                 let callback = stopping
                 stopping = nil
                 if let reason { report("Failed", reason) }
@@ -268,7 +278,7 @@ final class GuestVM: NSObject {
                 else { report("Stopped") }
                 callback?(true)
             }
-        } catch { report("Failed", error.localizedDescription) }
+        } catch { diskLock = nil; report("Failed", error.localizedDescription) }
     }
 
     func stop(_ completion: @escaping (Bool) -> Void) {
@@ -301,7 +311,7 @@ private final class GPUBoot {
     // krun-vm (spikes/mac-gpu/krun-vm.c): the guest's RAM in shared memory, gpu-host over it, and
     // libkrun's VM with every port a socket in `sockets`. gpu-host's output goes to its log.
     func run(bin: URL, resources: URL, disk: URL, log: URL, cpu: Int, memory: Int,
-             bridges: [PortBridge], ready: () -> Void) async -> String? {
+             bridges: [PortBridge], display: HostDisplaySocket, packages: String?, ready: () -> Void) async -> String? {
         guard !stopRequested else { return nil }
         let home = disk.deletingLastPathComponent().appendingPathComponent("gpu")
         let hostLog = log.deletingLastPathComponent().appendingPathComponent("gpu-host.log")
@@ -322,7 +332,7 @@ private final class GPUBoot {
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
             env["CARRYSEED_MODE"] = "1170x2532"
             // (Set already: a test's choice, which leaves Settings' as they are.)
-            if env["CARRYSEED_PACKAGES"] == nil { env["CARRYSEED_PACKAGES"] = GuestVM.packages }
+            if env["CARRYSEED_PACKAGES"] == nil { env["CARRYSEED_PACKAGES"] = packages }
             vm.environment = env
             vm.executableURL = bin.appendingPathComponent("krun-vm")
             // Two 1 GiB huge pages (the GPU region, the surface RAM) come out of the guest's RAM.
@@ -355,7 +365,7 @@ private final class GPUBoot {
             }
             if vm.isRunning && !stopRequested {
                 for bridge in bridges { bridge.forward = "\(sockets)/\(bridge.guestPort).sock" }
-                HostDisplaySocket.shared.path = "\(sockets)/display.sock"
+                display.path = "\(sockets)/display.sock"
                 ready()
             }
             // The first event wins: the VM's exit, or a stop.
@@ -363,7 +373,7 @@ private final class GPUBoot {
         } catch { failure = error.localizedDescription }
 
         bridges.forEach { $0.forward = nil }
-        HostDisplaySocket.shared.path = nil
+        display.path = nil
         if vm.isRunning {
             // The guest's own shutdown (vm/init: port 27044; iOS shuts down as at its Power Off,
             // for up to 8 seconds, then Linux), then krun-vm's end.

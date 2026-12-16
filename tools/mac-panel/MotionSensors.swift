@@ -21,8 +21,8 @@ final class MotionSensors {
     // has no portrait or landscape, and the Camera app then takes its photos as landscape.
     static let pitch: Float = 15
 
-    init() {
-        setAttitude(heading: UserDefaults.standard.integer(forKey: Self.headingKey))
+    init(heading: Int) {
+        setAttitude(heading: heading)
     }
 
     func setAttitude(heading: Int, pitch: Float = MotionSensors.pitch, roll: Float = 0) {

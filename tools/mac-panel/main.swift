@@ -98,11 +98,11 @@ private final class HostDisplay: @unchecked Sendable {
     private var fd: Int32 = -1
     private var showing = false
 
-    func start() {
-        Thread.detachNewThread { [self] in
+    func start(display: HostDisplaySocket) {
+        Thread.detachNewThread { [weak self] in
             Thread.current.name = "mac-panel.host-display"
-            while true {
-                guard let path = HostDisplaySocket.shared.path, let socket = connectUnix(path) else {
+            while let self {
+                guard let path = display.path, let socket = connectUnix(path) else {
                     Thread.sleep(forTimeInterval: 0.5)
                     continue
                 }
@@ -175,7 +175,8 @@ private final class PanelLink {
 
     // Assigned once before the first setVisible(true).
     var port: UInt16 = 0
-    let motion = MotionSensors()
+    let motion: MotionSensors
+    init(heading: Int) { motion = MotionSensors(heading: heading) }
     private let queue = DispatchQueue(label: "mac-panel.display", qos: .userInitiated)
     private let lock = NSLock()
     private var visible = false
@@ -442,7 +443,7 @@ private final class AudioLink: @unchecked Sendable {
             }
             close(fd)
         }
-        volumeQueue.asyncAfter(deadline: .now() + 1) { self.followVolume() }
+        volumeQueue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.followVolume() }
     }
 
     private func setVolume(_ level: Float) {
@@ -458,7 +459,7 @@ private final class AudioLink: @unchecked Sendable {
             play(fd)
             close(fd)
         }
-        queue.asyncAfter(deadline: .now() + 1) { self.run() }
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.run() }
     }
 
     private func play(_ fd: Int32) {
@@ -693,7 +694,11 @@ private final class SetupView: NSView {
     /// name there too, so they stay put as Start iOS turns the page into the progress.
     private var headerTop: CGFloat?
 
-    init() {
+    private let vm: GuestVM
+    private let seed = SeedView(size: 128)
+
+    init(vm: GuestVM) {
+        self.vm = vm
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         isHidden = true
@@ -744,8 +749,8 @@ private final class SetupView: NSView {
 
         // Until Linux answers it is not known whether this is the first start: the page says
         // only that iOS is starting, and shows the setup's steps once it is (or Linux failed).
-        render(GuestVM.shared.failure == nil ? .starting : .setup(-1))
-        guard let url = webPanelURL?.appendingPathComponent("api/setup") else { return }
+        render(vm.failure == nil ? .starting : .setup(-1))
+        guard let url = vm.webPanelURL?.appendingPathComponent("api/setup") else { return }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
         polling = Task { [weak self] in
             let clock = ContinuousClock()
@@ -760,7 +765,7 @@ private final class SetupView: NSView {
                     self?.update(status)
                 } else if clock.now - lastSuccess > .seconds(45) {
                     self?.render(.unresponsive)
-                } else if GuestVM.shared.failure != nil {
+                } else if self?.vm.failure != nil {
                     self?.render(.setup(-1))
                 }
                 try? await clock.sleep(until: next)
@@ -795,12 +800,11 @@ private final class SetupView: NSView {
     private func render(_ newState: State) {
         // While Linux shuts down (quitting, or Restart iOS) the screen goes too: say so, not
         // "Starting iOS…".
-        let newState = newState != .ready && GuestVM.shared.state == "Stopping" ? .stopping : newState
+        let newState = newState != .ready && vm.state == "Stopping" ? .stopping : newState
         guard state != newState else { return }
         state = newState
-        if newState != .ready { SeedView.plant() }  // Start iOS: the seed sprouts
+        if newState != .ready { seed.plant() }  // Start iOS: the seed sprouts
         content?.removeFromSuperview()
-        let seed = SeedView(size: 128)
         let stack = column([seed], spacing: 16)
         content = stack
         addSubview(stack)
@@ -867,7 +871,7 @@ private final class SetupView: NSView {
             let step: Int
             if case .setup(let current) = newState { step = current } else { step = -1 }
             let error = newState == .unresponsive ? "Linux hasn’t answered for 45 seconds. Carryseed will keep trying."
-                : GuestVM.shared.failure
+                : vm.failure
             let heading = NSStackView(views: [
                 error == nil ? spinner() : symbol("exclamationmark.triangle.fill", size: 15, color: .systemOrange),
                 label(error == nil ? "Setting up iOS…" : "Linux unavailable", size: 15, weight: .semibold),
@@ -877,7 +881,6 @@ private final class SetupView: NSView {
             let steps = column([], spacing: 10)
             steps.alignment = .leading
             add(steps)
-            let vm = GuestVM.shared
             let labels = ["Start Linux", "Download iOS firmware from Apple", "Prepare iOS", "First boot"]
             for (offset, text) in labels.enumerated() {
                 let index = offset - 1
@@ -1037,7 +1040,7 @@ private final class PanelView: NSView {
     let hud = Banner()
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
-    private let setup = SetupView()
+    private let setup: SetupView
     var dropIPAs: (([URL]) -> Bool)?
 
     // Every dragged item must be an .ipa file; they install one after another.
@@ -1066,7 +1069,8 @@ private final class PanelView: NSView {
         return !files.isEmpty && dropIPAs?(files) == true
     }
 
-    init(link: PanelLink) {
+    init(link: PanelLink, vm: GuestVM) {
+        setup = SetupView(vm: vm)
         self.link = link
         super.init(frame: .zero)
         setAccessibilityLabel("iOS display")
@@ -1443,13 +1447,6 @@ private final class PanelView: NSView {
     }
 }
 
-@MainActor
-private var webPanelURL: URL? {
-    let guest = GuestVM.shared
-    guard guest.running, guest.ports.count == 5 else { return nil }
-    return URL(string: "http://127.0.0.1:\(guest.ports[2])")
-}
-
 // The project's pages, in Settings and the Help menu.
 private let projectLinks: [(String, String)] = [
     ("Website", "https://carryseed.com/"),
@@ -1629,7 +1626,8 @@ private final class Settings: NSObject {
     private let customRow: NSStackView
     private let mapButton = NSButton(title: "Choose on Map…", target: nil, action: nil)
 
-    private let vm = GuestVM.shared
+    private let vm: GuestVM
+    private let cameraLink: CameraLink
     private let vmStatus = NSTextField(labelWithString: "")
     private let host = NSTextField(labelWithString: "")
     private let diskSize = NSTextField(labelWithString: "")
@@ -1644,7 +1642,9 @@ private final class Settings: NSObject {
     private let restartForPackages = NSButton(title: "Restart iOS", target: nil, action: nil)
     private let removePackages = NSButton(title: "Remove Packages…", target: nil, action: nil)
 
-    init(location: LocationSync, motion: MotionSensors) {
+    init(vm: GuestVM, cameraLink: CameraLink, location: LocationSync, motion: MotionSensors) {
+        self.vm = vm
+        self.cameraLink = cameraLink
         self.motion = motion
         self.location = location
         customRow = NSStackView(views: [latitude, longitude])
@@ -1688,7 +1688,7 @@ private final class Settings: NSObject {
         status.widthAnchor.constraint(equalToConstant: 270).isActive = true
         let row = NSStackView(views: [slider, level])
         row.alignment = .centerY
-        heading.integerValue = UserDefaults.standard.integer(forKey: MotionSensors.headingKey)
+        heading.integerValue = vm.device.integer(forKey: MotionSensors.headingKey)
         heading.isContinuous = true
         heading.target = self
         heading.action = #selector(changeHeading)
@@ -1842,7 +1842,7 @@ private final class Settings: NSObject {
     }
 
     private func resource(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> NSTextField {
-        let field = NSTextField(string: String(GuestVM.setting(key, fallback, range)))
+        let field = NSTextField(string: String(vm.device.setting(key, fallback, range)))
         field.identifier = .init(key)
         field.widthAnchor.constraint(equalToConstant: 90).isActive = true
         field.target = self
@@ -1854,8 +1854,8 @@ private final class Settings: NSObject {
     @objc private func changeResource(_ sender: NSTextField) {
         guard let key = sender.identifier?.rawValue else { return }
         let cpu = key == "vmCPU"
-        UserDefaults.standard.set(sender.integerValue, forKey: key)
-        let value = GuestVM.setting(key, cpu ? GuestVM.defaultCPU : GuestVM.defaultMemory,
+        vm.device.set(sender.integerValue, forKey: key)
+        let value = vm.device.setting(key, cpu ? GuestVM.defaultCPU : GuestVM.defaultMemory,
                                     cpu ? GuestVM.cpuRange : GuestVM.memoryRange)
         sender.integerValue = value
     }
@@ -1877,9 +1877,9 @@ private final class Settings: NSObject {
 
     private func refreshCamera() {
         camera.item(at: 0)?.isEnabled = CameraLink.available
-        let source = CameraLink.source
+        let source = CameraLink.source(vm.device)
         camera.selectItem(at: CameraLink.Source.allCases.firstIndex(of: source)!)
-        camera.toolTip = source == .video ? UserDefaults.standard.string(forKey: "CameraVideoPath") : nil
+        camera.toolTip = source == .video ? vm.device.string(forKey: "CameraVideoPath") : nil
     }
 
     @objc private func changeCamera() {
@@ -1893,7 +1893,7 @@ private final class Settings: NSObject {
             guard panel.runModal() == .OK, let url = panel.url else { return }
             movie = url
         }
-        CameraLink.shared.choose(source, movie: movie)
+        cameraLink.choose(source, movie: movie)
     }
 
     func refreshLocation() {
@@ -1947,13 +1947,13 @@ private final class Settings: NSObject {
 
     // The kind chosen: 0 off, 1 rootless, 2 roothide (packagesKind's items).
     private var chosenKind: Int {
-        let defaults = UserDefaults.standard
+        let defaults = vm.device
         return defaults.bool(forKey: GuestVM.roothideKey) ? 2 : defaults.bool(forKey: GuestVM.sileoKey) ? 1 : 0
     }
 
     // The kind installed, as iOS last said: the other cannot be chosen until it is removed.
     private func holdBackOtherKind() {
-        let installed = UserDefaults.standard.string(forKey: GuestVM.installedKey)
+        let installed = vm.device.string(forKey: GuestVM.installedKey)
         for (index, kind) in [(1, "rootless"), (2, "roothide")] {
             let item = packagesKind.item(at: index)
             let other = installed != nil && installed != kind
@@ -1964,7 +1964,7 @@ private final class Settings: NSObject {
 
     // What the switches say, and what iOS was started with (GET /api/packages).
     func refreshPackages() {
-        let defaults = UserDefaults.standard
+        let defaults = vm.device
         let kind = chosenKind
         packagesKind.selectItem(at: kind)
         holdBackOtherKind()
@@ -1972,7 +1972,7 @@ private final class Settings: NSObject {
         tweaks.isEnabled = kind == 1
         tweaks.isHidden = kind == 2
         chooseApps.isHidden = kind != 2
-        chooseApps.isEnabled = webPanelURL != nil
+        chooseApps.isEnabled = vm.webPanelURL != nil
         chooseApps.toolTip = chooseApps.isEnabled ? "The apps tweaks go into" : "Start iOS to choose the apps"
         packagesNote.stringValue = [
             "Sileo installs packages from Procursus and other repositories. The first start with packages on downloads a bootstrap and Sileo (about 24 MB) from their projects.",
@@ -1986,7 +1986,7 @@ private final class Settings: NSObject {
         packagesStatus.textColor = .secondaryLabelColor
         packagesStatus.stringValue = removing ? "The packages are removed when iOS restarts." : ""
         if removing { offerRestart() }
-        guard let base = webPanelURL else { return }
+        guard let base = vm.webPanelURL else { return }
         let request = URLRequest(url: base.appendingPathComponent("api/packages"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         Task {
@@ -1994,12 +1994,12 @@ private final class Settings: NSObject {
                   let state = try? JSONDecoder().decode(PackagesState.self, from: data) else { return }
             if let installed = state.installed {
                 let scheme = installed ? (state.scheme ?? (state.roothide == true ? "roothide" : "rootless")) : nil
-                UserDefaults.standard.set(scheme, forKey: GuestVM.installedKey)
+                vm.device.set(scheme, forKey: GuestVM.installedKey)
                 holdBackOtherKind()
             }
             let wanted = (kind == 1, tweaks.state == .on, kind == 2)
             if removing, state.installed == false, state.error == nil {
-                UserDefaults.standard.set(false, forKey: GuestVM.removeKey)
+                vm.device.set(false, forKey: GuestVM.removeKey)
                 removePackages.isHidden = true
                 restartForPackages.isHidden = true
                 packagesStatus.stringValue = "The packages are removed."
@@ -2044,7 +2044,7 @@ private final class Settings: NSObject {
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { packagesKind.selectItem(at: chosenKind); return }
         }
-        let defaults = UserDefaults.standard
+        let defaults = vm.device
         defaults.set(kind == 1, forKey: GuestVM.sileoKey)
         defaults.set(kind == 2, forKey: GuestVM.roothideKey)
         defaults.set(false, forKey: GuestVM.removeKey)
@@ -2056,11 +2056,11 @@ private final class Settings: NSObject {
     // roothide: the apps tweaks go into (GET and POST /api/tweak-apps, kept on the data disk).
     // An app picks up a change when it next opens; SpringBoard when iOS restarts.
     @objc private func pickTweakApps() {
-        guard let base = webPanelURL else { return }
+        guard let base = vm.webPanelURL else { return }
         let url = base.appendingPathComponent("api/tweak-apps")
         chooseApps.isEnabled = false
         Task {
-            defer { chooseApps.isEnabled = webPanelURL != nil }
+            defer { chooseApps.isEnabled = vm.webPanelURL != nil }
             guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(
                       url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)),
                   let list = try? JSONDecoder().decode(TweakApps.self, from: data) else {
@@ -2091,7 +2091,7 @@ private final class Settings: NSObject {
     }
 
     private func saveTweakApps(_ bundles: [String]) async {
-        guard let base = webPanelURL else { return }
+        guard let base = vm.webPanelURL else { return }
         var request = URLRequest(url: base.appendingPathComponent("api/tweak-apps"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "POST"
@@ -2115,7 +2115,7 @@ private final class Settings: NSObject {
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { tweaks.state = .off; return }
         }
-        UserDefaults.standard.set(tweaks.state == .on, forKey: GuestVM.tweaksKey)
+        vm.device.set(tweaks.state == .on, forKey: GuestVM.tweaksKey)
         refreshPackages()
         offerRestart()
     }
@@ -2123,7 +2123,7 @@ private final class Settings: NSObject {
     // Remove Packages… asks first, then marks the removal for the next start; Keep Packages
     // takes the mark back.
     @objc private func changeRemoval() {
-        let defaults = UserDefaults.standard
+        let defaults = vm.device
         if defaults.bool(forKey: GuestVM.removeKey) {
             defaults.set(false, forKey: GuestVM.removeKey)
         } else {
@@ -2165,7 +2165,7 @@ private final class Settings: NSObject {
     @objc private func changeHeading() {
         let value = Int(heading.doubleValue.rounded())
         degrees.stringValue = "\(value)°"
-        UserDefaults.standard.set(value, forKey: MotionSensors.headingKey)
+        vm.device.set(value, forKey: MotionSensors.headingKey)
         motion.setAttitude(heading: value)
     }
 
@@ -2183,7 +2183,7 @@ private final class Settings: NSObject {
         guard !busy else { return }
         slider.isEnabled = false
         charging.isEnabled = false
-        guard let base = webPanelURL else {
+        guard let base = vm.webPanelURL else {
             status.stringValue = "Battery controls are available once Linux starts."
             return
         }
@@ -2329,6 +2329,8 @@ private final class UpdateChecker {
 
 @MainActor
 private final class TimeZoneSync {
+    private let vm: GuestVM
+    init(vm: GuestVM) { self.vm = vm }
     private var sent: String?
     private var retry: Timer?
 
@@ -2350,7 +2352,7 @@ private final class TimeZoneSync {
         retry = nil
         NSTimeZone.resetSystemTimeZone()
         let zone = TimeZone.current.identifier
-        guard zone != sent, let base = webPanelURL else { return }
+        guard zone != sent, let base = vm.webPanelURL else { return }
         var request = URLRequest(url: base.appendingPathComponent("api/timezone"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "POST"
@@ -2383,7 +2385,8 @@ private final class TimeZoneSync {
 final class LocationSync: NSObject, CLLocationManagerDelegate {
     enum Mode: String { case mac, custom, none }
 
-    private let defaults = UserDefaults.standard
+    private let vm: GuestVM
+    private var defaults: Device { vm.device }
     private let manager = CLLocationManager()
     private var sent: [String: Any]?
     private var latest: CLLocation?
@@ -2418,7 +2421,8 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
         return status == .denied || status == .restricted
     }
 
-    override init() {
+    init(vm: GuestVM) {
+        self.vm = vm
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
@@ -2480,7 +2484,7 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
     private func send() {
         retry?.invalidate()
         retry = nil
-        guard let body, !same(sent, body), let base = webPanelURL else { return }
+        guard let body, !same(sent, body), let base = vm.webPanelURL else { return }
         var request = URLRequest(url: base.appendingPathComponent("api/location"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         request.httpMethod = "POST"
@@ -2539,12 +2543,13 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
 
 @MainActor
 private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, NSMenuDelegate {
-    private let timeZone = TimeZoneSync()
-    private let location = LocationSync()
+    private lazy var timeZone = TimeZoneSync(vm: vm)
+    private lazy var location = LocationSync(vm: vm)
+    private lazy var cameraLink = CameraLink(device: vm.device)
     private var locationItems: [LocationSync.Mode: NSMenuItem] = [:]
     private let updates = UpdateChecker()
     private let panel: PanelLink
-    private let vm = GuestVM.shared
+    let vm: GuestVM
     private var audio: AudioLink?
     private let view: PanelView
     private let window: NSWindow
@@ -2578,14 +2583,15 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private let keepConnected = ["CARRYSEED_KEEP_CONNECTED", "PIPSILL_KEEP_CONNECTED"]  // the latter: the name before 0.2
         .contains { ProcessInfo.processInfo.environment[$0] == "1" }
 
-    override init() {
-        let panel = PanelLink()
+    init(device: Device) {
+        vm = GuestVM(device: device)
+        let panel = PanelLink(heading: device.integer(forKey: MotionSensors.headingKey))
         self.panel = panel
-        view = PanelView(link: panel)
+        view = PanelView(link: panel, vm: vm)
         hostDisplay.changed = { [weak view] context, size, live in
             view?.showHost(context: context, size: size, live: live)
         }
-        hostDisplay.start()
+        hostDisplay.start(display: vm.displaySocket)
         let initialSize = CGSize(width: 320, height: 320 * 2532.0 / 1170)
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -2648,7 +2654,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 DispatchQueue.main.async { self?.view.volume.show(level) }
             }
             audio?.start()
-            CameraLink.shared.start(port: cameraPort)
+            cameraLink.start(port: cameraPort)
             timeZone.start()
             location.start()
         } else {
@@ -2677,7 +2683,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     // Remove Packages: once iOS, started with it, reports /var/jb gone, the mark goes, so later
     // starts do not try again.
     private func finishRemoval() {
-        guard vm.running, GuestVM.packages == "remove", let base = webPanelURL else { return }
+        guard vm.running, vm.packages == "remove", let base = vm.webPanelURL else { return }
         let request = URLRequest(url: base.appendingPathComponent("api/packages"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
         Task { [weak self] in
@@ -2685,7 +2691,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
                 if let (data, _) = try? await URLSession.shared.data(for: request),
                    let state = try? JSONDecoder().decode(PackagesState.self, from: data),
                    state.installed == false, state.error == nil {
-                    if GuestVM.packages == "remove" { UserDefaults.standard.set(false, forKey: GuestVM.removeKey) }
+                    if let vm = self?.vm, vm.packages == "remove" { vm.device.set(false, forKey: GuestVM.removeKey) }
                     self?.settings?.refreshPackages()
                     return
                 }
@@ -2697,7 +2703,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     // With tweaks on, a notice when ikernel has started SpringBoard without them (safe mode,
     // /private/var/idroid/safe-mode.txt), once a start of iOS.
     private func watchSafeMode() {
-        guard vm.running, GuestVM.packages == "sileo,tweaks" || GuestVM.packages == "roothide" else {
+        guard vm.running, vm.packages == "sileo,tweaks" || vm.packages == "roothide" else {
             safeModeWatch?.cancel()
             safeModeWatch = nil
             return
@@ -2706,7 +2712,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         safeModeWatch = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
-                guard let base = webPanelURL else { continue }
+                guard let base = self?.vm.webPanelURL else { continue }
                 let request = URLRequest(url: base.appendingPathComponent("api/packages"),
                                          cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
                 guard let (data, _) = try? await URLSession.shared.data(for: request),
@@ -3041,7 +3047,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let deadline = ProcessInfo.processInfo.systemUptime + 60
         showInstall("Waiting for Linux…")
         while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
-            if let base = webPanelURL {
+            if let base = vm.webPanelURL {
                 let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
                                        cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
                 if let (_, response) = try? await URLSession.shared.data(for: probe),
@@ -3049,7 +3055,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
-        guard let base = webPanelURL else { return fail("Linux is unavailable.") }
+        guard let base = vm.webPanelURL else { return fail("Linux is unavailable.") }
         let url = base.appendingPathComponent("api/install")
         var request = URLRequest(url: url, timeoutInterval: 300)
         request.httpMethod = "POST"
@@ -3105,7 +3111,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         menu.addItem(withTitle: "Install App…", action: #selector(chooseApp), keyEquivalent: "").target = self
         menu.addItem(.separator())
         if installedApps.isEmpty {
-            menu.addItem(withTitle: webPanelURL == nil ? "iOS Is Not Running" : "No Apps Installed",
+            menu.addItem(withTitle: vm.webPanelURL == nil ? "iOS Is Not Running" : "No Apps Installed",
                          action: nil, keyEquivalent: "").isEnabled = false
         }
         for app in installedApps {
@@ -3125,7 +3131,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @discardableResult
     private func refreshInstalledApps() async -> [InstalledApp]? {
-        guard let base = webPanelURL else {
+        guard let base = vm.webPanelURL else {
             installedApps = []
             return nil
         }
@@ -3139,7 +3145,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func postGuest(_ path: String, bundle: String) async -> Bool {
-        guard let base = webPanelURL else { return false }
+        guard let base = vm.webPanelURL else { return false }
         var request = URLRequest(url: base.appendingPathComponent(path), timeoutInterval: 5)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -3188,7 +3194,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func showSettings() {
         if settings == nil {
-            let preferences = Settings(location: location, motion: panel.motion)
+            let preferences = Settings(vm: vm, cameraLink: cameraLink, location: location, motion: panel.motion)
             preferences.connection.stringValue = connection
             preferences.pinch.target = self
             preferences.pinch.action = #selector(togglePinchDrags(_:))
@@ -3202,11 +3208,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     // Sileo's respring does, so that tweaks installed since load without restarting iOS.
     // Restart SpringBoard needs iOS running; the other items are as before (enabled).
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(restartSpringBoard) ? webPanelURL != nil : true
+        item.action == #selector(restartSpringBoard) ? vm.webPanelURL != nil : true
     }
 
     @objc private func restartSpringBoard() {
-        guard let base = webPanelURL else { NSSound.beep(); return }
+        guard let base = vm.webPanelURL else { NSSound.beep(); return }
         var request = URLRequest(url: base.appendingPathComponent("api/respring"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "POST"
@@ -3455,7 +3461,16 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 private func runApplication() {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
-    let delegate = Application()
+    let device: Device
+    do {
+        if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {
+            device = Device(folder: URL(fileURLWithPath: path), legacy: true)
+        } else {
+            let store = try DeviceStore()
+            device = try store.devices.first ?? store.create()
+        }
+    } catch { app.presentError(error); return }
+    let delegate = Application(device: device)
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
 }

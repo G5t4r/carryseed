@@ -8,7 +8,7 @@
 // drawn each frame in the icon's own units (1024 a side, y down), with no images or animation
 // files.
 //
-// The times are the launch's, shared by every SeedView: a page made again (the setup's
+// Each device reuses its seed so a page made again (the setup's
 // progress replaces the ready page) carries on where the last left off. The sprouting has a
 // clock of its own that moves at most a 30th of a second a frame: starting the VM holds the
 // main thread for a moment just as it begins, and on the wall clock the stem and the leaves
@@ -22,17 +22,17 @@ import QuartzCore
 @MainActor
 final class SeedView: NSView {
     /// When the story began this launch.
-    private static var began: CFTimeInterval?
+    private var began: CFTimeInterval?
     /// The sprouting's own clock, in seconds, from a little before it shows (nil: not planted),
     /// and the frame it last moved at.
-    private static var grown: CGFloat?
-    private static var lastFrame: CFTimeInterval = 0
+    private var grown: CGFloat?
+    private var lastFrame: CFTimeInterval = 0
     private static let pause: CGFloat = 0.3  // between the press and the first growth
 
     /// Start iOS: the seed sprouts (once a launch).
-    static func plant() {
+    func plant() {
         guard grown == nil else { return }
-        grown = -pause
+        grown = -Self.pause
         lastFrame = CACurrentMediaTime()
     }
     private var link: CADisplayLink?
@@ -58,7 +58,7 @@ final class SeedView: NSView {
         link?.invalidate()
         link = nil
         guard window != nil, !stillOnly else { return }
-        if Self.began == nil { Self.began = CACurrentMediaTime() }
+        if self.began == nil { self.began = CACurrentMediaTime() }
         let link = displayLink(target: self, selector: #selector(tick))
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -69,10 +69,10 @@ final class SeedView: NSView {
     @objc private func tick() {
         needsDisplay = true
         let now = CACurrentMediaTime()
-        if let g = Self.grown {
-            Self.grown = g + CGFloat(min(now - Self.lastFrame, 1.0 / 30))
+        if let g = self.grown {
+            self.grown = g + CGFloat(min(now - self.lastFrame, 1.0 / 30))
         }
-        Self.lastFrame = now
+        self.lastFrame = now
         let (t, grown) = times
         let busy = t < Story.settled || (grown.map { $0 < Story.sprouted } ?? false)
         let rate: Float = busy ? 60 : 20
@@ -84,8 +84,8 @@ final class SeedView: NSView {
     /// Seconds since the story began, and since the seed was planted (nil before).
     private var times: (CGFloat, CGFloat?) {
         let still: CGFloat = 100
-        guard !stillOnly, let began = Self.began else { return (still, Self.grown == nil ? nil : still) }
-        return (CGFloat(CACurrentMediaTime() - began), Self.grown.flatMap { $0 >= 0 ? $0 : nil })
+        guard !stillOnly, let began = self.began else { return (still, self.grown == nil ? nil : still) }
+        return (CGFloat(CACurrentMediaTime() - began), self.grown.flatMap { $0 >= 0 ? $0 : nil })
     }
 
     override func draw(_ dirtyRect: NSRect) {

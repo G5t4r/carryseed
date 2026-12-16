@@ -8,11 +8,15 @@ import MapKit
 
 @MainActor
 final class MapPicker: NSObject, MKMapViewDelegate, NSWindowDelegate {
-    private static var shown: MapPicker?
+    private static var shown = [ObjectIdentifier: MapPicker]()
+
+    static func close(_ location: LocationSync) {
+        shown[ObjectIdentifier(location)]?.window.close()
+    }
 
     // Opens the picker (or brings it forward), starting at iOS's custom place, else this Mac's.
     static func open(_ location: LocationSync) {
-        if let shown {
+        if let shown = shown[ObjectIdentifier(location)] {
             shown.window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -21,7 +25,7 @@ final class MapPicker: NSObject, MKMapViewDelegate, NSWindowDelegate {
                                mac: { location.macCoordinate }) { coordinate in
             location.use(.custom, coordinate: coordinate)
         }
-        shown = picker
+        shown[ObjectIdentifier(location)] = picker
         picker.window.center()
         picker.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -243,7 +247,7 @@ final class MapPicker: NSObject, MKMapViewDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         geocoder.cancelGeocode()
         searching?.cancel()
-        if Self.shown === self { Self.shown = nil }
+        Self.shown = Self.shown.filter { $0.value !== self }
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
