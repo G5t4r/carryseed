@@ -15,7 +15,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data` or `fwprep job`.
-const launchdPruneVersion = "p1-2-v18\n"
+const launchdPruneVersion = "p1-2-v19\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -136,8 +136,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.spotlightknowledged.updater",
 	"com.apple.parsecd",
 	"com.apple.triald",
-	"com.apple.fitcore",
-	"com.apple.fitcore.session",
 	"com.apple.activityawardsd",
 	"com.apple.activitysharingd",
 
@@ -193,7 +191,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.findmy.findmylocated",
 	"com.apple.icloud.findmydeviced",
 	"com.apple.icloud.searchpartyd",
-	"com.apple.healthd",
 
 	// Screen Time / Family Controls / MDM / Device Configuration.
 	"com.apple.ScreenTimeAgent",
@@ -310,6 +307,10 @@ var launchdDisabledLabels = []string{
 //	Without SearchAgent, Files and Preview queries fail with CSSearchQueryErrorDomain -2001.
 //	Keep CoreSpotlight and the separate spotlight.IndexAgent job (spotlight.userfs) on
 //	demand for file indexing and Home Screen Spotlight searches.
+//	com.apple.healthd, com.apple.fitcore, com.apple.fitcore.session: HealthKit's store and
+//	Fitness's content service (com.apple.healthd.server, com.apple.seymour). Fitness reads its
+//	units and summary from healthd and its plans from fitcored: with the lookups failing ("No
+//	such process") it never draws its first screen and stays black. On demand.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -338,6 +339,9 @@ var launchdReenabledLabels = []string{
 	"com.apple.searchd",
 	"com.apple.corespotlightservice",
 	"com.apple.spotlight.IndexAgent",
+	"com.apple.healthd",
+	"com.apple.fitcore",
+	"com.apple.fitcore.session",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
