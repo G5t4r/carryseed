@@ -573,3 +573,86 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 ### 平台
 
 只做 Mac（2026-12-16 定）。原定 Mac 之后再做 ARM Windows 与 ARM Linux（2026-12-13），现在都不做；x86 电脑要 CPU 模拟，也不在范围内。
+
+## 9. 多设备设计：iPhone Duo、iPad、Apple Watch，多台同时运行（2026-12-16，草案，未开发）
+
+### 9.1 调研结论
+
+上游 iDroid（origin/main，2026-12-16）的情况：
+
+| 设备 | 固件 | 上游现状 | 移植到 Mac 的难度 |
+| --- | --- | --- | --- |
+| iPad mini 6（iPad14,1，J310AP） | iPadOS 27.2.1 / 24B156，与 iPhone 同一构建；IPSW 11.1 GB，需约 50 GB | 完整：fwprep 的 `padFills`/`padAdded`、背光服务（没有它 SpringBoard 约 100 s 被看门狗杀掉）、1488×2266@326、双指缩放 | 低：内核与 fwprep 基本现成，主要是 Mac 窗口 |
+| Apple Watch Series 9 41 mm（Watch7,1，N207sAP） | watchOS 27.2 / 24S118；IPSW 5.6 GB，没有 OS cryptex，需约 24 GB | 完整：`isWatch` 的 launchd 规则、跳过配对（ForceNoBuddy）、数码表冠（panel 链路 `IDCR` → IOHID 滚动）、watchOS 重链的 Metal bundle、表壳与表带 | 中：表冠和 watchOS 的 Metal bundle 要接到 Mac 的 GPU 路线上 |
+| iPhone Duo（iPhone19,4，V68AP） | iOS 27.2.1 / **24B91034**（不是 24B156，共享缓存不同）；IPSW 13.4 GB | **上游没有**，从零开始 | 高：两块屏（内屏、外屏）、铰链和姿态（合上、半开、打开）、新的共享缓存补丁，还要确认这颗芯片的指令能在 Mac 的 M 系列上原生跑（`fw/isa_census.py`） |
+| Mac（MacBookAir10,1） | macOS 27.2.1 / 26B131；IPSW 25.6 GB，需约 65 GB | 实验性：`macos.go` 2373 行，Aqua 桌面、鼠标、HiDPI | 中到高，但价值低：Mac 上跑 macOS 用系统自带的虚拟化更好。**建议不做** |
+
+上游一次只能运行一个设备（`Kernel.switchTo()` 先杀掉旧设备）。限制在 Android App 的单例上，内核这一侧已经隔离好了：每个设备有自己的目录、root 和 socket，共享内存 arena 是每个 ikernel 进程树自己的 memfd，不会互相冲突。
+
+Mac 版这一侧：
+
+- 一台设备就是一个 VM（krun-vm + gpu-host + gvproxy，各自是独立进程），本来就互相隔离。
+- 端口桥已经是 127.0.0.1 上的随机端口，VM 的 socket 也在每次启动的临时目录里。
+- rootfs.img 只读挂载，多台可以共用。
+- `vm.lock` 锁的是数据目录：换一个目录就能再起一台（测试用的 `CARRYSEED_DATA_DIR` 已经这样同时跑过）。
+- 还要改成每台各一份的单例和全局状态：
+  - `GuestVM.shared`、`HostDisplaySocket.shared`；
+  - 日志路径；
+  - UserDefaults 里的设置（内存、CPU、插件包、相机、位置）；
+  - `vm/init` 写死的 `IDROID_DEVICE=iPhone14,7`；
+  - 菜单动作默认指向唯一的窗口。
+- **配对做不到**：iPhone 和 Watch 之间没有配对通道（IDS/terminus 需要虚拟的蓝牙或 Wi-Fi 链路），两边都按"没有配对"启动。Watch 单独可用，但不能和 iPhone 同步。
+
+资源（这台 Mac 32 GB）：
+
+- 每台的内存是 VM 内存加上 GPU 的 2 GB。iPhone 约 6 GB 加 2 GB，iPad 约 8 GB 加 2 GB，Watch 约 3 GB 加 2 GB。
+- iPhone、iPad 和 Watch 同时开约需 23 GB，32 GB 的 Mac 能撑住，16 GB 的只能同时开一台。
+- 磁盘按需增长，固件下载一次只装在它自己的那台设备里。
+
+### 9.2 架构
+
+- **设备目录**：`~/Library/Application Support/Carryseed/Devices/<UUID>/`，里面有 `data.img`、`device.plist`（名字、型号、固件、内存、CPU、插件包、相机、位置等设置）、GPU 缓存、`vm.lock` 和日志。
+  - 老用户的 `data.img` 第一次启动时就地改名搬进去（同一个卷，瞬间完成），成为第一台"iPhone"。
+- **一个 App 进程，多个 VM**：
+  - `GuestVM` 去掉单例，按设备建实例；每台的子进程、端口桥、显示 socket 和日志都归自己。
+  - 型号通过内核参数或 krun-vm 的环境变量传进 `vm/init`，再交给 `docker/entrypoint.sh` 的 `IDROID_DEVICE`。
+- **固件**：
+  - 每种型号第一次创建时，在那台设备的数据盘里下载。
+  - 同型号再建一台，用"复制设备"：对停着的设备做 APFS 克隆（`cp -c`，几秒，几乎不占空间），不用再下载。
+  - 复制时换一个序列号和 UDID（ikernel 的序列号已经可以配置）。
+- **fwprep 与 ikernel**：从上游按功能挑出来移植，各自带出处，像这次的 f2adafd：
+  - iPad：`b9aee5a`、`c53c65e`、`092e93f`、`b745758` 等；
+  - Watch：`73a2caa`、`4d6d72d`、`d61fbb8` 等。
+  - 固件表加入 iPhone19,4、iPad14,1、Watch7,1。
+- **iPhone Duo（自己做）**：
+  1. 从它的设备树读出两块屏和铰链的节点（只读，不进仓库）；
+  2. ikernel 提供两块帧缓冲和铰链的 HID 服务（角度、姿态），按设备树和 backboardd 的实际行为来做；
+  3. 为 24B91034 的共享缓存移植 `codePatches`；
+  4. 先用 `fw/isa_census.py` 确认指令集。
+  - 先做到在一个姿态下进主屏，再做切换。
+
+### 9.3 界面
+
+- **设备窗口**（Window > Devices，⇧⌘2；第一次没有设备时自动出现），左边是列表，右边是详情：
+  - 每行有型号图标、名字（可改）、系统版本、状态（停止、启动中、运行中）、占用磁盘；
+  - 按钮有打开、停止、复制、删除（删除前确认，说明不可恢复）、在 Finder 中显示；
+  - 详情里放这台的设置：内存、CPU、插件包、相机、位置。现在 Settings 里按设备区分的项搬到这里，Settings 只留全局项（更新、日后的 MCP）。
+- **添加设备**（+）：选型号 iPhone 13 mini、iPhone Duo、iPad mini、Apple Watch，然后填名字。
+  - 每种型号显示下载大小、需要的磁盘和建议内存。
+  - 内存不够同时运行时，提前说明。
+- **每台运行中的设备一个窗口**，标题是设备名字，菜单作用于当前窗口：
+  - iPhone：和现在一样；
+  - iPad：更大的默认窗口，可横竖转；
+  - Apple Watch：小窗口，带表壳；触控板或滚轮转表冠，点表冠是按下，按键对应侧边按钮；
+  - iPhone Duo：Device > Fold，可以选合上（外屏）、半开、打开（内屏）；窗口按姿态切换画面，默认快捷键 ⌥⌘F。
+- **Dock 菜单和 Window 菜单**列出所有设备，可以直接打开或切换。
+- **启动前检查**：正在运行的设备加上这一台的内存，如果超过本机内存减 6 GB，提示先停掉一台。不硬拦。
+- 日后的 MCP（0.7）：每个工具带一个设备参数，不带就用当前窗口的那台。
+
+### 9.4 顺序（2026-12-16 定）
+
+1. **0.6.2**：DCO 签名检查的 CI，以及定位弹窗的地图。
+2. **0.6.3 多设备的地基**：设备目录、老数据迁移、设备窗口、每台一个窗口、多台同时运行；这一版只有 iPhone，可以复制出第二台、第三台。
+3. **0.6.4 Apple Watch**。
+4. **0.6.5 iPhone Duo**：从零开始，风险最大，放在最后。
+5. iPad：先不做（原定 0.6.4，2026-12-16 跳过）。Mac guest：不做（见 9.1）。
