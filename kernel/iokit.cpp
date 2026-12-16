@@ -2163,6 +2163,21 @@ void pointer_from_host(HidService& d, double dx, double dy, uint32_t button_mask
   hid_enqueue(d, &q, sizeof q);
 }
 
+// User devices and the event system live in different guest processes. Deliver reports
+// in order to the process that owns the consumer service's IODataQueue and Mach port.
+struct ButtonReport { uint64_t timestamp; bool down; };
+struct ButtonReports {
+  shm::Lock lock;
+  std::atomic<uint32_t> changed;
+  // The latest UIDeviceOrientation from the host (1..6; 0, unset, is portrait), shared so
+  // that copyEvent answers it in whichever process asks (backboardd reads it so).
+  std::atomic<uint32_t> orientation;
+  uint32_t head, count;
+  ButtonReport pending[32];
+};
+ButtonReports* g_buttons;
+pid_t g_button_reader;
+
 void input_from_host(const hostlink::Input& in) {
   std::lock_guard<std::mutex> hold(g_hid_lock);
   if (in.kind == hostlink::Input::kTouch || in.kind == hostlink::Input::kDisconnected) {
@@ -2312,12 +2327,14 @@ void input_from_host(const hostlink::Input& in) {
   } else if (in.kind == hostlink::Input::kSensor) {
     for (const auto& m : kMotionSensors) {
       if (m.sensor != static_cast<int>(in.a)) continue;
-      HidService* d = hid_service_for(m.page, m.usage);
-      if (!d) return;
       if (m.sensor == hostlink::kOrientation) {
-        orientation_from_host(*d, static_cast<uint32_t>(in.x), in.time_ns);
+        const uint32_t orient = static_cast<uint32_t>(in.x);
+        if (orient >= 1 && orient <= 6 && g_buttons) g_buttons->orientation.store(orient, std::memory_order_release);
+        if (HidService* d = hid_service_for(m.page, m.usage)) orientation_from_host(*d, orient, in.time_ns);
         return;
       }
+      HidService* d = hid_service_for(m.page, m.usage);
+      if (!d) return;
       if (m.sensor == hostlink::kHeading) {
         const HidCompassHeadingEvent e = heading_event(*d, kUsageCompassHeading, in.x, in.y, in.time_ns);
         hid_enqueue(*d, &e, sizeof e);
@@ -2335,18 +2352,6 @@ void input_from_host(const hostlink::Input& in) {
     if (node >= 0) device_motion_from_host(node, in.motion, in.time_ns);
   }
 }
-
-// User devices and the event system live in different guest processes. Deliver reports
-// in order to the process that owns the consumer service's IODataQueue and Mach port.
-struct ButtonReport { uint64_t timestamp; bool down; };
-struct ButtonReports {
-  shm::Lock lock;
-  std::atomic<uint32_t> changed;
-  uint32_t head, count;
-  ButtonReport pending[32];
-};
-ButtonReports* g_buttons;
-pid_t g_button_reader;
 
 int32_t submit_button(ButtonReport report) {
   shm::Hold hold(g_buttons->lock);
@@ -3368,9 +3373,39 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         oscal[0] = 1;
       } else if (conforms(g_nodes[cn.node], "IOHIDEventService")) {
         // IOHIDEventServiceUserClient: 0 open(options), 1 close, 2 copyEvent(type, options;
-        // the matching event) -> the event. Only the telephony device answers copyEvent,
-        // with the ring/silent switch's position; nothing takes element values.
-        if (selector == 2) {
+        // the matching event) -> the event. The device orientation service answers it with
+        // the latest orientation, the telephony device with the ring/silent switch's
+        // position; nothing takes element values. (The orientation answer is ported from
+        // tiann/iDroid f2adafd, by tqmane.)
+        const Value* cpage = g_nodes[cn.node].props.get("PrimaryUsagePage");
+        const Value* cusage = g_nodes[cn.node].props.get("PrimaryUsage");
+        if (selector == 2 && cpage && cpage->num == kUsagePageSensor && cusage &&
+            cusage->num == kUsageDeviceOrientation && !scalars.empty() && scalars[0] == 10) {
+          struct {
+            HidEventHeader h;
+            HidOrientationEventData e;
+          } __attribute__((packed)) oq{};
+          oq.h.timestamp = commpage::absolute_time();
+          oq.h.sender = g_nodes[cn.node].id;
+          oq.h.options = kHidOptAbsolute;
+          oq.h.event_count = 1;
+          oq.e.size = sizeof oq.e;
+          oq.e.type = 10;  // kIOHIDEventTypeOrientation
+          oq.e.orientation_type = 1;
+          uint32_t orient = g_buttons ? g_buttons->orientation.load(std::memory_order_acquire) : 1;
+          if (orient < 1 || orient > 6) orient = 1;
+          oq.e.usage = 100 + orient;
+          if (ool_addr && ool_out) {
+            if (ool_out < sizeof oq || !vm::range_in_guest(ool_addr, sizeof oq)) { out.ret = kIOReturnBadArgument; return true; }
+            memcpy(reinterpret_cast<void*>(ool_addr), &oq, sizeof oq);
+            ool_written = sizeof oq;
+            inband_out = 0;
+          } else {
+            if (inband_out < sizeof oq) { out.ret = kIOReturnBadArgument; return true; }
+            inband_out = sizeof oq;
+            memcpy(obytes.data(), &oq, sizeof oq);
+          }
+        } else if (selector == 2) {
           struct {
             HidEventHeader h;
             HidKeyboardEventData e;
