@@ -22,6 +22,16 @@ iOS and boots the iPhone. An interrupted download can resume. The first boot
 migrates the system apps and takes several minutes. The window switches to
 the phone screen automatically. Later starts reuse the prepared system.
 
+## Several devices
+
+Choose **Window > Devices** (Shift-Command-2). To get a second iPhone without
+downloading iOS again, select your iPhone, click **Stop**, then **Duplicate**.
+Select each iPhone and click **Open** to run them side by side. Each has its own
+apps, files and settings.
+
+Each running iPhone uses its memory setting plus 2 GiB for graphics. If your
+Mac runs low on memory, stop an iPhone or lower its memory for the next start.
+
 ## Use it
 
 | On the Mac | On the iPhone |
@@ -106,7 +116,7 @@ asks before it turns on, and a change applies when iOS restarts. How to set them
 
 Quit Carryseed to shut down Linux. Open it again to resume using your iOS data.
 Settings > General shows the CPU and memory allocation and the space used by
-`~/Library/Application Support/Carryseed/data.img`. This sparse disk grows as
+`~/Library/Application Support/Carryseed/Devices/<UUID>/data.img`. This sparse disk grows as
 needed up to 64 GiB. Resource changes apply at the next start.
 
 **Reset iOS… permanently deletes all apps, files and settings on the built-in
@@ -123,10 +133,10 @@ FaceTime do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.m
 ## If something goes wrong
 
 If Linux stops unexpectedly, choose **Show Log** to inspect
-`~/Library/Logs/Carryseed/vm.log` and **Restart** to try again. The previous
+`~/Library/Logs/Carryseed/<UUID>/vm.log` and **Restart** to try again. The previous
 run is saved as `vm.previous.log`. Check free space and internet access if
 setup stalls. If the app says it is incomplete, download it again. The GPU side writes
-`~/Library/Logs/Carryseed/gpu-host.log`.
+`~/Library/Logs/Carryseed/<UUID>/gpu-host.log`.
 
 Report problems at <https://github.com/everettjf/carryseed/issues> with relevant
 log lines after removing any private information.
