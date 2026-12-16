@@ -750,7 +750,10 @@ def _plist(path):
 
 
 def _system_app(app):
-    """An app of iOS's own (its Info.plist; None for one the Home Screen does not show)."""
+    """An app of iOS's own (its Info.plist; None for one the Home Screen does not show: tagged
+    hidden, one that may not be launched (the hosts of Messages' and Business Chat's
+    extensions), or one whose icon is off unless a preference turns it on (Xcode Previews,
+    Sidecar))."""
     info = _plist(app / "Info.plist")
     if not info:
         return None
@@ -758,9 +761,17 @@ def _system_app(app):
     tags = info.get("SBAppTags")
     if not isinstance(bundle, str) or not isinstance(exe, str) or (isinstance(tags, list) and "hidden" in tags):
         return None
+    if info.get("LSApplicationLaunchProhibited") is True or info.get("SBIconVisibilityDefaultVisible") is False:
+        return None
     name = None
-    for lproj in ("en.lproj", "Base.lproj"):
-        strings = _plist(app / lproj / "InfoPlist.strings") or {}
+    # The Home Screen's English name: InfoPlist.loctable (every language in one file, keyed by
+    # language) in newer apps (Translate, Voice Memos, Find My), else en.lproj's strings.
+    table = _plist(app / "InfoPlist.loctable") or {}
+    tables = [table.get("en")] if isinstance(table, dict) else []
+    tables += [_plist(app / lproj / "InfoPlist.strings") for lproj in ("en.lproj", "Base.lproj")]
+    for strings in tables:
+        if not isinstance(strings, dict):
+            continue
         name = strings.get("CFBundleDisplayName") or strings.get("CFBundleName")
         if isinstance(name, str) and name:
             break

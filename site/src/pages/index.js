@@ -93,7 +93,8 @@ const roadmap = [
   ['0.3.x', 'Metal straight to Metal: apps open about a quarter sooner and use less CPU; Safari videos play, camera recordings save.'],
   ['0.4', 'Packages and tweaks, the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.'],
   ['0.5', 'RootHide packages (current), as a choice beside rootless, one at a time with a remove: tweaks go only into the apps you pick.', true],
-  ['Later', 'Motion and other hardware interfaces; ARM Linux and Windows.'],
+  ['0.6', 'Hardware and system interfaces: motion, radios that say plainly they are not there, and the calls apps still miss.'],
+  ['0.7', 'An AI that works your iPhone for you: it sees the iOS screen, hears what you ask, and taps and types in iOS while you watch, and you can stop it anytime.'],
 ];
 
 export default function Home() {

@@ -127,9 +127,10 @@ it helps others find the project.
 | 0.1.x | First public release: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
 | 0.2.x | The Mac's GPU: iOS draws with Metal and OpenGL ES on the Mac's GPU, video goes through the Mac's VideoToolbox, one libkrun VM on macOS 27; better app installing (a queue with progress, a list of installed apps with uninstall and update) and a proper iOS shutdown |
 | 0.3.x | Metal straight to Metal: iOS's Metal runs on the Mac's Metal with no Vulkan in between, so apps open about a quarter sooner and use less CPU; Safari videos play and camera recordings save |
-| **0.4** | **Packages and tweaks** (current), the rootless way, both off until you turn them on: the Sileo package manager with Procursus packages (downloaded from their projects when you turn it on), and tweaks loaded into SpringBoard and apps, with a safe mode that names a tweak that crashes |
-| 0.5 | Packages the RootHide way, as a choice beside rootless (one at a time, with a remove): tweaks go only into the apps you pick |
-| Later | Motion and other hardware interfaces; ARM Linux and Windows |
+| 0.4 | Packages and tweaks, the rootless way, both off until you turn them on: the Sileo package manager with Procursus packages (downloaded from their projects when you turn it on), and tweaks loaded into SpringBoard and apps, with a safe mode that names a tweak that crashes |
+| **0.5** | **Packages the RootHide way** (current), as a choice beside rootless (one at a time, with a remove): tweaks go only into the apps you pick |
+| 0.6 | Hardware and system interfaces: motion, radios that say plainly they are not there, and the calls apps still miss |
+| 0.7 | An AI that works your iPhone for you: it sees the iOS screen, hears what you ask, and taps, swipes and types in iOS while you watch, and you can stop it at any time; any agent can drive it through a local MCP server |
 
 Details are in section 8 of [PLAN.md](PLAN.md).
 

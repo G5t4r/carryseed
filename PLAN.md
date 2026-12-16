@@ -439,7 +439,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] Safari 网页里播放视频几秒后 backboardd 自己 abort、主屏幕重启（0.3.1）：Core Animation 在 IOKit 里找到为 cameracaptured 放的设备缩放器（AppleM2ScalerCSCDriver），把缩放的视频帧交给它，打不开就 abort。ikernel 现在只让被告知是真机的程序（cameracaptured）看到它。
 - 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
 
-### 0.4 Sileo 包管理与插件注入（当前；rootless，照 iDroid#2113；0.4.0 于 2026-12-15 发布）
+### 0.4 Sileo 包管理与插件注入（rootless，照 iDroid#2113；0.4.0 于 2026-12-15 发布）
 
 2026-12-15 定：照上游 [tiann/iDroid#2113](https://github.com/tiann/iDroid/pull/2113)（#1381 的后续，未合并）的 rootless 方式做，包管理和插件注入都在 0.4，原定的 RootHide 方式往后放。两个开关，都默认关闭：先开 Sileo（包管理），再单独开插件注入；安全启动时都跳过。关掉开关下次冷启动生效，已装的包和图标保留。
 
@@ -478,7 +478,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
   - 实现：`fwprep jb -remove`（`jb_test.go` 三项测试）、entrypoint 的 `carryseed.packages=remove`、`packages.json` 的 `installed`、`idroid-installd` 的 `removeJBApps`（复用 `-uninstall`）、Mac App 的 Remove Packages… / Keep Packages（`packagesRemove`，iOS 报告已删后自动清掉）。
   - 验收（APFS 克隆的数据盘）：开着 Sileo 时有 Sileo 与 NewTerm；清除后 `/var/jb`、`.jb-removing`、`jb-apps.plist`、下载缓存、`/bin/sh` 链接都没了（debugfs 检查），两个图标消失，数据容器被清空（与卸载 IPA 相同，只留 containermanagerd 的元数据）；再开 Sileo 重新下载、能打开 Featured，NewTerm 不回来；从 Settings 的存储值走完整路径，标记在 iOS 报告后自动清掉。
 
-#### 0.5 RootHide：按 App 开启插件
+#### 0.5 RootHide：按 App 开启插件（已发布）
 
 详见下面「RootHide 方式」。
 
@@ -499,7 +499,8 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] Sileo 的图标：idroid-installd 把 Sileo.app 复制进容器，`.jbroot` 改成指向 jbroot 的绝对链接。包服务（Sileo 经 giveMeRoot 调 apt/dpkg）认 jbroot 路径。
 - [x] Mac App：Packages 页的「Packages」菜单三选一（Off / Rootless / RootHide）；RootHide 时「Choose Apps…」列出 iOS 自带的 App（Home Screen 在最前）和装的 App，存进数据盘的 `/var/idroid/tweak-apps.txt`（`GET`/`POST /api/tweak-apps`）。ikernel 读 App 的 Info.plist 拿 bundle id，只给清单里的 App（及其扩展）加 ElleKit 的 injector。
 - [x] 验收（2026-12-15，克隆盘）：选 RootHide 启动后 Sileo 出现、能打开、Featured 能载入；从 RootHide 源装 ElleKit 1.2-3 成功；清单里只有计算器时测试插件只进了计算器；清除后 jbroot、第二目录、下载与 Sileo 图标都没了，再选 rootless 正常，Sileo（rootless）能打开；Mac App 的测试副本（另一个 bundle id，不碰用户设置）里菜单、Choose Apps 存清单都正常。`go test`、`test_install.py` 通过。
-- [ ] 发布 0.5.0。
+- [x] 发布 0.5.0（2026-12-15）。之后的小版本：0.5.1 工具栏的 Settings 按钮；0.5.2 界面文字写作 RootHide；0.5.3、0.5.5 Choose Apps 列表滚动（改成 Settings 窗口上的表单和表格，原来的 `runModal` 嵌在主线程任务里卡住滚动）；0.5.4 Device > Restart SpringBoard；0.5.5 默认位置改为檀香山 Waikiki，只在选 This Mac's Location 时才向 macOS 要定位权限，退出时显示 "Stopping iOS…"；0.5.6 Choose Apps 不列主屏不显示的系统 App（`LSApplicationLaunchProhibited`、`SBIconVisibilityDefaultVisible` 为假）。
+- [x] 天气（2026-12-16 复查）：位置与网络都通，请求卡在 Mescal 签名（`AMSErrorDomain` 12，要 `fairplayd` 与 SEP），仍归「不做」；上游 main 同样禁用 `fairplayd`。
 
 #### 0.6 硬件与系统接口
 
@@ -507,13 +508,20 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [ ] 蓝牙、NFC、蜂窝：逐项明确标为不支持，App 不卡在等待上。
 - [ ] 缺的系统调用和 IOKit 接口：跑一遍 `--log missing` 统计，按出现频率补。
 
-#### 0.7 ARM Linux
+#### 0.7 手机里的 Skydive：AI 替你操作 iOS（2026-12-16 定）
 
-- [ ] `ikernel` 本来就在 arm64 Linux 上运行，补一个桌面窗口端（mac-panel 的 Linux 版）。见「之后的平台」。
+方向参照 OpenAI 的 Skydive（2026-12-14 发布，ChatGPT 的 macOS 版里，AI 看着屏幕、听你说话、直接操作电脑；你看得到它在做什么，随时可以纠正或叫停）。Carryseed 里做的是同一件事，对象换成 iOS：AI 看 iOS 的屏幕，按你说的在 iOS 里点、划、打字、开 App。Carryseed 已经有屏幕帧、触摸、按键、打开 App 的接口（panel 链路与 web-panel），缺的是给 AI 用的那一层。
+
+- [ ] 给 AI 的接口：Mac App 带一个本地 MCP 服务（只听 127.0.0.1，开关在 Settings，默认关），工具有截屏、点、划、输入文字、按键（Home、锁屏、音量）、打开 App、列出 App；Claude、Codex 等现成的 agent 直接接上。
+- [ ] 读得懂屏幕：guest 里的助手读 iOS 的无障碍树（元素、文字、位置），AI 按元素操作，不只靠截图猜坐标；更快也更准。
+- [ ] 快：截屏直接取 Mac 已有的屏幕帧，不经编码往返；一串动作一次下发（像 batch），每步之后等屏幕稳定再回报。
+- [ ] 看得见、停得下：Mac 窗口上显示 AI 正在做的动作（点在哪、在输入什么），一个按钮或一个键随时叫停；AI 操作时人的触摸优先。
+- [ ] 说话：按住一个键说话，Mac 的麦克风转文字后交给 AI（先用 macOS 自带的语音识别，不额外发出去）。
+- [ ] 内置的助手（之后）：不装别的 agent 也能用，用户自己填模型的 API key；先做 MCP，内置的看需要。
+- [ ] 边界：只操作 Carryseed 里的 iOS，不碰 Mac 本身；付款、发消息、删除这类不可撤销的动作，AI 停下来问人（与 Skydive 一样由人确认）。
 
 #### 以后，不阻塞版本
 
-- ARM Windows：有设备后开始。
 - GitHub 组织、商标检索（0.1.0 的余项）。
 
 #### 不做
@@ -533,10 +541,6 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - **上游**：独立发展，短期不提 PR（0.2 节）。上游修了与本项目相关的问题时按需挑着合并。
 - **命名**：项目名定为 Carryseed（2026-12-13 由 Pipsill 改名，0.1.0 仍叫 Pipsill），对外以"based on iDroid"说明来源。上游 `TRADEMARKS.md` 不允许改动过的版本使用 iDroid 的名字或相近的名字，因此不叫 iDroidMac。
 
-### 之后的平台
+### 平台
 
-先把 Mac 做好，再做 ARM 版 Windows 和 ARM 版 Linux（2026-12-13 定）。
-
-- **ARM Linux**：`ikernel` 本来就是 Linux 程序，用 seccomp 拦截系统调用，可直接运行（`IDROID_TARGET=local` 已支持 arm64 Linux）；要补的是桌面窗口端（类似 `mac-panel` 的客户端）。
-- **ARM Windows**：最直接是 WSL2（同样是 Linux 虚拟机，与 Mac 上的 Docker 同一思路）；不用虚拟机则需要 Windows Hypervisor Platform 自己陷入 `svc`（同 5.3）。暂无设备，有设备后开始。
-- **x86 电脑**：需要 CPU 模拟，不在本项目范围内。
+只做 Mac（2026-12-16 定）。原定 Mac 之后再做 ARM Windows 与 ARM Linux（2026-12-13），现在都不做；x86 电脑要 CPU 模拟，也不在范围内。

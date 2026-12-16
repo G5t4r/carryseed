@@ -462,6 +462,15 @@ class TweakAppsTests(unittest.TestCase):
         self.app("Applications/Setup.app", dict(CFBundleIdentifier="com.apple.purplebuddy",
                  CFBundleExecutable="Setup", SBAppTags=["hidden"]))
         self.app("Applications/NoExe.app", dict(CFBundleIdentifier="com.apple.noexe"))
+        self.app("Applications/SequoiaTranslator.app", dict(CFBundleIdentifier="com.apple.Translate",
+                 CFBundleExecutable="SequoiaTranslator", CFBundleName="SequoiaTranslator"))
+        (self.root / "Applications/SequoiaTranslator.app/InfoPlist.loctable").write_bytes(plistlib.dumps(
+            dict(en=dict(CFBundleDisplayName="Translate"), ja=dict(CFBundleDisplayName="翻訳")), fmt=plistlib.FMT_BINARY))
+        self.app("Applications/ActivityMessagesApp.app", dict(CFBundleIdentifier="com.apple.ActivityMessagesApp",
+                 CFBundleExecutable="ActivityMessagesApp", LSApplicationLaunchProhibited=True))
+        self.app("Applications/PreviewShell.app", dict(CFBundleIdentifier="com.apple.PreviewShell",
+                 CFBundleExecutable="PreviewShell", CFBundleName="Xcode Previews",
+                 SBIconVisibilityDefaultVisible=False))
         self.app("private/var/containers/Bundle/Application/A/X.app",
                  dict(CFBundleIdentifier="com.example.x", CFBundleDisplayName="Example"))
         # A jbroot beside the containers is not an app.
@@ -472,6 +481,7 @@ class TweakAppsTests(unittest.TestCase):
             ("com.apple.springboard", "Home Screen", "system"),
             ("com.apple.calculator", "Calculator", "system"),
             ("com.apple.mobilesafari", "Safari", "system"),
+            ("com.apple.Translate", "Translate", "system"),
             ("com.example.x", "Example", "installed"),
         ])
         self.assertEqual(listed["picked"], [])
