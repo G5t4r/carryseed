@@ -1613,11 +1613,11 @@ private final class Settings: NSObject {
         placeStatus.widthAnchor.constraint(equalToConstant: 270).isActive = true
         refreshLocation()
 
-        packagesKind.addItems(withTitles: ["Off", "Rootless", "roothide"])
+        packagesKind.addItems(withTitles: ["Off", "Rootless", "RootHide"])
         packagesKind.autoenablesItems = false
         packagesKind.target = self
         packagesKind.action = #selector(changeKind)
-        packagesKind.toolTip = "Sileo and its packages: rootless's in /var/jb, or roothide's in a hidden folder with tweaks only in the apps you choose"
+        packagesKind.toolTip = "Sileo and its packages: rootless's in /var/jb, or RootHide's in a hidden folder with tweaks only in the apps you choose"
         tweaks.target = self
         tweaks.action = #selector(changeTweaks)
         tweaks.toolTip = "Load the installed tweaks into SpringBoard and apps"
@@ -1630,7 +1630,7 @@ private final class Settings: NSObject {
         removePackages.toolTip = "Delete the installed packages: every package, tweak and Sileo, and the apps they brought"
         let notes = [
             "Tweaks are other people's code. If SpringBoard keeps crashing with them, iOS starts without them until the next restart.",
-            "Rootless and roothide cannot share one iOS: to change, choose Off and remove the packages first. Turning packages off keeps them. Changes apply when iOS restarts.",
+            "Rootless and RootHide cannot share one iOS: to change, choose Off and remove the packages first. Turning packages off keeps them. Changes apply when iOS restarts.",
         ].map { text -> NSTextField in
             let note = NSTextField(wrappingLabelWithString: text)
             note.textColor = .secondaryLabelColor
@@ -1850,7 +1850,7 @@ private final class Settings: NSObject {
         packagesNote.stringValue = [
             "Sileo installs packages from Procursus and other repositories. The first start with packages on downloads a bootstrap and Sileo (about 24 MB) from their projects.",
             "Rootless: Sileo and the Procursus packages in /var/jb, with tweaks, if on, in SpringBoard and every app.",
-            "roothide: Sileo and roothide's packages in a hidden folder with a random name, with tweaks only in the apps you choose; the others run as if no packages were there.",
+            "RootHide: Sileo and RootHide's packages in a hidden folder with a random name, with tweaks only in the apps you choose; the others run as if no packages were there.",
         ][kind]
         restartForPackages.isHidden = true
         let removing = kind == 0 && defaults.bool(forKey: GuestVM.removeKey)
@@ -1896,7 +1896,7 @@ private final class Settings: NSObject {
                 packagesStatus.stringValue = "iOS is running with the previous choice; restart iOS to apply this one."
                 restartForPackages.isHidden = false
             } else if state.roothide == true {
-                packagesStatus.stringValue = "roothide is on; tweaks go into the apps you choose."
+                packagesStatus.stringValue = "RootHide is on; tweaks go into the apps you choose."
             } else if state.sileo {
                 packagesStatus.stringValue = state.tweaks ? "Sileo is on, with tweaks." : "Sileo is on."
             }
@@ -1908,10 +1908,10 @@ private final class Settings: NSObject {
         guard kind != chosenKind else { return }
         if kind != 0 {
             let alert = NSAlert()
-            alert.messageText = kind == 1 ? "Turn on rootless packages?" : "Turn on roothide packages?"
+            alert.messageText = kind == 1 ? "Turn on rootless packages?" : "Turn on RootHide packages?"
             alert.informativeText = (kind == 1
                 ? "The next start of iOS downloads the Procursus bootstrap and Sileo from their projects and installs them in /var/jb."
-                : "The next start of iOS downloads roothide's Procursus bootstrap and Sileo from roothide's project and installs them in a hidden folder. Tweaks go only into the apps you choose here.")
+                : "The next start of iOS downloads RootHide's Procursus bootstrap and Sileo from RootHide's project and installs them in a hidden folder. Tweaks go only into the apps you choose here.")
                 + " Packages from Sileo's repositories are not Carryseed's and run with the rights their installers give them.\n\nTo change to the other kind later, the packages have to be removed first."
             alert.addButton(withTitle: "Turn On")
             alert.addButton(withTitle: "Cancel")
@@ -2026,8 +2026,8 @@ private final class Settings: NSObject {
             let alert = NSAlert()
             alert.alertStyle = .warning
             let roothide = defaults.string(forKey: GuestVM.installedKey) == "roothide"
-            alert.messageText = roothide ? "Remove the roothide packages?" : "Remove the packages?"
-            alert.informativeText = "The next start of iOS deletes " + (roothide ? "roothide's folder" : "/var/jb") + ": every package and tweak, Sileo and its sources, and the downloaded bootstrap. The apps they brought (Sileo, a terminal) leave the Home Screen with their data.\n\nYour own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's preferences stay too; without the tweaks they do nothing.\n\nThis cannot be undone. Turning packages on again, of either kind, starts from a fresh download."
+            alert.messageText = roothide ? "Remove the RootHide packages?" : "Remove the packages?"
+            alert.informativeText = "The next start of iOS deletes " + (roothide ? "RootHide's folder" : "/var/jb") + ": every package and tweak, Sileo and its sources, and the downloaded bootstrap. The apps they brought (Sileo, a terminal) leave the Home Screen with their data.\n\nYour own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's preferences stay too; without the tweaks they do nothing.\n\nThis cannot be undone. Turning packages on again, of either kind, starts from a fresh download."
             alert.addButton(withTitle: "Remove")
             alert.addButton(withTitle: "Cancel")
             alert.buttons[0].hasDestructiveAction = true
