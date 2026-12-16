@@ -1588,6 +1588,50 @@ private struct TweakApps: Decodable {
 
 @MainActor
 private final class SettingsTabs: NSTabViewController {
+    func addTab(_ title: String, symbol: String, content: NSView, height: CGFloat) {
+        let controller = NSViewController()
+        let size = CGSize(width: 420, height: height)
+        controller.view = NSView(frame: CGRect(origin: .zero, size: size))
+        controller.preferredContentSize = size
+        controller.view.addSubview(content)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            content.centerXAnchor.constraint(equalTo: controller.view.centerXAnchor),
+            content.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 20),
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: controller.view.leadingAnchor, constant: 20),
+        ])
+        controller.title = title  // the window shows the selected tab's name, as System Settings does
+        let item = NSTabViewItem(viewController: controller)
+        item.label = title
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        addTabViewItem(item)
+    }
+
+    func addAbout() {
+        let name = NSTextField(labelWithString: "Carryseed")
+        name.font = .systemFont(ofSize: 22, weight: .bold)
+        let version = NSTextField(labelWithString: appVersion.map { "Version \($0)" } ?? "")
+        version.textColor = .secondaryLabelColor
+        let links = projectLinks.map { title, url in
+            let button = NSButton(title: title, target: self, action: #selector(openLink(_:)))
+            button.isBordered = false
+            button.attributedTitle = NSAttributedString(string: title, attributes: [
+                .foregroundColor: NSColor.linkColor, .font: NSFont.systemFont(ofSize: 13),
+            ])
+            button.toolTip = url
+            button.setAccessibilityLabel(title)
+            return button
+        }
+        let about = column([appIcon(), name, version, NSTextField(labelWithString: credits),
+                            NSStackView(views: Array(links.prefix(2))),
+                            NSStackView(views: Array(links.dropFirst(2)))], spacing: 8)
+        addTab("About", symbol: "info.circle", content: about, height: 290)
+    }
+
+    @objc private func openLink(_ sender: NSButton) {
+        if let url = URL(string: sender.toolTip ?? "") { NSWorkspace.shared.open(url) }
+    }
+
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         super.tabView(tabView, didSelect: tabViewItem)
         guard let size = tabViewItem?.viewController?.preferredContentSize else { return }
@@ -1604,8 +1648,8 @@ private final class Settings: NSObject {
         let connected: Bool
     }
 
-    private let tabs = SettingsTabs()
-    private lazy var window = NSWindow(contentViewController: tabs)
+    let tabs = SettingsTabs()
+    lazy var window = NSWindow(contentViewController: tabs)
     let connection = NSTextField(labelWithString: "")
     let pinch = NSButton(checkboxWithTitle: "Two-Finger Drag", target: nil, action: nil)
     private let slider = NSSlider(value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
@@ -1668,7 +1712,7 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, diskSize],
             [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
         ]
-        addTab("General", symbol: "gearshape", content: grid(rows), height: 360)
+        tabs.addTab("General", symbol: "gearshape", content: grid(rows), height: 360)
 
         slider.isContinuous = false
         slider.target = self
@@ -1716,7 +1760,7 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, mapButton],
             [NSGridCell.emptyContentView, placeStatus],
         ])
-        addTab("Device", symbol: "iphone", content: device, height: 446)
+        tabs.addTab("Device", symbol: "iphone", content: device, height: 446)
         mapButton.target = self
         mapButton.action = #selector(openMap)
         mapButton.image = NSImage(systemSymbolName: "map", accessibilityDescription: nil)
@@ -1773,7 +1817,7 @@ private final class Settings: NSObject {
         let injection = NSStackView(views: [tweaks, chooseApps])
         injection.orientation = .vertical
         injection.alignment = .leading
-        addTab("Packages", symbol: "shippingbox", content: grid([
+        tabs.addTab("Packages", symbol: "shippingbox", content: grid([
             [NSTextField(labelWithString: "Packages:"), packagesKind],
             [NSGridCell.emptyContentView, packagesNote],
             [NSTextField(labelWithString: "Tweaks:"), injection],
@@ -1785,29 +1829,12 @@ private final class Settings: NSObject {
         ]), height: 450)
         refreshPackages()
 
-        let name = NSTextField(labelWithString: "Carryseed")
-        name.font = .systemFont(ofSize: 22, weight: .bold)
-        let version = NSTextField(labelWithString: appVersion.map { "Version \($0)" } ?? "")
-        version.textColor = .secondaryLabelColor
-        let links = projectLinks.map { title, url in
-            let button = NSButton(title: title, target: self, action: #selector(openLink(_:)))
-            button.isBordered = false
-            button.attributedTitle = NSAttributedString(string: title, attributes: [
-                .foregroundColor: NSColor.linkColor, .font: NSFont.systemFont(ofSize: 13),
-            ])
-            button.toolTip = url
-            button.setAccessibilityLabel(title)
-            return button
-        }
-        let about = column([appIcon(), name, version, NSTextField(labelWithString: credits),
-                            NSStackView(views: Array(links.prefix(2))),
-                            NSStackView(views: Array(links.dropFirst(2)))], spacing: 8)
-        addTab("About", symbol: "info.circle", content: about, height: 290)
+        tabs.addAbout()
         tabs.selectedTabViewItemIndex = 0
         tabs.preferredContentSize = tabs.tabViewItems[0].viewController?.preferredContentSize ?? .zero
         window.styleMask = [.titled, .closable]
         window.setContentSize(tabs.preferredContentSize)
-        window.title = "Carryseed Settings"
+        window.title = "Settings for " + vm.device.name
         window.isReleasedWhenClosed = false
         window.center()
     }
@@ -1820,25 +1847,6 @@ private final class Settings: NSObject {
         grid.column(at: 1).xPlacement = .leading
         grid.yPlacement = .center
         return grid
-    }
-
-    private func addTab(_ title: String, symbol: String, content: NSView, height: CGFloat) {
-        let controller = NSViewController()
-        let size = CGSize(width: 420, height: height)
-        controller.view = NSView(frame: CGRect(origin: .zero, size: size))
-        controller.preferredContentSize = size
-        controller.view.addSubview(content)
-        content.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            content.centerXAnchor.constraint(equalTo: controller.view.centerXAnchor),
-            content.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 20),
-            content.leadingAnchor.constraint(greaterThanOrEqualTo: controller.view.leadingAnchor, constant: 20),
-        ])
-        controller.title = title  // the window shows the selected tab's name, as System Settings does
-        let item = NSTabViewItem(viewController: controller)
-        item.label = title
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        tabs.addTabViewItem(item)
     }
 
     private func resource(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> NSTextField {
@@ -2150,16 +2158,11 @@ private final class Settings: NSObject {
         vm.restart()
     }
 
-    func show() {
+    func refresh() {
         refreshCamera()
         refreshVM()
         refreshPackages()
-        window.makeKeyAndOrderFront(nil)
         request()
-    }
-
-    @objc private func openLink(_ sender: NSButton) {
-        if let url = URL(string: sender.toolTip ?? "") { NSWorkspace.shared.open(url) }
     }
 
     @objc private func changeHeading() {
@@ -2334,20 +2337,12 @@ private final class TimeZoneSync {
     private var sent: String?
     private var retry: Timer?
 
-    func start() {
-        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil,
-                                               queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.send() }
-        }
-        send()
-    }
-
     func resend() {
         sent = nil
         send()
     }
 
-    private func send() {
+    func send() {
         retry?.invalidate()
         retry = nil
         NSTimeZone.resetSystemTimeZone()
@@ -2367,8 +2362,8 @@ private final class TimeZoneSync {
                 FileHandle.standardError.write(Data("time zone \(zone): not in iOS's zone data\n".utf8))
                 sent = zone
             } else {
-                retry = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
-                    MainActor.assumeIsolated { self.send() }
+                retry = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.send() }
                 }
             }
         }
@@ -2429,6 +2424,13 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
         manager.distanceFilter = 20
     }
 
+    func stop() {
+        started = false
+        retry?.invalidate()
+        manager.stopUpdatingLocation()
+        MapPicker.close(self)
+    }
+
     func start() {
         started = true
         apply()
@@ -2446,7 +2448,7 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
     }
 
     private func apply() {
-        guard started else { return }
+        guard started else { changed?(); return }
         if mode == .mac {
             manager.requestWhenInUseAuthorization()
             manager.startUpdatingLocation()
@@ -2496,8 +2498,8 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
             if status == 200 || status == 400 {
                 sent = body
             } else {
-                retry = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { _ in
-                    MainActor.assumeIsolated { self.send() }
+                retry = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.send() }
                 }
             }
         }
@@ -2542,17 +2544,16 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
 }
 
 @MainActor
-private final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, NSMenuDelegate {
-    private lazy var timeZone = TimeZoneSync(vm: vm)
+private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSMenuDelegate, NSMenuItemValidation {
+    unowned let app: AppDelegate
+    private(set) var closing = false
     private lazy var location = LocationSync(vm: vm)
     private lazy var cameraLink = CameraLink(device: vm.device)
-    private var locationItems: [LocationSync.Mode: NSMenuItem] = [:]
-    private let updates = UpdateChecker()
     private let panel: PanelLink
     let vm: GuestVM
     private var audio: AudioLink?
     private let view: PanelView
-    private let window: NSWindow
+    let window: NSWindow
     private var timer: Timer?
     private var refreshHz: UInt32 = 0
     private var latestImage: CGImage?
@@ -2567,14 +2568,14 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private var installQueue: [URL] = []
     private var installBatch = 0  // how many the current run of installs has taken, for "2 of 3"
     private var installFailures: [String] = []
-    private let appsMenu = NSMenu(title: "Apps")
+    let appsMenu = NSMenu(title: "Apps")
     private var installedApps: [InstalledApp] = []
     private var hideStatus: Task<Void, Never>?
     private var hideConfirmation: Task<Void, Never>?
     private var connection = "Paused"
     private var showHUD = false
-    private var pinchItem: NSMenuItem?
-    private var settings: Settings?
+    weak var settings: Settings?
+    private var installTask: Task<Void, Never>?
     private var safeModeWatch: Task<Void, Never>?
     private let hostDisplay = HostDisplay()
     private var started = false
@@ -2583,7 +2584,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private let keepConnected = ["CARRYSEED_KEEP_CONNECTED", "PIPSILL_KEEP_CONNECTED"]  // the latter: the name before 0.2
         .contains { ProcessInfo.processInfo.environment[$0] == "1" }
 
-    init(device: Device) {
+    init(device: Device, app: AppDelegate) {
+        self.app = app
         vm = GuestVM(device: device)
         let panel = PanelLink(heading: device.integer(forKey: MotionSensors.headingKey))
         self.panel = panel
@@ -2603,7 +2605,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         window.contentView = view
         window.delegate = self
-        window.title = "Carryseed"
+        window.isReleasedWhenClosed = false
+        window.title = device.name
         window.collectionBehavior.insert(.fullScreenPrimary)
         // A phone-shaped window is narrow: the title gives its room to the device buttons.
         window.titleVisibility = .hidden
@@ -2615,17 +2618,20 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         window.toolbar = toolbar
         window.contentAspectRatio = initialSize
         window.contentMinSize = CGSize(width: 300, height: 300 * initialSize.height / initialSize.width)
-        if !window.setFrameUsingName("CarryseedMain") {
+        let frame = device.legacy ? "CarryseedMain" : "CarryseedDevice-" + device.id
+        if !window.setFrameUsingName(frame) {
             resizeWindow(width: 390)
             window.center()
         }
-        window.setFrameAutosaveName("CarryseedMain")
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        installMenus()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        window.setFrameAutosaveName(frame)
+        appsMenu.delegate = self
+        NotificationCenter.default.addObserver(view, selector: #selector(PanelView.menuAction(_:)),
+                                               name: NSMenu.willSendActionNotification, object: nil)
+        location.changed = { [weak self] in self?.settings?.refreshLocation() }
+        vm.shouldStart = { [weak self] in
+            guard let self, !self.closing else { return false }
+            return self.app.allowStart(self.vm)
+        }
         view.wake = { [weak self] in
             guard let self, self.wasDark, self.view.session != nil else { return false }
             self.press(0x30)
@@ -2634,16 +2640,19 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         updateVisibility()
         scheduleDisplay(hz: 0)
         vm.changed = { [weak self] in self?.vmChanged() }
-        if autoStart { startVM() } else if !started { view.showStart { [weak self] in self?.startVM() } }
-        updates.checkAtLaunch()
+        view.showStart { [weak self] in self?.startVM() }
+    }
+
+    func open(start: Bool) {
+        guard !closing else { return }
+        window.makeKeyAndOrderFront(nil)
+        if start || autoStart { startVM() }
     }
 
     // iOS starts when asked: the Start iOS button, or an app to install.
     private func startVM() {
-        guard !started else { return }
-        started = true
+        guard !closing, !vm.active else { return }
         vm.start()
-        present()
     }
 
     private func connect(panelPort: UInt16, audioPort: UInt16, volumePort: UInt16, cameraPort: UInt16) {
@@ -2655,17 +2664,19 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             audio?.start()
             cameraLink.start(port: cameraPort)
-            timeZone.start()
+            app.syncZone(vm)
             location.start()
         } else {
-            timeZone.resend()
+            app.syncZone(vm)
             location.resend()
         }
         panel.setVisible(visible)
     }
 
     private func vmChanged() {
-        if vm.active && !started { started = true }  // started some other way, as by Reset iOS
+        app.refreshDevices()
+        guard !closing else { return }
+        started = true
         view.showSetup(false)
         if vm.running, vm.ports.count == 5 {
             connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3],
@@ -2749,36 +2760,39 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard vm.active else { return .terminateNow }
-        view.releaseKeys()
-        vm.stop { stopped in sender.reply(toApplicationShouldTerminate: stopped) }
-        return .terminateLater
-    }
-
-    @objc private func checkForUpdates() { updates.check(userInitiated: true) }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-
     func windowDidChangeOcclusionState(_ notification: Notification) { updateVisibility() }
     func windowDidMiniaturize(_ notification: Notification) { updateVisibility() }
     func windowDidDeminiaturize(_ notification: Notification) { updateVisibility() }
-    func windowDidBecomeKey(_ notification: Notification) { window.makeFirstResponder(view) }
+    func windowDidBecomeKey(_ notification: Notification) {
+        window.makeFirstResponder(view)
+        app.focus(self)
+    }
     func windowDidResignKey(_ notification: Notification) {
+        app.focus(nil)
         view.releaseKeys()
         view.cancelTouch()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { view.releaseKeys() }
+    func releaseKeys() { view.releaseKeys() }
 
     func windowWillClose(_ notification: Notification) {
+        closing = true
+        window.setFrameAutosaveName("")
+        view.showSetup(false)
+        installTask?.cancel()
+        installQueue.removeAll()
+        safeModeWatch?.cancel()
+        location.stop()
+        hostDisplay.setShowing(false)
         view.cancelTouch()
         view.releaseKeys()
         panel.setVisible(false)
         timer?.invalidate()
+        app.closed(self)
     }
 
     private func updateVisibility() {
+        guard !closing else { return }
         // CARRYSEED_KEEP_CONNECTED=1: stay on the panel link while covered by other windows too
         // (for a screen recorder, or a tool that drives the window in the background).
         let value = window.isVisible && !window.isMiniaturized
@@ -2870,12 +2884,12 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         window.setFrame(window.constrainFrameRect(window.frame, to: screen), display: true)
     }
 
-    @objc private func zoomDisplay(_ sender: NSMenuItem) {
+    @objc func zoomDisplay(_ sender: NSMenuItem) {
         let actual = view.panelSize == .zero ? 390 : view.displaySize.width / 3
         resizeWindow(width: sender.tag == 0 ? actual : view.bounds.width * (sender.tag > 0 ? 1.1 : 1/1.1))
     }
 
-    @objc private func toggleHUD(_ sender: NSMenuItem) {
+    @objc func toggleHUD(_ sender: NSMenuItem) {
         showHUD.toggle()
         sender.state = showHUD ? .on : .off
     }
@@ -2901,7 +2915,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
     // iOS turns the app if it has a landscape layout; the window turns the picture either way.
-    @objc private func rotateDevice(_ sender: NSMenuItem) {
+    @objc func rotateDevice(_ sender: NSMenuItem) {
         let turn = max(-1, min(1, view.turn + sender.tag))
         guard turn != view.turn else { return }
         // The picture keeps its scale: points of the window a pixel of the panel.
@@ -2966,7 +2980,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         let done: Bool?
     }
 
-    @objc private func chooseApp() {
+    @objc func chooseApp() {
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [UTType(filenameExtension: "ipa")!]
         picker.allowsMultipleSelection = true
@@ -2979,11 +2993,6 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    // Finder's Open With, a double-click once the .ipa type is ours, or `open -a Carryseed X.ipa`.
-    func application(_ application: NSApplication, open urls: [URL]) {
-        install(urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" })
-    }
-
     private func showInstall(_ message: String) {
         guard view.installStatus.isHidden || view.installStatus.label.stringValue != message else { return }
         fputs("Install: \(message)\n", stderr)
@@ -2992,7 +3001,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     // Files join a queue and install one at a time, in order; a failure does not stop the rest.
-    private func install(_ files: [URL]) {
+    func install(_ files: [URL]) {
         let new = files.filter { file in !installQueue.contains(file) }
         guard !new.isEmpty else { return }
         installQueue += new
@@ -3004,12 +3013,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         installBatch = 0
         installFailures = []
         hideStatus?.cancel()
-        Task {
-            while !installQueue.isEmpty {
+        installTask = Task {
+            while !installQueue.isEmpty && !Task.isCancelled {
                 let file = installQueue.removeFirst()
                 installBatch += 1
                 if let failure = await installOne(file) { installFailures.append(failure) }
             }
+            guard !Task.isCancelled else { return }
             if installBatch > 1 {
                 showInstall(installFailures.isEmpty
                     ? "Installed \(installBatch) apps"
@@ -3046,7 +3056,8 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         startVM()
         let deadline = ProcessInfo.processInfo.systemUptime + 60
         showInstall("Waiting for Linux…")
-        while vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
+        guard vm.active else { return fail(vm.failure ?? "Start cancelled.") }
+        while !Task.isCancelled && vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
             if let base = vm.webPanelURL {
                 let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
                                        cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1)
@@ -3192,26 +3203,36 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    @objc private func showSettings() {
-        if settings == nil {
-            let preferences = Settings(vm: vm, cameraLink: cameraLink, location: location, motion: panel.motion)
-            preferences.connection.stringValue = connection
-            preferences.pinch.target = self
-            preferences.pinch.action = #selector(togglePinchDrags(_:))
-            preferences.pinch.state = view.pinchDrags ? .on : .off
-            settings = preferences
-        }
-        settings?.show()
+    func makeSettings() -> Settings {
+        let preferences = Settings(vm: vm, cameraLink: cameraLink, location: location, motion: panel.motion)
+        preferences.connection.stringValue = connection
+        preferences.pinch.target = self
+        preferences.pinch.action = #selector(togglePinchDrags(_:))
+        preferences.pinch.state = view.pinchDrags ? .on : .off
+        settings = preferences
+        return preferences
     }
 
     // Device > Restart SpringBoard: the Home Screen starts again (POST /api/respring), as
     // Sileo's respring does, so that tweaks installed since load without restarting iOS.
     // Restart SpringBoard needs iOS running; the other items are as before (enabled).
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(restartSpringBoard) ? vm.webPanelURL != nil : true
+        guard window.isKeyWindow else { return false }
+        switch item.action {
+        case #selector(toggleHUD(_:)): item.state = showHUD ? .on : .off
+        case #selector(togglePinchDrags(_:)): item.state = view.pinchDrags ? .on : .off
+        case #selector(chooseLocation(_:)):
+            item.state = item.representedObject as? String == location.mode.rawValue ? .on : .off
+            if item.representedObject as? String == LocationSync.Mode.custom.rawValue, let c = location.custom {
+                item.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
+            }
+        case #selector(restartSpringBoard): return vm.webPanelURL != nil
+        default: break
+        }
+        return true
     }
 
-    @objc private func restartSpringBoard() {
+    @objc func restartSpringBoard() {
         guard let base = vm.webPanelURL else { NSSound.beep(); return }
         var request = URLRequest(url: base.appendingPathComponent("api/respring"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
@@ -3221,17 +3242,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         Task { _ = try? await URLSession.shared.data(for: request) }
     }
 
-    @objc private func showAbout() {
-        var options: [NSApplication.AboutPanelOptionKey: Any] = [
-            .applicationName: "Carryseed",
-            .applicationIcon: NSApp.applicationIconImage as Any,
-            .credits: NSAttributedString(string: credits, attributes: [.foregroundColor: NSColor.labelColor]),
-        ]
-        if let appVersion { options[.applicationVersion] = appVersion }
-        NSApp.orderFrontStandardAboutPanel(options: options)
-    }
-
-    private struct Command {
+    struct Command {
         let title: String
         let symbol: String
         let key: String
@@ -3240,7 +3251,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         var id: NSToolbarItem.Identifier { .init(symbol) }
     }
 
-    private lazy var commands = [
+    static let commands = [
         Command(title: "Home", symbol: "house", key: "H", action: #selector(pressButton(_:)), tag: 0x40),
         Command(title: "Lock", symbol: "lock", key: "l", action: #selector(pressButton(_:)), tag: 0x30),
         Command(title: "Volume Down", symbol: "speaker.minus", key: "\u{f701}", action: #selector(pressButton(_:)), tag: 0xea),
@@ -3253,7 +3264,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + commands.map(\.id) + [.space, Self.settingsItem]
+        [.flexibleSpace] + Self.commands.map(\.id) + [.space, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -3268,13 +3279,13 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
             item.paletteLabel = "Settings"
             item.toolTip = "Settings"
             item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
-            item.target = self
-            item.action = #selector(showSettings)
+            item.target = app
+            item.action = #selector(AppDelegate.showSettings)
             // A narrow window moves the device buttons into the overflow menu before this one.
             item.visibilityPriority = .high
             return item
         }
-        guard let command = commands.first(where: { $0.id == id }) else { return nil }
+        guard let command = Self.commands.first(where: { $0.id == id }) else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = command.title
         item.paletteLabel = command.title
@@ -3286,114 +3297,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         return item
     }
 
-    private func installMenus() {
-        let bar = NSMenu()
-        func menu(_ title: String) -> NSMenu {
-            let item = NSMenuItem()
-            bar.addItem(item)
-            let submenu = NSMenu(title: title)
-            item.submenu = submenu
-            return submenu
-        }
-        let app = menu("Carryseed")
-        app.addItem(withTitle: "About Carryseed", action: #selector(showAbout), keyEquivalent: "").target = self
-        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
-        app.addItem(.separator())
-        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
-        app.addItem(.separator())
-        app.addItem(withTitle: "Hide Carryseed", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),
-                    keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
-        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
-        app.addItem(.separator())
-        app.addItem(withTitle: "Quit Carryseed", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-
-        let device = menu("Device")
-        for command in commands {
-            let item = device.addItem(withTitle: command.title, action: command.action, keyEquivalent: command.key)
-            item.target = self
-            item.tag = command.tag
-            item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
-        }
-        device.addItem(.separator())
-        pinchItem = device.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
-                                   keyEquivalent: "")
-        pinchItem?.target = self
-        device.addItem(.separator())
-        for (title, key, tag) in [("Rotate Left", "\u{f702}", 1), ("Rotate Right", "\u{f703}", -1)] {
-            let item = device.addItem(withTitle: title, action: #selector(rotateDevice(_:)), keyEquivalent: key)
-            item.target = self
-            item.tag = tag
-            item.image = NSImage(systemSymbolName: tag > 0 ? "rotate.left" : "rotate.right", accessibilityDescription: title)
-        }
-        device.addItem(withTitle: "Restart SpringBoard", action: #selector(restartSpringBoard),
-                       keyEquivalent: "").target = self
-        device.addItem(.separator())
-        let place = NSMenu(title: "Location")
-        for (title, mode) in [("None", LocationSync.Mode.none), ("This Mac's Location", .mac),
-                              ("Custom Location…", .custom)] {
-            let item = place.addItem(withTitle: title, action: #selector(chooseLocation(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            locationItems[mode] = item
-        }
-        let placeItem = device.addItem(withTitle: "Location", action: nil, keyEquivalent: "")
-        placeItem.image = NSImage(systemSymbolName: "location", accessibilityDescription: "Location")
-        placeItem.submenu = place
-        location.changed = { [weak self] in
-            self?.showLocationChoice()
-            self?.settings?.refreshLocation()
-        }
-        showLocationChoice()
-
-        appsMenu.delegate = self
-        let appsItem = NSMenuItem()
-        appsItem.submenu = appsMenu
-        bar.addItem(appsItem)
-
-        let display = menu("View")
-        for (title, key, tag) in [("Actual Size", "0", 0), ("Zoom In", "+", 1), ("Zoom Out", "-", -1)] {
-            let item = display.addItem(withTitle: title, action: #selector(zoomDisplay(_:)), keyEquivalent: key)
-            item.target = self
-            item.tag = tag
-        }
-        display.addItem(.separator())
-        display.addItem(withTitle: "Show Performance HUD", action: #selector(toggleHUD(_:)), keyEquivalent: "").target = self
-        display.addItem(.separator())
-        let full = display.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
-                                   keyEquivalent: "f")
-        full.keyEquivalentModifierMask = [.command, .control]
-        full.target = window
-
-        let windows = menu("Window")
-        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        windows.addItem(.separator())
-        windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
-        NSApp.windowsMenu = windows
-
-        let help = menu("Help")
-        for (title, url) in projectLinks {
-            let item = help.addItem(withTitle: title == "Website" ? "Carryseed Website" : title,
-                                    action: #selector(openLink(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = url
-        }
-        NSApp.helpMenu = help
-        NSApp.mainMenu = bar
-        // AppKit can dispatch a key equivalent before it reaches the panel responder.
-        NotificationCenter.default.addObserver(view, selector: #selector(PanelView.menuAction(_:)),
-                                               name: NSMenu.willSendActionNotification, object: nil)
-    }
-
-    private func showLocationChoice() {
-        for (mode, item) in locationItems { item.state = mode == location.mode ? .on : .off }
-        if let c = location.custom {
-            locationItems[.custom]?.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
-        }
-    }
-
-    @objc private func chooseLocation(_ sender: NSMenuItem) {
+    @objc func chooseLocation(_ sender: NSMenuItem) {
         guard let mode = (sender.representedObject as? String).flatMap(LocationSync.Mode.init) else { return }
         switch mode {
         case .custom:
@@ -3413,15 +3317,10 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         }
     }
 
-    @objc private func togglePinchDrags(_ sender: Any) {
+    @objc func togglePinchDrags(_ sender: Any) {
         view.pinchDrags.toggle()
         let state: NSControl.StateValue = view.pinchDrags ? .on : .off
-        pinchItem?.state = state
         settings?.pinch.state = state
-    }
-
-    @objc private func openLink(_ sender: NSMenuItem) {
-        if let url = URL(string: sender.representedObject as? String ?? "") { NSWorkspace.shared.open(url) }
     }
 
     @objc private func pressButton(_ sender: Any) {
@@ -3458,19 +3357,354 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 }
 
 @MainActor
+private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowDelegate {
+    private let updates = UpdateChecker()
+    private var store: DeviceStore?
+    private var devicesWindow: DevicesWindow?
+    private var controllers = [String: DeviceController]()
+    private var zones = [String: TimeZoneSync]()
+    private let appsItem = NSMenuItem()
+    private let emptyApps = NSMenu(title: "Apps")
+    private let openMenu = NSMenu(title: "Open Device")
+    private var pendingFiles = [URL]()
+    private var launched = false
+    private var quitting = false
+    private var settings: Settings?
+    private weak var editing: DeviceController?
+    private lazy var emptySettings: NSWindow = {
+        let tabs = SettingsTabs()
+        tabs.tabStyle = .toolbar
+        for (title, symbol) in [("General", "gearshape"), ("Device", "iphone"), ("Packages", "shippingbox")] {
+            tabs.addTab(title, symbol: symbol, content: NSTextField(labelWithString: "Open a device to edit its settings."),
+                        height: 100)
+        }
+        tabs.addAbout()
+        tabs.selectedTabViewItemIndex = 0
+        let window = NSWindow(contentViewController: tabs)
+        window.title = "Carryseed Settings"
+        window.styleMask = [.titled, .closable]
+        window.setContentSize(CGSize(width: 420, height: 100))
+        window.isReleasedWhenClosed = false
+        window.center()
+        return window
+    }()
+
+    private var keyDevice: DeviceController? { NSApp.keyWindow?.delegate as? DeviceController }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let initial: [Device]
+        do {
+            if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {
+                initial = [Device(folder: URL(fileURLWithPath: path), legacy: true)]
+            } else {
+                let store = try DeviceStore()
+                self.store = store
+                if store.devices.isEmpty { _ = try store.create() }
+                let saved = UserDefaults.standard.stringArray(forKey: "OpenDevices") ?? []
+                initial = store.devices.filter { store.devices.count == 1 || saved.contains($0.id) }
+            }
+        } catch {
+            NSApp.presentError(error)
+            NSApp.terminate(nil)
+            return
+        }
+        installMenus()
+        NotificationCenter.default.addObserver(self, selector: #selector(zoneChanged),
+                                               name: .NSSystemTimeZoneDidChange, object: nil)
+        NSApp.activate()
+        if initial.isEmpty { showDevices() }
+        for device in initial { open(device, start: initial.count > 1 || (store?.devices.count ?? 0) > 1) }
+        launched = true
+        if !pendingFiles.isEmpty { application(NSApp, open: pendingFiles); pendingFiles = [] }
+        updates.checkAtLaunch()
+    }
+
+    private func open(_ device: Device, start: Bool) {
+        guard !quitting else { return }
+        let controller = controllers[device.id] ?? DeviceController(device: device, app: self)
+        controllers[device.id] = controller
+        controller.open(start: start)
+    }
+
+    func openDevice(_ device: Device) { open(device, start: true) }
+    func stopDevice(_ device: Device) { controllers[device.id]?.window.close() }
+
+    func state(of device: Device) -> String {
+        guard let vm = controllers[device.id]?.vm, vm.active else { return "Stopped" }
+        return vm.state
+    }
+
+    func devicesChanged() {
+        for controller in controllers.values { controller.window.title = controller.vm.device.name }
+        if let editing { settings?.window.title = "Settings for " + editing.vm.device.name }
+        populate(openMenu)
+        refreshDevices()
+    }
+
+    func refreshDevices() { devicesWindow?.refresh() }
+
+    @objc private func showDevices() {
+        guard let store else { return }
+        if devicesWindow == nil { devicesWindow = DevicesWindow(store: store, delegate: self) }
+        devicesWindow?.show()
+    }
+
+    func allowStart(_ vm: GuestVM) -> Bool {
+        guard !quitting else { return false }
+        if vm.device.legacy { return true }
+        let total = Int(ProcessInfo.processInfo.physicalMemory / GuestVM.mib)
+        let needed = controllers.values.reduce(vm.device.memory + 2048) { sum, controller in
+            sum + (controller.vm.active ? controller.vm.memory + 2048 : 0)
+        }
+        guard needed > total - 6144 else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Running these together may make your Mac slow: \(needed / 1024) GiB of \(total / 1024) GiB"
+        alert.informativeText = "Starting \(vm.device.name) would leave less than 6 GiB for macOS and other apps."
+        alert.addButton(withTitle: "Start Anyway")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    func closed(_ controller: DeviceController) {
+        if editing === controller {
+            settings?.window.close()
+            settings = nil
+            editing = nil
+        }
+        let id = controller.vm.device.id
+        zones[id] = nil
+        controller.vm.stop { [weak self] _ in
+            self?.controllers[id] = nil
+            self?.refreshDevices()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        quitting = true
+        if launched, store != nil {
+            let ids = controllers.values.filter { !$0.closing }.map { $0.vm.device.id }
+            UserDefaults.standard.set(ids, forKey: "OpenDevices")
+        }
+        let running = controllers.values.filter { $0.vm.active }
+        guard !running.isEmpty else { return .terminateNow }
+        let group = DispatchGroup()
+        for controller in running {
+            controller.releaseKeys()
+            group.enter()
+            controller.vm.stop { _ in group.leave() }
+        }
+        group.notify(queue: .main) { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    func syncZone(_ vm: GuestVM) {
+        let sync = TimeZoneSync(vm: vm)
+        zones[vm.device.id] = sync
+        sync.send()
+    }
+
+    @objc private func zoneChanged() { zones.values.forEach { $0.send() } }
+
+    func focus(_ controller: DeviceController?) {
+        appsItem.submenu = controller?.appsMenu ?? emptyApps
+        appsItem.isEnabled = controller != nil
+        if let controller { followSettings(controller) }
+    }
+
+    func devicesFocused() { followSettings(nil) }
+
+    private func followSettings(_ controller: DeviceController?) {
+        let current = settings?.window ?? emptySettings
+        if current.isVisible && editing !== controller { presentSettings(controller, activate: false) }
+    }
+
+    @objc func showSettings() {
+        if NSApp.keyWindow === settings?.window, settings != nil { return }
+        presentSettings(keyDevice, activate: true)
+    }
+
+    private func presentSettings(_ controller: DeviceController?, activate: Bool) {
+        let previous = settings?.window ?? emptySettings
+        if editing !== controller {
+            let index = (previous.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex ?? 0
+            previous.orderOut(nil)
+            editing?.settings = nil
+            editing = controller
+            settings = controller?.makeSettings()
+            let next = settings?.window ?? emptySettings
+            (next.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex = index
+            next.setFrameTopLeftPoint(NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
+        }
+        settings?.refresh()
+        let window = settings?.window ?? emptySettings
+        if activate { window.makeKeyAndOrderFront(nil) }
+        else { window.orderFront(nil) }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" }
+        guard !files.isEmpty else { return }
+        guard launched else { pendingFiles += files; return }
+        if let target = keyDevice ?? (controllers.count == 1 ? controllers.values.first : nil), !target.closing {
+            target.install(files)
+        } else if let store, !store.devices.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Choose a device to install the apps on"
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+            for device in store.devices {
+                picker.menu?.addItem(withTitle: device.name, action: nil, keyEquivalent: "")
+            }
+            picker.selectItem(at: 0)
+            alert.accessoryView = picker
+            alert.addButton(withTitle: "Install")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn {
+                let device = store.devices[picker.indexOfSelectedItem]
+                open(device, start: false)
+                controllers[device.id]?.install(files)
+            }
+        }
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard store != nil else { return nil }
+        let menu = NSMenu()
+        populate(menu)
+        return menu
+    }
+
+    private func populate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for device in store?.devices ?? [] {
+            let item = menu.addItem(withTitle: device.name, action: #selector(openFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = device
+        }
+    }
+
+    @objc private func openFromMenu(_ item: NSMenuItem) {
+        if let device = item.representedObject as? Device { openDevice(device) }
+    }
+
+    @objc private func checkForUpdates() { updates.check(userInitiated: true) }
+
+    @objc private func showAbout() {
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [
+            .applicationName: "Carryseed",
+            .applicationIcon: NSApp.applicationIconImage as Any,
+            .credits: NSAttributedString(string: credits, attributes: [.foregroundColor: NSColor.labelColor]),
+        ]
+        if let appVersion { options[.applicationVersion] = appVersion }
+        NSApp.orderFrontStandardAboutPanel(options: options)
+    }
+
+    @objc private func openLink(_ sender: NSMenuItem) {
+        if let url = URL(string: sender.representedObject as? String ?? "") { NSWorkspace.shared.open(url) }
+    }
+
+    private func installMenus() {
+        let bar = NSMenu()
+        func menu(_ title: String) -> NSMenu {
+            let item = NSMenuItem()
+            bar.addItem(item)
+            let submenu = NSMenu(title: title)
+            item.submenu = submenu
+            return submenu
+        }
+        let app = menu("Carryseed")
+        app.addItem(withTitle: "About Carryseed", action: #selector(showAbout), keyEquivalent: "").target = self
+        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide Carryseed", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)),
+                    keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Carryseed", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let file = menu("File")
+        file.addItem(withTitle: "Install App…", action: #selector(DeviceController.chooseApp), keyEquivalent: "o")
+
+        let device = menu("Device")
+        for command in DeviceController.commands {
+            let item = device.addItem(withTitle: command.title, action: command.action, keyEquivalent: command.key == "o" ? "" : command.key)
+            item.tag = command.tag
+            item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
+        }
+        device.addItem(.separator())
+        _ = device.addItem(withTitle: "Two-Finger Drag", action: #selector(DeviceController.togglePinchDrags(_:)),
+                                   keyEquivalent: "")
+        device.addItem(.separator())
+        for (title, key, tag) in [("Rotate Left", "\u{f702}", 1), ("Rotate Right", "\u{f703}", -1)] {
+            let item = device.addItem(withTitle: title, action: #selector(DeviceController.rotateDevice(_:)), keyEquivalent: key)
+            item.tag = tag
+            item.image = NSImage(systemSymbolName: tag > 0 ? "rotate.left" : "rotate.right", accessibilityDescription: title)
+        }
+        device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
+                       keyEquivalent: "")
+        device.addItem(.separator())
+        let place = NSMenu(title: "Location")
+        for (title, mode) in [("None", LocationSync.Mode.none), ("This Mac's Location", .mac),
+                              ("Custom Location…", .custom)] {
+            let item = place.addItem(withTitle: title, action: #selector(DeviceController.chooseLocation(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+        }
+        let placeItem = device.addItem(withTitle: "Location", action: nil, keyEquivalent: "")
+        placeItem.image = NSImage(systemSymbolName: "location", accessibilityDescription: "Location")
+        placeItem.submenu = place
+        appsItem.submenu = emptyApps
+        bar.addItem(appsItem)
+
+        let display = menu("View")
+        for (title, key, tag) in [("Actual Size", "0", 0), ("Zoom In", "+", 1), ("Zoom Out", "-", -1)] {
+            let item = display.addItem(withTitle: title, action: #selector(DeviceController.zoomDisplay(_:)), keyEquivalent: key)
+            item.tag = tag
+        }
+        display.addItem(.separator())
+        display.addItem(withTitle: "Show Performance HUD", action: #selector(DeviceController.toggleHUD(_:)), keyEquivalent: "")
+        display.addItem(.separator())
+        let full = display.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
+                                   keyEquivalent: "f")
+        full.keyEquivalentModifierMask = [.command, .control]
+
+
+        let windows = menu("Window")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windows.addItem(.separator())
+        windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        if store != nil {
+            windows.addItem(.separator())
+            windows.addItem(withTitle: "Devices…", action: #selector(showDevices), keyEquivalent: "2")
+                .keyEquivalentModifierMask = [.command, .shift]
+            windows.items.last?.target = self
+            let list = windows.addItem(withTitle: "Open Device", action: nil, keyEquivalent: "")
+            list.submenu = openMenu
+            populate(openMenu)
+        }
+        NSApp.windowsMenu = windows
+
+        let help = menu("Help")
+        for (title, url) in projectLinks {
+            let item = help.addItem(withTitle: title == "Website" ? "Carryseed Website" : title,
+                                    action: #selector(openLink(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = url
+        }
+        NSApp.helpMenu = help
+        NSApp.mainMenu = bar
+    }
+}
+
+@MainActor
 private func runApplication() {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
-    let device: Device
-    do {
-        if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {
-            device = Device(folder: URL(fileURLWithPath: path), legacy: true)
-        } else {
-            let store = try DeviceStore()
-            device = try store.devices.first ?? store.create()
-        }
-    } catch { app.presentError(error); return }
-    let delegate = Application(device: device)
+    let delegate = AppDelegate()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }
 }
