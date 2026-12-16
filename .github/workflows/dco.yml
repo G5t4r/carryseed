@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Every commit of a pull request carries a Developer Certificate of Origin sign-off
+# (CONTRIBUTING.md): a `Signed-off-by: Name <email>` line, as `git commit -s` adds. A commit
+# without one fails the check, named with its subject, and the log says how to add it.
+# Merge commits are left out: they bring no change of their own.
+
+name: DCO
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  sign-off:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Each commit is signed off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if git show -s --format=%B "$c" | grep -qE '^Signed-off-by: .+ <[^>]+>$'; then
+              echo "ok      $(git show -s --format='%h %s' "$c")"
+            else
+              echo "::error::$(git show -s --format='%h %s' "$c") has no Signed-off-by line"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Add a sign-off to each commit: git rebase --signoff $BASE, then push with --force-with-lease."
+            echo "Signing off certifies the Developer Certificate of Origin (https://developercertificate.org/); see CONTRIBUTING.md."
+            exit 1
+          fi
