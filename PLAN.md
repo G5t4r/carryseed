@@ -483,6 +483,12 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 详见下面「roothide 方式」。
 
 - [x] 前提：arm64e 插件在 libkrun 里能加载（roothide 的包都是 arm64e）。0.4 验收已经证明：SpringBoard 是 arm64e 进程，只能加载 arm64e 的库，ElleKit 与 Dotless 都注入了进去。开工时用 `lipo -info` 再核实一次。
+- [x] 摸底（2026-12-15）：在 APFS 克隆的数据盘上照 roothide Bootstrap 的 `InstallBootstrap` 手工摆好 jbroot（不带它的 basebin / bootstrapd），结论是能做，没有拦路的问题。
+  - 来源与许可证：roothide 的 Procursus bootstrap（`bootstrap-1900.tar.zst`）和 Sileo（roothide 版）在 [roothide/Bootstrap](https://github.com/roothide/Bootstrap)（MIT）仓库里，可按提交固定（试用的是 `053072440b88`，bootstrap 的 SHA-256 `420f72d1…`，sileo.deb `e85ab12f…`）；ElleKit 的 roothide 版在 roothide.github.io 的 `debfiles/`（1.2-3，`741d3ffd…`，BSD-3-Clause）；libroothide 是 MIT，Procursus-roothide 是 0BSD，Sileo 是 BSD-4-Clause（与 0.4 一样只在用户打开时下载，不随 App 分发）。软件源：`roothide.github.io/procursus`（`iphoneos-arm64e/1900`）与 `roothide.github.io`。iOS 27 没有对应的 roothide bootstrap，与 0.4 一样用 1900。
+  - jbroot 怎么找到：全在用户态。每个装 Mach-O 的目录有 `.jbroot` 相对链接指回 jbroot，库按 `@loader_path/.jbroot/usr/lib/...` 链接；libroothide 用 `dladdr` 取 `roothideinit.dylib` 的真实路径，从中解出 `.jbroot-<16 位十六进制>`。这要 dyld 拿到解析过链接的路径（`F_GETPATH`），ikernel 已经是这样。随机值的最低字节必须是其余 7 字节的异或（libroothide 的 `is_jbrand_value`），不然断言失败。
+  - 实测结果：ElleKit（roothide）经 `DYLD_INSERT_LIBRARIES` 注入计算器，计算器正常打开，测试插件从 jbroot 的 `usr/lib/TweakInject` 加载（arm64e）；以 mobile 运行 roothide 的 sh：`/` 是 jbroot、`/rootfs` 是 iOS 的根、`jbroot`/`rootfs` 命令换算正确，`dpkg-query`、`apt-config`、`dpkg --version`（`iphoneos-arm64e`）都正常。bootstrap 里的命令行工具是 arm64，库和插件是 arm64e。
+  - 还没验的（实现时做）：以 root 跑 `dpkg -i`（roothide 的 dpkg 装包时建 `.jbroot` 链接）、`prep_bootstrap.sh` 的几步（用 fwprep 做，同 0.4）、Sileo 打开与装包；Sileo 等 App 留在 jbroot 原地注册（`@loader_path` 不能挪），idroid-installd 的图标同步要另写一套，不能像 rootless 那样复制进容器；Bootstrap 的 bootstrapd 不带，若有包依赖它再看。
+  - 与 rootless 不共存：Bootstrap 自己就先删 `/var/jb`，免得 `@rpath` 载错库。
 - [x] 定（2026-12-15）：与 rootless 二选一，两套 dpkg 互不通用。Packages 页的包管理方式三选一（未开启 / rootless / roothide）；选定后另一种不能选，要先用「清除」（0.4.x 做的 rootless 清除，加上同样做法的 roothide 清除，删 jbroot）回到未开启才能改选。
 - [x] 定（2026-12-15）：按 App 开启只作隔离与稳定性功能来做和宣传，不额外隐藏任何东西（0.4 的边界：不专门对付越狱检测）。
 - [ ] 清除 roothide：与 0.4.x 的清除 rootless 同一做法，删的是 jbroot（`/var/containers/Bundle/Application/.jbroot-…`）及其 App。
