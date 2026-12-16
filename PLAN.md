@@ -475,9 +475,11 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 详见下面「roothide 方式」。
 
-- [ ] 前提：确认 libkrun 里 arm64e 插件能加载（roothide 的包都是 arm64e），不通则 0.5 不成立。
+- [x] 前提：arm64e 插件在 libkrun 里能加载（roothide 的包都是 arm64e）。0.4 验收已经证明：SpringBoard 是 arm64e 进程，只能加载 arm64e 的库，ElleKit 与 Dotless 都注入了进去。开工时用 `lipo -info` 再核实一次。
+- [ ] 待定：与 0.4 的 rootless 二选一（建议，两套 dpkg 互不通用）还是共存；按 App 开启只作隔离与稳定性功能，不额外隐藏任何东西（0.4 的边界：不专门对付越狱检测）。
 - [ ] jbroot 随机命名，只对开启插件的进程可见（ikernel 的路径解析）；没开启的 App 看到原厂系统。
-- [ ] Mac App 的 Packages 页加按 App 的插件开关；与 0.4 的 rootless 共存还是二选一，到时定。
+- [ ] bootstrap：`fwprep` 下载 roothide 版 Procursus bootstrap、Sileo 与 ElleKit，固定 SHA-256，与 0.4 的 `fwprep jb` 同一做法。
+- [ ] Mac App 的 Packages 页加按 App 的插件开关；ikernel 只给清单里的 App 加 `DYLD_INSERT_LIBRARIES`。
 
 #### 0.6 硬件与系统接口
 
@@ -500,7 +502,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 ### 之后（待定）：roothide 方式
 
-原定 0.4（2026-12-14），12-15 改为 rootless 先做。roothide 的 jbroot 随机命名、只对开启插件的进程可见（ikernel 的路径解析可以直接做到），插件按 App 开启，没开启的 App 看到原厂系统。前提是确认 libkrun 里 arm64e 插件能加载（roothide 的包都是 arm64e）。
+原定 0.4（2026-12-14），12-15 改为 rootless 先做。roothide 的 jbroot 随机命名、只对开启插件的进程可见（ikernel 的路径解析可以直接做到），插件按 App 开启，没开启的 App 看到原厂系统。arm64e 插件能加载，0.4 已经证明（见 0.5）。
 
 - [x] 验证原理（2026-12-13）：`ikernel` 已替 AMFI 回答 dyld"全部允许"，`--only Calculator --guest-env DYLD_INSERT_LIBRARIES=...` 把一个临时签名的测试库注入了系统计算器，构造函数成功执行。
 - 许可证（2026-12-14 查）：libroothide、Bootstrap、Dopamine-roothide 是 MIT，roothide 的 ellekit 是 BSD 风格，都与 GPL-3.0 兼容；二进制不进仓库。
