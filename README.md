@@ -61,9 +61,9 @@ app's window.
   Mac's speakers, and a settings window for the battery level and charging.
 - Install your own unencrypted `.ipa` apps by dropping them on the window.
 - All 49 built-in apps open, and the Home Screen has its wallpaper.
-- Coming in 0.4 (on `main`, not released yet): the [Sileo](https://getsileo.app/) package
-  manager with rootless Procursus packages, and tweaks loaded into SpringBoard and apps. Both are
-  off until you turn them on in Settings ([user guide](docs/user-guide.md#packages-and-tweaks-sileo)).
+- Packages and tweaks (0.4): the [Sileo](https://getsileo.app/) package manager with rootless
+  Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit. Both are off until
+  you turn them on in Settings > Packages ([user guide](docs/user-guide.md#packages-and-tweaks-sileo)).
 
 Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
 media engines. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
@@ -126,8 +126,8 @@ it helps others find the project.
 | --- | --- |
 | 0.1.x | First public release: iOS boots on the Mac, the built-in apps work, your own `.ipa` apps install, with the wallpaper and the rest of the look |
 | 0.2.x | The Mac's GPU: iOS draws with Metal and OpenGL ES on the Mac's GPU, video goes through the Mac's VideoToolbox, one libkrun VM on macOS 27; better app installing (a queue with progress, a list of installed apps with uninstall and update) and a proper iOS shutdown |
-| **0.3.x** | **Metal straight to Metal** (current): iOS's Metal runs on the Mac's Metal with no Vulkan in between, so apps open about a quarter sooner and use less CPU; Safari videos play and camera recordings save |
-| 0.4 | Packages and tweaks, the rootless way, both off until you turn them on: the Sileo package manager with Procursus packages (downloaded from their projects when you turn it on), and tweaks loaded into SpringBoard and apps, with a safe mode that names a tweak that crashes |
+| 0.3.x | Metal straight to Metal: iOS's Metal runs on the Mac's Metal with no Vulkan in between, so apps open about a quarter sooner and use less CPU; Safari videos play and camera recordings save |
+| **0.4** | **Packages and tweaks** (current), the rootless way, both off until you turn them on: the Sileo package manager with Procursus packages (downloaded from their projects when you turn it on), and tweaks loaded into SpringBoard and apps, with a safe mode that names a tweak that crashes |
 | Later | Tweaks the roothide way (each app opts in, and apps that do not see a stock iOS); ARM Linux and Windows |
 
 Details are in section 8 of [PLAN.md](PLAN.md).
@@ -136,7 +136,7 @@ Details are in section 8 of [PLAN.md](PLAN.md).
 
 iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel is replaced:
 
-![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's GPU and shows the screen in the app's window](site/static/diagrams/architecture.svg)
+![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's own Metal and shows the screen in the app's window; Sileo, Procursus packages and ElleKit tweaks can run in iOS when turned on](site/static/diagrams/architecture.svg)
 
 - **`ikernel` plays XNU.** Every system call iOS makes is intercepted via Linux `seccomp` and
   answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
@@ -148,6 +148,10 @@ iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel 
   goes through the Mac's VideoToolbox.
 - **Hardware described, not emulated.** The display, touch, keys, speaker and battery are
   exposed to iOS as its own devices and connected to the Mac over local links.
+- **Packages and tweaks, rootless (0.4).** When you turn them on, Carryseed downloads the
+  Procursus bootstrap and Sileo from their projects and unpacks them into `/var/jb` on the data
+  disk; Sileo installs packages with apt, and ElleKit loads tweaks into SpringBoard and the apps.
+  `ikernel` gives dpkg what it needs (`#!` scripts, the package paths); no jailbreak is involved.
 - **One small VM.** The app's `krun-vm` boots the Linux VM with libkrun on Apple's Hypervisor
   framework; its RAM is shared memory that `gpu-host` maps too, and its network goes through
   gvproxy.

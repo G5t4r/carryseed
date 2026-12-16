@@ -94,6 +94,8 @@ sample app (`scripts/build-hello.sh` builds `build/hello/CarryseedHello.ipa`).
 
 ## Packages and tweaks (Sileo)
 
+![Packages and tweaks: turn on Sileo, Carryseed downloads the Procursus bootstrap and Sileo and checks them, unpacks them into /var/jb, and with Tweaks on ElleKit loads tweaks into SpringBoard and the apps](../site/static/diagrams/packages.svg)
+
 Settings > Packages has two switches, both off by default. Each asks before it turns on, and a
 change applies when iOS restarts (the tab offers Restart iOS).
 

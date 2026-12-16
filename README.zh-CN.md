@@ -56,8 +56,8 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
   Mac 键盘作为硬件键盘，Home / 电源 / 音量按键，声音从 Mac 扬声器输出，设置窗口里可以调电量和充电状态。
 - 把未加密的 `.ipa` 拖到窗口上即可安装自己的应用。
 - 49 个系统自带应用都能打开，主屏幕有壁纸。
-- 0.4 即将推出（已在 `main`，尚未发布）：[Sileo](https://getsileo.app/) 包管理器和 rootless
-  的 Procursus 软件包，以及注入 SpringBoard 和应用的插件（tweak）。两者默认关闭，在设置里打开
+- 软件包和插件（0.4）：[Sileo](https://getsileo.app/) 包管理器和 rootless 的 Procursus 软件包，
+  以及用 ElleKit 注入 SpringBoard 和应用的插件（tweak）。两者默认关闭，在“设置 > Packages”里打开
   （[使用指南](docs/user-guide.md#packages-and-tweaks-sileo)）。
 
 图形直接走 Mac 自己的 Metal，视频播放和录制走 Mac 的媒体引擎。还不能用的功能见
@@ -115,8 +115,8 @@ brew install --cask everettjf/tap/carryseed
 | --- | --- |
 | 0.1.x | 首个公开版本：iOS 在 Mac 上启动，自带应用可用，能安装自己的 `.ipa`，带壁纸和完整外观 |
 | 0.2.x | Mac 的 GPU：iOS 用 Mac GPU 上的 Metal 和 OpenGL ES 绘制，视频走 Mac 的 VideoToolbox，macOS 27 上一个 libkrun 虚拟机；更好的应用安装（带进度的队列、已安装应用列表，可卸载和更新），以及正常的 iOS 关机 |
-| **0.3.x** | **Metal 直通 Metal**（当前）：iOS 的 Metal 直接跑在 Mac 的 Metal 上，中间不再经过 Vulkan，应用打开快约四分之一、CPU 占用更低；Safari 视频能播放，相机录像能保存 |
-| 0.4 | rootless 方式的软件包和插件，默认关闭：Sileo 包管理器和 Procursus 软件包（打开时从各自项目下载），插件注入 SpringBoard 和应用，并有安全模式指出导致崩溃的插件 |
+| 0.3.x | Metal 直通 Metal：iOS 的 Metal 直接跑在 Mac 的 Metal 上，中间不再经过 Vulkan，应用打开快约四分之一、CPU 占用更低；Safari 视频能播放，相机录像能保存 |
+| **0.4** | **软件包和插件**（当前），rootless 方式，默认关闭：Sileo 包管理器和 Procursus 软件包（打开时从各自项目下载），插件注入 SpringBoard 和应用，并有安全模式指出导致崩溃的插件 |
 | 以后 | roothide 方式的插件（每个应用自行选择加载，未加载的应用看到的是原版 iOS）；ARM Linux 和 Windows |
 
 详情见 [PLAN.md](PLAN.md) 第 8 节。
@@ -135,6 +135,9 @@ iPhone 和 Apple Silicon Mac 都是 arm64 架构，所以只需要替换内核�
   应用窗口。OpenGL ES 跑在 Metal 之上，视频走 Mac 的 VideoToolbox。
 - **描述硬件，而不是模拟硬件。** 显示、触摸、按键、扬声器和电池都以 iOS 自己的设备形式呈现，
   通过本地链路连接到 Mac。
+- **rootless 的软件包和插件（0.4）。** 打开后，Carryseed 从各自项目下载 Procursus bootstrap 和
+  Sileo，解压到数据盘的 `/var/jb`；Sileo 用 apt 安装软件包，ElleKit 把插件加载进 SpringBoard
+  和应用。`ikernel` 提供 dpkg 需要的支持（`#!` 脚本、软件包路径）；整个过程不涉及越狱。
 - **一个小虚拟机。** 应用的 `krun-vm` 用 libkrun 在苹果的 Hypervisor 框架上启动 Linux 虚拟机；
   它的内存是 `gpu-host` 也能映射的共享内存，网络经过 gvproxy。
 

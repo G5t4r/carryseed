@@ -65,6 +65,10 @@ const features = [
     text: 'Drop an unencrypted .ipa on the window to install it. A Mac window with touch, pinch, keyboard, buttons and sound.',
   },
   {
+    title: 'Packages and tweaks',
+    text: 'New in 0.4, off until you turn it on: the Sileo package manager with rootless Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit.',
+  },
+  {
     title: 'An ordinary app',
     text: 'Signed and notarized. No SIP changes, no kernel extensions, no administrator password: iOS runs in a small VM on Apple’s Hypervisor framework.',
   },
@@ -81,8 +85,8 @@ const compare = [
 const roadmap = [
   ['0.1.x', 'iOS boots on the Mac, the built-in apps work, your own .ipa apps install.'],
   ['0.2.x', 'The Mac’s GPU: Metal and OpenGL ES on the Mac’s GPU, video through VideoToolbox; app installing with a queue, uninstall and update.'],
-  ['0.3.x', 'Metal straight to Metal (current): apps open about a quarter sooner and use less CPU; Safari videos play, camera recordings save.', true],
-  ['0.4', 'Packages and tweaks the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.'],
+  ['0.3.x', 'Metal straight to Metal: apps open about a quarter sooner and use less CPU; Safari videos play, camera recordings save.'],
+  ['0.4', 'Packages and tweaks (current), the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.', true],
   ['Later', 'Tweaks the roothide way; ARM Linux and Windows.'],
 ];
 
@@ -136,7 +140,8 @@ export default function Home() {
             iPhones and Apple Silicon Macs share the arm64 architecture, so iOS code runs directly on your Mac’s CPU and
             only the kernel is replaced. Carryseed’s <code>ikernel</code> plays XNU inside a small Linux VM that ships in
             the app: every system call iOS makes is trapped and answered there. iOS’s Metal calls go over vsock to{' '}
-            <code>gpu-host</code> on the Mac, which runs them on the Mac’s own Metal and draws straight into the window.{' '}
+            <code>gpu-host</code> on the Mac, which runs them on the Mac’s own Metal and draws straight into the window.
+            Packages and tweaks run inside iOS, rootless, from <code>/var/jb</code>.{' '}
             <Link to="/docs/architecture/">More in the docs</Link>.
           </p>
           <img
@@ -145,7 +150,7 @@ export default function Home() {
             width="1200"
             height="760"
             loading="lazy"
-            alt="Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. Their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac’s own Metal and shows the screen in the app’s window."
+            alt="Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. Their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac’s own Metal and shows the screen in the app’s window. Sileo, Procursus packages and ElleKit tweaks can run in iOS when turned on."
           />
         </section>
         <section className={styles.section} id="compare">

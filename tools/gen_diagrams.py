@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Generates the architecture diagrams under site/static/diagrams/ (used by README.md and the website).
+# Generates the diagrams under site/static/diagrams/ (used by README.md, the docs and the website).
 # Run: python3 tools/gen_diagrams.py
 import os, html
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'site', 'static', 'diagrams')
@@ -68,82 +68,110 @@ def seed(x, y, s=1):
             f'<path d="M14 12 C14 6 18 3 24 3 C24 9 20 12 14 12Z" fill="#4ade80"/>'
             f'<path d="M14 12 C14 7 10 4 5 4 C5 9 9 12 14 12Z" fill="#2dd4bf"/></g>')
 
-# 1. Overview ------------------------------------------------------------------
+# 1. Overview (as of 0.4) ----------------------------------------------------------
+def card(x, y, w, h, col, title, sub, lines=(), alpha='14'):
+    out = [box(x, y, w, h, C[col], r=14, alpha=alpha), t(x + 18, y + 28, title, 16, weight=700)]
+    if sub:
+        out.append(t(x + w - 16, y + 28, sub, 12, C['dim'], anchor='end', mono=True))
+    for k, line in enumerate(lines):
+        out.append(t(x + 18, y + 50 + k * 19, line, 13, '#dbe7e3'))
+    return ''.join(out)
+
 b = []
 b.append(t(48, 66, 'How Carryseed works', 30, weight=700))
-b.append(t(48, 96, 'Unmodified iOS user space on an Apple Silicon Mac. Only the kernel is replaced.', 16, C['dim']))
-# Mac frame
-b.append(f'<rect x="32" y="124" width="1136" height="604" rx="22" fill="#ffffff05" stroke="#ffffff30" stroke-width="1.2" stroke-dasharray="6 6"/>')
+b.append(t(48, 96, 'Unmodified iOS user space on an Apple Silicon Mac. Only the kernel is replaced; '
+           'Metal runs on the Mac’s own Metal.', 16, C['dim']))
+b.append('<rect x="32" y="124" width="1136" height="612" rx="22" fill="#ffffff05" stroke="#ffffff30" '
+         'stroke-width="1.2" stroke-dasharray="6 6"/>')
 b.append(f'<circle cx="60" cy="150" r="5" fill="{C["green"]}"/>')
 b.append(t(74, 155, 'YOUR MAC', 13, C['dim'], 700, extra=' letter-spacing="1.5"'))
-# App panel
-b.append(box(56, 172, 300, 440, C['orange'], r=18, alpha='12'))
-b.append(seed(76, 188, 1.15))
-b.append(t(116, 209, 'Carryseed.app', 20, weight=700))
-b.append(t(116, 229, 'macOS app · Swift', 13, C['dim']))
-for i, (label, col) in enumerate([('Screen', 'blue'), ('Touch, mouse & keyboard', 'pink'),
-                                   ('Sound', 'yellow'), ('Install .ipa by drag & drop', 'green'),
-                                   ('First-run setup & updates', 'violet')]):
-    y = 250 + i * 52
-    b.append(box(80, y, 252, 42, C[col], r=11, alpha='1c', sw=1.2))
-    b.append(f'<rect x="80" y="{y}" width="6" height="42" rx="3" fill="{C[col]}"/>')
-    b.append(t(100, y + 26, label, 14, weight=500))
-b.append(box(80, 528, 252, 62, C['blue'], r=12, alpha='22'))
-b.append(t(206, 554, 'libkrun (Hypervisor)', 14, weight=700, anchor='middle'))
-b.append(t(206, 575, 'starts and stops the VM', 12, C['dim'], anchor='middle'))
-# vsock links
-b.append(t(398, 318, 'vsock', 13, C['dim'], 700, 'middle', mono=True))
-b.append(arrow(366, 338, 428, 338, C['pink']))
-b.append(arrow(430, 368, 368, 368, C['blue']))
-b.append(t(398, 398, 'input', 11, C['pink'], anchor='middle'))
-b.append(t(398, 413, 'Metal, sound', 11, C['blue'], anchor='middle'))
-# VM panel
-b.append(box(440, 172, 704, 440, C['teal'], r=18, alpha='10'))
-b.append(t(464, 206, 'Linux VM', 20, weight=700))
-b.append(t(560, 206, 'Debian 12 · Linux 6.12 LTS · ships inside the app', 13, C['dim']))
-# iOS box
-b.append('<rect x="464" y="226" width="656" height="140" rx="14" fill="url(#ios)" stroke="url(#iosS)" stroke-width="1.5"/>')
-b.append(t(484, 254, 'Unmodified iOS 27 user space', 17, weight=700))
-b.append(t(1100, 254, 'arm64e · one Linux process per iOS process', 12, '#c4b5fd', anchor='end'))
+# The Mac side.
+b.append(box(56, 172, 300, 138, C['orange'], r=16, alpha='14'))
+b.append(seed(72, 186, 1.1))
+b.append(t(110, 206, 'Carryseed.app', 19, weight=700))
+b.append(t(110, 225, 'macOS app · Swift', 12, C['dim']))
+for k, (label, col) in enumerate([('Window: screen, touch, keys', 'blue'),
+                                  ('Sound · .ipa install · Settings', 'pink')]):
+    y = 242 + k * 32
+    b.append(box(72, y, 268, 26, C[col], r=8, alpha='1c', sw=1))
+    b.append(t(84, y + 18, label, 13, weight=500))
+b.append(card(56, 322, 300, 84, 'teal', 'krun-vm', 'libkrun',
+              ['a VM on Hypervisor.framework,', 'its RAM shared with gpu-host']))
+b.append(card(56, 418, 300, 46, 'violet', 'gvproxy', 'network'))
+b.append(card(56, 476, 300, 104, 'blue', 'gpu-host', 'Metal → Metal',
+              ['runs iOS’s Metal calls on the', 'Mac’s own Metal, no translation;', 'video through VideoToolbox']))
+b.append('<rect x="56" y="600" width="300" height="112" rx="16" fill="url(#ios)" stroke="url(#iosS)" stroke-width="1.5"/>')
+b.append(t(76, 632, 'The Mac’s GPU', 18, weight=700))
+b.append(t(76, 656, 'Metal, and OpenGL ES on', 13, '#dbe7e3'))
+b.append(t(76, 675, 'top of it, drawn natively;', 13, '#dbe7e3'))
+b.append(t(76, 694, 'the screen goes to the window', 13, '#dbe7e3'))
+b.append(arrow(206, 584, 206, 596, C['blue'], 2.5))
+# Links between the Mac and the VM.
+b.append(arrow(360, 252, 434, 252, C['pink']))
+b.append(arrow(434, 270, 360, 270, C['yellow']))
+b.append(t(397, 240, 'vsock', 11, C['dim'], 700, 'middle', mono=True))
+b.append(t(397, 290, 'input · sound', 11, C['dim'], anchor='middle'))
+b.append(arrow(360, 364, 434, 364, C['teal']))
+b.append(t(397, 354, 'boots', 11, C['dim'], anchor='middle'))
+b.append(arrow(434, 441, 360, 441, C['violet']))
+b.append(t(397, 431, 'virtio-net', 11, C['dim'], anchor='middle', mono=True))
+b.append(arrow(434, 528, 360, 528, C['blue']))
+b.append(t(397, 518, 'Metal calls', 11, C['dim'], anchor='middle'))
+b.append(t(397, 546, 'vsock', 11, C['dim'], 700, 'middle', mono=True))
+# The Linux VM.
+b.append(box(440, 172, 704, 452, C['teal'], r=18, alpha='10'))
+b.append(t(464, 204, 'Linux VM', 19, weight=700))
+b.append(t(556, 204, 'Debian 12 · Linux 6.12 LTS · ships inside the app', 13, C['dim']))
+b.append('<rect x="464" y="218" width="656" height="196" rx="14" fill="url(#ios)" stroke="url(#iosS)" stroke-width="1.5"/>')
+b.append(t(484, 246, 'Unmodified iOS 27 user space', 17, weight=700))
+b.append(t(1100, 246, 'arm64e · one Linux process per iOS process', 12, '#c4b5fd', anchor='end'))
 x = 484
 for label, col, dash in [('launchd', 'violet', None), ('SpringBoard', 'violet', None), ('backboardd', 'blue', None),
                          ('Safari', 'blue', None), ('Settings', 'violet', None), ('your .ipa', 'orange', '5 4')]:
-    p, w = pill(x, 272, label, C[col], dash=dash)
+    p, w = pill(x, 260, label, C[col], dash=dash)
     b.append(p); x += w + 10
-b.append(t(484, 342, 'dyld shared cache · system frameworks · the built-in apps', 13, '#c4b5fd'))
-# syscall arrows
-b.append(arrow(516, 370, 516, 404, C['pink'], 3))
-b.append(arrow(1068, 404, 1068, 370, C['teal'], 3))
-b.append(t(532, 392, 'svc #0x80', 12, C['pink'], 600, mono=True))
-b.append(t(1052, 392, 'answer', 12, C['teal'], 600, 'end', mono=True))
-b.append(t(792, 392, 'every system call is trapped by seccomp', 12, C['text'], anchor='middle'))
-# ikernel box
-b.append('<rect x="464" y="410" width="656" height="114" rx="14" fill="url(#kern)" stroke="url(#kernS)" stroke-width="1.8"/>')
-b.append(t(484, 440, 'ikernel', 20, weight=800))
-b.append(t(560, 440, 'plays XNU, Apple’s kernel', 14, '#fed7aa'))
-b.append(t(1100, 440, 'C++20', 12, '#fdba74', anchor='end', mono=True))
+b.append(t(484, 320, 'Packages & tweaks', 13, '#fde68a', 700))
+b.append(t(612, 320, '0.4 · off until you turn them on', 12, C['dim']))
+x = 484
+for label in ['Sileo', 'apt · dpkg', 'Procursus in /var/jb', 'ElleKit tweaks', 'safe mode']:
+    p, w = pill(x, 330, label, C['yellow'], 12, 28, dash='5 4')
+    b.append(p); x += w + 8
+b.append(t(484, 396, 'dyld shared cache · frameworks · built-in apps · Carryseed’s helpers (install, DNS, sound)',
+           12, '#c4b5fd'))
+b.append(arrow(516, 418, 516, 448, C['pink'], 3))
+b.append(arrow(1068, 448, 1068, 418, C['teal'], 3))
+b.append(t(532, 438, 'svc #0x80', 12, C['pink'], 600, mono=True))
+b.append(t(1052, 438, 'answer', 12, C['teal'], 600, 'end', mono=True))
+b.append(t(792, 438, 'every system call is trapped by seccomp', 12, anchor='middle'))
+b.append('<rect x="464" y="454" width="656" height="104" rx="14" fill="url(#kern)" stroke="url(#kernS)" stroke-width="1.8"/>')
+b.append(t(484, 482, 'ikernel', 20, weight=800))
+b.append(t(560, 482, 'plays XNU, Apple’s kernel', 14, '#fed7aa'))
+b.append(t(1100, 482, 'C++20', 12, '#fdba74', anchor='end', mono=True))
 x = 484
 for label, col in [('BSD syscalls', 'orange'), ('Mach IPC & MIG', 'pink'), ('kqueue', 'yellow'),
-                   ('workqueues', 'orange'), ('IOKit', 'pink'), ('IOSurface', 'yellow')]:
-    p, w = pill(x, 454, label, C[col], 12, 28)
+                   ('workqueues', 'orange'), ('IOKit · GPU', 'pink'), ('IOSurface', 'yellow')]:
+    p, w = pill(x, 494, label, C[col], 12, 28)
     b.append(p); x += w + 8
-b.append(t(484, 508, 'shared memory arena: ports, messages, processes and surfaces', 12, '#fdba74'))
-# service strip
-b.append(box(464, 540, 656, 52, C['teal'], r=12, alpha='1c'))
-b.append(t(484, 571, 'Carryseed service', 15, weight=700))
-b.append(t(632, 571, 'fwprep prepares the firmware · display, sound and install links', 13, '#99f6e4'))
-# CPU bar
-b.append('<rect x="56" y="636" width="1088" height="68" rx="16" fill="url(#cpu)" stroke="url(#cpuS)" stroke-width="1.5"/>')
-b.append(f'<g transform="translate(80 652)"><rect x="0" y="0" width="36" height="36" rx="8" fill="none" stroke="{C["green"]}" stroke-width="2"/>'
+b.append(t(484, 544, 'shared memory arena: ports, messages, processes and surfaces', 12, '#fdba74'))
+b.append(box(464, 570, 656, 42, C['teal'], r=12, alpha='1c'))
+b.append(t(484, 596, 'Carryseed service', 14, weight=700))
+b.append(t(616, 596, 'fwprep: the firmware, and on request the Procursus bootstrap and Sileo', 12, '#99f6e4'))
+# The CPU.
+b.append('<rect x="440" y="644" width="704" height="68" rx="16" fill="url(#cpu)" stroke="url(#cpuS)" stroke-width="1.5"/>')
+b.append(f'<g transform="translate(462 660)"><rect x="0" y="0" width="36" height="36" rx="8" fill="none" stroke="{C["green"]}" stroke-width="2"/>'
          f'<rect x="10" y="10" width="16" height="16" rx="3" fill="{C["green"]}"/>'
          + ''.join(f'<line x1="{9+i*9}" y1="-5" x2="{9+i*9}" y2="0" stroke="{C["green"]}" stroke-width="2"/>'
                    f'<line x1="{9+i*9}" y1="36" x2="{9+i*9}" y2="41" stroke="{C["green"]}" stroke-width="2"/>' for i in range(3))
          + '</g>')
-b.append(t(134, 667, 'Apple Silicon CPU', 18, weight=700))
-b.append(t(134, 690, 'iPhones and Macs share arm64, so every iOS instruction runs natively. No CPU emulation.', 14, '#bbf7d0'))
+b.append(t(514, 675, 'Apple Silicon CPU', 17, weight=700))
+b.append(t(514, 698, 'iPhones and Macs share arm64: every iOS instruction runs natively, no emulation.', 13, '#bbf7d0'))
 open(f'{OUT}/architecture.svg', 'w').write(svg(1200, 760, 'How Carryseed works',
-    'Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes '
-    'run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU.', ''.join(b)))
+    'Carryseed.app on the Mac starts krun-vm, which boots a Linux VM with libkrun on Hypervisor.framework. '
+    'Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered '
+    'by ikernel, which plays XNU. iOS’s Metal calls go from ikernel over vsock to gpu-host on the Mac, which '
+    'runs them on the Mac’s own Metal; the screen goes straight into the app’s window. Input and sound cross '
+    'over vsock, and the network goes through gvproxy. Since 0.4, the Sileo package manager, Procursus packages '
+    'in /var/jb and ElleKit tweaks can run in iOS, off until you turn them on.', ''.join(b)))
 
 # 2. One system call -------------------------------------------------------------
 b = [t(48, 66, 'One system call, step by step', 30, weight=700),
@@ -193,4 +221,32 @@ for i, (title, col, time, lines) in enumerate(cards):
         b.append(arrow(x + 348, 279, x + 376, 279, C[col], 3))
 open(f'{OUT}/first-run.svg', 'w').write(svg(1200, 400, 'First run',
     'Download about 11 GB of firmware from Apple, prepare it with fwprep, then boot iOS to the Home Screen.', ''.join(b)))
+# 4. Packages and tweaks (0.4) ------------------------------------------------------
+b = [t(48, 66, 'Packages and tweaks (0.4)', 30, weight=700),
+     t(48, 96, 'Rootless, as on a phone. Both switches are off until you turn them on, and nothing '
+               'comes with the app.', 16, C['dim'])]
+cards = [('Turn on', 'violet', 'Settings', ['Settings > Packages > Sileo,', 'then Restart iOS.', 'Tweaks is a second switch.']),
+         ('Download', 'blue', '≈ 24 MB', ['Procursus bootstrap and Sileo,', 'from their projects, each', 'checked against a SHA-256']),
+         ('Install', 'green', 'once', ['unpacked into /var/jb on the', 'data disk; Sileo installs and', 'upgrades packages with apt']),
+         ('Tweaks', 'orange', 'ElleKit', ['loaded into SpringBoard and', 'the apps; after two crashes', 'safe mode names the tweak'])]
+b.append('<line x1="110" y1="150" x2="1090" y2="150" stroke="#ffffff30" stroke-width="2" stroke-dasharray="4 6"/>')
+for i, (title, col, tag, lines) in enumerate(cards):
+    x = 40 + i * 286
+    b.append(f'<circle cx="{x+66}" cy="150" r="12" fill="{C[col]}"/><circle cx="{x+66}" cy="150" r="20" fill="none" stroke="{C[col]}" stroke-opacity=".4" stroke-width="2"/>')
+    b.append(box(x, 186, 262, 178, C[col], r=18, alpha='1a'))
+    b.append(t(x + 20, 224, f'{i+1}. {title}', 20, weight=800))
+    tw = int(len(tag) * 12 * 0.56 + 26)
+    p, w = pill(x + 262 - 16 - tw, 205, tag, C[col], 12, 28)
+    b.append(p)
+    for j, line in enumerate(lines):
+        b.append(t(x + 20, 268 + j * 26, line, 15, '#dbe7e3'))
+    if i < 3:
+        b.append(arrow(x + 266, 275, x + 282, 275, C[col], 3))
+b.append(t(600, 398, 'Turning a switch off keeps what is installed. No jailbreak: the kernel is Carryseed’s own.',
+           14, C['dim'], anchor='middle'))
+open(f'{OUT}/packages.svg', 'w').write(svg(1200, 420, 'Packages and tweaks (0.4)',
+    'Turn on Sileo in Settings > Packages and restart iOS; Carryseed downloads the Procursus bootstrap and Sileo '
+    'from their projects and checks each against a SHA-256; they are unpacked once into /var/jb on the data disk, '
+    'where Sileo installs and upgrades packages with apt; with Tweaks on, ElleKit loads tweaks into SpringBoard '
+    'and the apps, and after two crashes safe mode names the tweak.', ''.join(b)))
 print('ok')
