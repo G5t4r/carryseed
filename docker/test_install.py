@@ -275,8 +275,20 @@ class OpenAppTests(unittest.TestCase):
             finally:
                 os.close(r)
 
+    def test_restart_springboard(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo = Path(d) / "fifo"
+            os.mkfifo(fifo)
+            self.assertFalse(panel.restart_springboard(fifo))
+            r = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                self.assertTrue(panel.restart_springboard(fifo))
+                self.assertEqual(os.read(r, 100), b"-respring\n")
+            finally:
+                os.close(r)
+
     def test_rejects_other_lines(self):
-        for bundle in ("", "-timezone", "-location 1 2 3", "a\nb", "a b", None, 3, "x" * 201):
+        for bundle in ("", "-timezone", "-respring", "-location 1 2 3", "a\nb", "a b", None, 3, "x" * 201):
             with self.assertRaises(ValueError):
                 panel.open_app(bundle, "/nonexistent")
 

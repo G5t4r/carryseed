@@ -51,7 +51,8 @@ With rootless:
 
 1. Turn on **Tweaks** in **Settings > Packages** and confirm, then restart iOS.
 2. In Sileo, add the ElleKit repository `https://ellekit.space/` and install **ElleKit**.
-3. Install the tweaks you want, and restart SpringBoard (Sileo offers it after installing).
+3. Install the tweaks you want, and restart SpringBoard: Sileo offers it after installing when
+   a package asks for it; otherwise choose **Device > Restart SpringBoard** in Carryseed (since 0.5.4).
 
 Tweaks are loaded into SpringBoard and into apps: the built-in apps, the apps you install and those
 under `/var/jb/Applications`. They are not loaded into system daemons.
@@ -62,7 +63,7 @@ With RootHide:
    Install tweaks built for RootHide (`iphoneos-arm64e`); rootless ones do not install.
 2. While iOS runs, click **Choose Apps…** in **Settings > Packages** and tick the apps tweaks may
    go into. **Home Screen** is SpringBoard. An app picks up a change the next time it opens;
-   the Home Screen when iOS restarts.
+   the Home Screen after **Device > Restart SpringBoard** or when iOS restarts.
 
 An app you did not pick runs without ElleKit or any tweak. This is for stability and to keep
 tweaks out of apps they were not meant for; it does not hide the packages from apps that look for

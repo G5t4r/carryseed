@@ -1979,7 +1979,7 @@ private final class Settings: NSObject {
 
             let alert = NSAlert()
             alert.messageText = "Tweaks go into these apps"
-            alert.informativeText = "Apps not chosen run as if no packages were there. An app picks up a change when it next opens; the Home Screen when iOS restarts. Only tweaks made for an app load into it."
+            alert.informativeText = "Apps not chosen run as if no packages were there. An app picks up a change when it next opens; the Home Screen after Device > Restart SpringBoard. Only tweaks made for an app load into it."
             alert.accessoryView = scroll
             alert.addButton(withTitle: "Save")
             alert.addButton(withTitle: "Cancel")
@@ -3045,6 +3045,23 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         settings?.show()
     }
 
+    // Device > Restart SpringBoard: the Home Screen starts again (POST /api/respring), as
+    // Sileo's respring does, so that tweaks installed since load without restarting iOS.
+    // Restart SpringBoard needs iOS running; the other items are as before (enabled).
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(restartSpringBoard) ? webPanelURL != nil : true
+    }
+
+    @objc private func restartSpringBoard() {
+        guard let base = webPanelURL else { NSSound.beep(); return }
+        var request = URLRequest(url: base.appendingPathComponent("api/respring"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+        Task { _ = try? await URLSession.shared.data(for: request) }
+    }
+
     @objc private func showAbout() {
         var options: [NSApplication.AboutPanelOptionKey: Any] = [
             .applicationName: "Carryseed",
@@ -3143,6 +3160,9 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         pinchItem = device.addItem(withTitle: "Two-Finger Drag", action: #selector(togglePinchDrags(_:)),
                                    keyEquivalent: "")
         pinchItem?.target = self
+        device.addItem(.separator())
+        device.addItem(withTitle: "Restart SpringBoard", action: #selector(restartSpringBoard),
+                       keyEquivalent: "").target = self
         device.addItem(.separator())
         let place = NSMenu(title: "Location")
         for (title, mode) in [("None", LocationSync.Mode.none), ("This Mac's Location", .mac),

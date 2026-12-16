@@ -840,6 +840,12 @@ def open_app(bundle, fifo=None):
     return _send_app_command(bundle.encode() + b"\n", fifo)
 
 
+def restart_springboard(fifo=None):
+    """Ask idroid-installd to restart SpringBoard (Device > Restart SpringBoard), as Sileo's
+    sbreload does. False when iOS is not up."""
+    return _send_app_command(b"-respring\n", fifo)
+
+
 def uninstall_app(bundle, fifo=None, root=None):
     _validate_bundle(bundle)
     if not any(app["bundle"] == bundle for app in installed_apps(root)):
@@ -1240,6 +1246,9 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self._json({"opened": open_app(data.get("bundle"))})
                 except ValueError as e:
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                return
+            if self.path == "/api/respring":
+                self._json({"restarted": restart_springboard()})
                 return
             if self.path == "/api/tweak-apps":
                 try:
