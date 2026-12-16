@@ -22,6 +22,8 @@ iOS program makes is caught by Linux's `seccomp` and answered by `ikernel` as Ap
 answer it. `fwprep` prepares the firmware downloaded from Apple. On Android, iOS's Metal calls were
 translated to Vulkan to reach the phone's GPU.
 
+[![One system call: svc #0x80, trapped by seccomp, answered by ikernel, the result back in the registers](/diagrams/system-call.svg)](pathname:///diagrams/system-call.svg)
+
 An Apple Silicon Mac is an even better host on paper: the same arm64 CPU, and a GPU that speaks
 Metal natively. Carryseed began on 2026-12-13 to bring iDroid's work there (it was called Pipsill
 for its first day).
@@ -38,8 +40,14 @@ three reasons:
 - **The same system call instruction.** On macOS, `svc #0x80` is the Mac's own system call, and
   macOS has no `seccomp` to catch it. A single missed call would go straight to the Mac's kernel.
 
+[![Why iOS runs in a Linux VM: address ranges, code signing, and svc #0x80](/diagrams/why-vm.svg)](pathname:///diagrams/why-vm.svg)
+
 So Carryseed takes Linux along: iOS runs inside a small arm64 Linux VM, where `ikernel` works as it
 does on a phone, and a native Mac app shows the screen and passes touch, keys and sound across.
+
+Every release since has changed how a frame gets from iOS to the window:
+
+[![How a frame reached the screen in 0.1, 0.2 and 0.3](/diagrams/frame-path.svg)](pathname:///diagrams/frame-path.svg)
 
 ## 0.1: iOS on the Mac, on the CPU
 
@@ -93,6 +101,10 @@ a locked iOS when you open an app from the Mac.
 
 The details are in [How it works](/docs/how-it-works/), [The Mac GPU path](/docs/mac-gpu/) and
 [The Metal backend](/docs/metal-backend/).
+
+## Where it stands
+
+[![How Carryseed works, as of 0.4](/diagrams/architecture.svg)](pathname:///diagrams/architecture.svg)
 
 ## Next
 

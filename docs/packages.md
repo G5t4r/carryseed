@@ -50,6 +50,8 @@ under `/var/jb/Applications`. They are not loaded into system daemons.
 
 ### Safe mode
 
+![Loading tweaks, and safe mode](../site/static/diagrams/tweaks.svg)
+
 Tweaks are other people's code, and a broken one can crash SpringBoard. If SpringBoard crashes twice
 with tweaks loaded, Carryseed starts it without tweaks until iOS restarts, and shows which tweak it
 suspects. Remove or update that tweak in Sileo, then restart iOS to load tweaks again. ElleKit's own
@@ -63,6 +65,8 @@ as it would without it. To remove everything, use **Reset iOS…** in Settings, 
 iOS's data.
 
 ## How it works
+
+![Packages and tweaks: the pieces, from the Mac app to iOS](../site/static/diagrams/packages-stack.svg)
 
 - **Downloads, not bundles.** The first start with Sileo on runs `fwprep jb`: it downloads the
   Procursus rootless bootstrap and Sileo to the data disk, checks the pinned SHA-256s, and unpacks

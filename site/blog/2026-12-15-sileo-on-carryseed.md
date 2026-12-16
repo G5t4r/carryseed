@@ -33,9 +33,11 @@ Three rules shaped the design:
 
 ## The architecture
 
-![How Carryseed works, as of 0.4](/diagrams/architecture.svg)
+[![How Carryseed works, as of 0.4](/diagrams/architecture.svg)](pathname:///diagrams/architecture.svg)
 
 The packages layer touches every part of Carryseed:
+
+[![Packages and tweaks: the pieces, from the Mac app to iOS](/diagrams/packages-stack.svg)](pathname:///diagrams/packages-stack.svg)
 
 1. **The Mac app.** Settings > Packages has two switches, Sileo and Tweaks. The app passes them to
    the VM when it starts iOS.
@@ -57,6 +59,8 @@ The packages layer touches every part of Carryseed:
    starts SpringBoard without tweaks until iOS restarts, and records the tweak it suspects; the Mac
    app shows it.
 
+[![Loading tweaks, and safe mode](/diagrams/tweaks.svg)](pathname:///diagrams/tweaks.svg)
+
 Making apt and dpkg work also meant answering a few system calls more exactly as XNU does. These
 fixes help every program, not only packages:
 
@@ -65,7 +69,7 @@ fixes help every program, not only packages:
 - Lookups other than IPv4 addresses (SRV, TXT, MX) found nothing. apt asks for SRV records first.
   They now go to the Mac's DNS servers and come back unchanged.
 
-![Packages and tweaks: turn on, download, install, tweaks](/diagrams/packages.svg)
+[![Packages and tweaks: turn on, download, install, tweaks](/diagrams/packages.svg)](pathname:///diagrams/packages.svg)
 
 ## How to use it
 

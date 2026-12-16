@@ -249,4 +249,146 @@ open(f'{OUT}/packages.svg', 'w').write(svg(1200, 420, 'Packages and tweaks (0.4)
     'from their projects and checks each against a SHA-256; they are unpacked once into /var/jb on the data disk, '
     'where Sileo installs and upgrades packages with apt; with Tweaks on, ElleKit loads tweaks into SpringBoard '
     'and the apps, and after two crashes safe mode names the tweak.', ''.join(b)))
+# Shared helpers for the diagrams below -------------------------------------------------
+def pw(label, size=13, mono=False):
+    return int(len(label) * size * (0.62 if mono else 0.56) + 26)
+
+def chain(x, y, items, size=13, h=34, gap=30):
+    """Pills left to right, an arrow between each; items are (label, color[, dash])."""
+    out = []
+    for i, it in enumerate(items):
+        label, col = it[0], it[1]
+        dash = it[2] if len(it) > 2 else None
+        p, w = pill(x, y, label, C[col], size, h, dash=dash)
+        out.append(p)
+        if i < len(items) - 1:
+            out.append(arrow(x + w + 5, y + h / 2, x + w + gap - 5, y + h / 2, C[col], 2))
+        x += w + gap
+    return ''.join(out), x - gap
+
+def check_fit(name, right, limit=1168):
+    assert right <= limit, f'{name}: content reaches {right}, past {limit}'
+
+# 5. Why a Linux VM ---------------------------------------------------------------------
+b = [t(48, 66, 'Why iOS runs in a Linux VM', 30, weight=700),
+     t(48, 96, 'ikernel cannot be an ordinary macOS program. Three things stand in the way.', 16, C['dim'])]
+cards = [('Addresses', 'pink', ['iOS needs fixed address ranges', 'and a commpage that macOS’s own', 'shared cache and commpage', 'already occupy in a Mac process.']),
+         ('Code signing', 'orange', ['Without turning off SIP, the', 'firmware’s prepared shared cache', 'cannot be mapped as executable', 'from a file.']),
+         ('svc #0x80', 'violet', ['On a Mac it is the Mac’s own', 'system call, and macOS has no', 'seccomp to catch it: one missed', 'call reaches the Mac’s kernel.'])]
+for i, (title, col, lines) in enumerate(cards):
+    x = 40 + i * 380
+    b.append(box(x, 128, 352, 176, C[col], r=18, alpha='16'))
+    b.append(f'<circle cx="{x+32}" cy="160" r="14" fill="none" stroke="{C[col]}" stroke-width="2.5"/>'
+             f'<line x1="{x+23}" y1="151" x2="{x+41}" y2="169" stroke="{C[col]}" stroke-width="2.5"/>')
+    b.append(t(x + 58, 167, title, 20, weight=800, mono=(title.startswith('svc'))))
+    for j, line in enumerate(lines):
+        b.append(t(x + 24, 206 + j * 23, line, 15, '#dbe7e3'))
+b.append(arrow(600, 312, 600, 338, C['green'], 3))
+b.append('<rect x="40" y="344" width="1112" height="56" rx="16" fill="url(#cpu)" stroke="url(#cpuS)" stroke-width="1.5"/>')
+b.append(t(600, 378, 'So Carryseed takes Linux along: a small arm64 VM on Hypervisor.framework, where ikernel works as on a phone.',
+           15, '#dcfce7', 600, 'middle'))
+open(f'{OUT}/why-vm.svg', 'w').write(svg(1200, 430, 'Why iOS runs in a Linux VM',
+    'ikernel cannot run as a macOS program: iOS needs address ranges macOS already uses, the prepared shared cache '
+    'cannot be mapped executable without turning off SIP, and svc #0x80 is the Mac’s own system call with no seccomp '
+    'to catch it. So iOS runs in a small arm64 Linux VM where ikernel works as on a phone.', ''.join(b)))
+
+# 6. How a frame reached the screen, 0.1 to 0.3 -----------------------------------------
+b = [t(48, 66, 'How a frame reached the screen', 30, weight=700),
+     t(48, 96, 'The same iOS, three paths to the window. Each release removed a step.', 16, C['dim'])]
+rows = [('0.1', 'orange', 'CPU', [('iOS draws', 'violet'), ('Core Animation on the CPU', 'violet'),
+                                  ('ikernel’s display', 'orange'), ('copied out of the VM', 'pink'),
+                                  ('the window', 'blue')], 'up to 30 frames a second; no Metal apps'),
+        ('0.2', 'blue', 'GPU via Vulkan', [('iOS Metal', 'violet'), ('ikernel', 'orange'), ('vsock', 'pink'),
+                                           ('gpu-host', 'blue'), ('metal2vulkan', 'yellow', '5 4'),
+                                           ('KosmicKrisp', 'yellow', '5 4'), ('Mac Metal', 'green'), ('window', 'blue')],
+         'Metal → Vulkan → Metal: two translations'),
+        ('0.3', 'green', 'Metal direct', [('iOS Metal', 'violet'), ('ikernel', 'orange'), ('vsock', 'pink'),
+                                          ('gpu-host, Metal backend', 'blue'), ('Mac Metal', 'green'), ('window', 'blue')],
+         'first screens about ¼ sooner; half the CPU')]
+for i, (ver, col, kind, items, note) in enumerate(rows):
+    y = 130 + i * 118
+    b.append(box(32, y, 1136, 100, C[col], r=18, alpha='10'))
+    b.append(f'<rect x="52" y="{y+20}" width="72" height="60" rx="14" fill="{C[col]}"/>')
+    b.append(t(88, y + 58, ver, 24, '#10171a', 800, 'middle'))
+    b.append(t(144, y + 36, kind, 14, C[col], 700))
+    c, right = chain(144, y + 46, items, 14, 36, 28)
+    b.append(c)
+    check_fit('frame-path', right)
+    b.append(t(1148, y + 36, note, 13, C['dim'], anchor='end'))
+open(f'{OUT}/frame-path.svg', 'w').write(svg(1200, 500, 'How a frame reached the screen, 0.1 to 0.3',
+    '0.1: iOS drew on the CPU and frames were copied out of the VM, up to 30 a second. 0.2: iOS’s Metal went over vsock '
+    'to gpu-host, through metal2vulkan and KosmicKrisp, to the Mac’s Metal. 0.3: gpu-host runs iOS’s Metal on the '
+    'Mac’s Metal directly.', ''.join(b)))
+
+# 7. Packages and tweaks: the pieces ----------------------------------------------------
+b = [t(48, 66, 'Packages and tweaks: the pieces', 30, weight=700),
+     t(48, 96, 'From two switches on the Mac to Sileo and tweaks in iOS (0.4).', 16, C['dim'])]
+bands = [('On the Mac', 'Carryseed.app', 'orange', [('Settings > Packages', 'orange'), ('Sileo', 'yellow'), ('Tweaks', 'yellow')],
+          'passed to the VM: carryseed.packages=sileo,tweaks'),
+         ('In the VM', 'fwprep jb', 'teal', [('download, SHA-256 checked', 'teal'), ('unpack once into /var/jb', 'teal'),
+                                            ('refresh the stand-ins', 'teal'), ('dpkg diversions', 'teal')],
+          'first start only; later starts refresh'),
+         ('The kernel', 'ikernel', 'pink', [('#! scripts', 'pink'), ('caller’s PID', 'pink'), ('/var/jb in PATH', 'pink'),
+                                            ('kern.idroid.packages', 'pink'), ('ElleKit injection', 'pink'), ('safe mode', 'pink')],
+          ''),
+         ('In iOS', '/var/jb', 'violet', [('Sileo', 'violet'), ('apt · dpkg', 'violet'), ('Procursus tools', 'violet'),
+                                          ('ElleKit + tweaks', 'violet', '5 4')],
+          ''),
+         ('Carryseed’s helpers', 'in iOS', 'blue', [('installd: uicache, sbreload, launchctl, ldrestart', 'blue'),
+                                                     ('DNS: SRV · TXT · MX to the Mac', 'blue')], '')]
+for i, (where, who, col, items, note) in enumerate(bands):
+    y = 128 + i * 96
+    b.append(box(32, y, 1136, 78, C[col], r=16, alpha='12'))
+    b.append(t(52, y + 34, where, 15, weight=700))
+    b.append(t(52, y + 56, who, 13, C[col], 600, mono=True))
+    x = 250
+    for it in items:
+        p, w = pill(x, y + 21, it[0], C[it[1]], 13, 34, dash=it[2] if len(it) > 2 else None)
+        b.append(p); x += w + 10
+    check_fit('packages-stack', x)
+    if note:
+        b.append(t(1150, y + 66, note, 12, C['dim'], anchor='end'))
+    if i < len(bands) - 1:
+        b.append(arrow(140, y + 80, 140, y + 94, C[col], 2.5))
+open(f'{OUT}/packages-stack.svg', 'w').write(svg(1200, 620, 'Packages and tweaks: the pieces',
+    'Settings > Packages in Carryseed.app passes the two switches to the VM. fwprep jb downloads and checks the '
+    'Procursus bootstrap and Sileo, unpacks them once into /var/jb, and keeps Carryseed’s stand-ins as dpkg '
+    'diversions. ikernel runs #! scripts, reports callers, puts /var/jb in PATH, injects ElleKit and keeps safe mode. '
+    'In iOS, Sileo, apt and dpkg manage the Procursus packages, and Carryseed’s helpers stand in for uicache, '
+    'sbreload, launchctl and ldrestart and answer DNS.', ''.join(b)))
+
+# 8. Loading tweaks, and safe mode --------------------------------------------------------
+b = [t(48, 66, 'Loading tweaks, and safe mode', 30, weight=700),
+     t(48, 96, 'What ikernel checks each time a program starts, with Tweaks on.', 16, C['dim'])]
+qs = [('1', 'Both switches on?', 'Sileo and Tweaks'), ('2', 'SpringBoard / app?', 'not a daemon'),
+      ('3', 'ElleKit and a tweak?', 'installed in /var/jb'), ('4', 'Not in safe mode?', 'fewer than 2 crashes')]
+for i, (n, q, sub) in enumerate(qs):
+    x = 40 + i * 236
+    b.append(box(x, 132, 212, 92, C['violet'], r=16, alpha='16'))
+    b.append(f'<circle cx="{x+26}" cy="160" r="13" fill="{C["violet"]}"/>')
+    b.append(t(x + 26, 165, n, 14, '#10171a', 800, 'middle'))
+    b.append(t(x + 48, 166, q, 15, weight=700))
+    b.append(t(x + 20, 202, sub, 13, C['dim']))
+    b.append(arrow(x + 214, 178, x + 232, 178, C['violet'], 2.5))
+b.append('<rect x="984" y="132" width="176" height="92" rx="16" fill="url(#cpu)" stroke="url(#cpuS)" stroke-width="1.5"/>')
+b.append(t(1072, 168, 'Load ElleKit', 16, weight=800, anchor='middle'))
+b.append(t(1072, 192, 'DYLD_INSERT_LIBRARIES', 11, '#bbf7d0', anchor='middle', mono=True))
+b.append(t(1072, 210, 'then the tweaks', 12, '#bbf7d0', anchor='middle'))
+b.append(t(60, 250, 'Any “no”: the program starts as on a stock iOS.', 13, C['dim']))
+steps = [('SpringBoard crashes', 'pink', 'with tweaks loaded'), ('ikernel counts it', 'orange', 'and notes the suspect'),
+         ('Second crash', 'pink', 'SpringBoard restarts'), ('Safe mode', 'yellow', 'no tweaks until iOS restarts'),
+         ('The Mac app says', 'blue', 'which tweak to remove')]
+for i, (title, col, sub) in enumerate(steps):
+    x = 40 + i * 226
+    b.append(box(x, 290, 204, 84, C[col], r=16, alpha='16'))
+    b.append(t(x + 18, 324, title, 16, weight=700))
+    b.append(t(x + 18, 350, sub, 13, '#dbe7e3'))
+    if i < len(steps) - 1:
+        b.append(arrow(x + 206, 332, x + 222, 332, C[col], 2.5))
+b.append(t(48, 400, 'Remove or update the tweak in Sileo, then restart iOS to load tweaks again.', 13, C['dim']))
+open(f'{OUT}/tweaks.svg', 'w').write(svg(1200, 420, 'Loading tweaks, and safe mode',
+    'With both switches on, when SpringBoard or an app starts and ElleKit and a tweak are installed and safe mode is not '
+    'on, ikernel adds ElleKit to DYLD_INSERT_LIBRARIES. If SpringBoard crashes twice with tweaks, ikernel starts it '
+    'without them until iOS restarts and the Mac app names the suspected tweak.', ''.join(b)))
+
 print('ok')

@@ -17,6 +17,13 @@ Carryseed keeps all of iOS's code and replaces only that kernel, with `ikernel`,
 program that answers system calls the way XNU does. `ikernel` comes from
 [iDroid](https://github.com/tiann/iDroid), which built it to run iOS on Android phones.
 
+## Why a Linux VM
+
+`ikernel` relies on Linux to catch iOS's system calls and to run iOS's processes, and it cannot
+run as an ordinary macOS program instead:
+
+![Why iOS runs in a Linux VM: address ranges, code signing, and svc #0x80](../site/static/diagrams/why-vm.svg)
+
 ## Catching every system call
 
 iOS runs inside a small Linux virtual machine. Each iOS process is a Linux process, started by
@@ -58,6 +65,8 @@ that driver talks to `ikernel`, which passes each Metal call over vsock to `gpu-
 the Mac. `gpu-host` runs the call on the Mac's own Metal. Shaders arrive as iOS compiled them, and
 the Mac's Metal loads them as they are: both sides are Metal on Apple GPUs, so nothing is
 translated (since 0.3). The frames iOS shows go straight into the app's window.
+
+![How a frame reached the screen in 0.1, 0.2 and 0.3](../site/static/diagrams/frame-path.svg)
 
 OpenGL ES runs on the firmware's own OpenGL-on-Metal layer. Video is decoded and encoded by the
 Mac's VideoToolbox. More in [The Mac GPU path](mac-gpu.md) and [The Metal backend](metal-backend-plan.md).
