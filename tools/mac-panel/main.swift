@@ -3074,8 +3074,11 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         Command(title: "Install App…", symbol: "square.and.arrow.down", key: "o", action: #selector(chooseApp), tag: 0),
     ]
 
+    // The app's own Settings, at the far right after the device buttons, apart from them.
+    private static let settingsItem = NSToolbarItem.Identifier("settings")
+
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + commands.map(\.id)
+        [.flexibleSpace] + commands.map(\.id) + [.space, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -3084,6 +3087,18 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == Self.settingsItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Settings"
+            item.paletteLabel = "Settings"
+            item.toolTip = "Settings"
+            item.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")
+            item.target = self
+            item.action = #selector(showSettings)
+            // A narrow window moves the device buttons into the overflow menu before this one.
+            item.visibilityPriority = .high
+            return item
+        }
         guard let command = commands.first(where: { $0.id == id }) else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = command.title
