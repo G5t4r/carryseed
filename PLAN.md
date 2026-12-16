@@ -470,13 +470,20 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [ ] 网站放上 0.4 的使用视频（视频 ID 加进 `site/src/data/videos.js`）。
 - [ ] IPA 兼容性清单写成文档：已验证的 17 个装的 App，加上 0.4 测过的 NewTerm。
 - [ ] 锁屏：Settings 加「启用锁屏」开关（`fwprep data -lockscreen`），默认保持现在的不锁屏（`SBDontLockEver`）。
+- [ ] 清除 rootless：现在关掉开关后 `/var/jb` 和图标都留着，没有办法彻底删掉。Packages 页加「清除 rootless…」按钮，确认框写明删什么、不动什么、不能撤销；下次 iOS 重启时执行，完成后回到未开启。
+  - iOS 启动前：`fwprep jb -remove` 删掉 `/var/jb`（包、插件、Sileo 与软件源、dpkg 数据库）、根目录的 `/bin/sh` 链接、安装中断标记与安全模式文件，以及下载缓存 `/data/cache/packages`。先改名移走再删，中途断电下次接着删。
+  - iOS 启动后：`idroid-installd` 的图标同步在开关关了但登记表不空时再跑一次，注销包里的 App（Sileo、NewTerm 等）并删掉它们的数据容器（现在 `registerJBApps` 只在开关开着时运行）。
+  - 不动：装的 IPA 及其数据、系统 App、iOS 设置。插件运行时写在 `/var/mobile/Library/Preferences` 的设置文件不在 dpkg 清单里，无法可靠归属，保留（没有插件加载就不起作用），确认框里说明。
+  - 当前方式记在数据盘上，经 `/api/packages` 报告，不只存在 Mac 的偏好设置里；换数据盘或恢复备份后页面仍然正确。
 
 #### 0.5 roothide：按 App 开启插件
 
 详见下面「roothide 方式」。
 
 - [x] 前提：arm64e 插件在 libkrun 里能加载（roothide 的包都是 arm64e）。0.4 验收已经证明：SpringBoard 是 arm64e 进程，只能加载 arm64e 的库，ElleKit 与 Dotless 都注入了进去。开工时用 `lipo -info` 再核实一次。
-- [ ] 待定：与 0.4 的 rootless 二选一（建议，两套 dpkg 互不通用）还是共存；按 App 开启只作隔离与稳定性功能，不额外隐藏任何东西（0.4 的边界：不专门对付越狱检测）。
+- [x] 定（2026-12-15）：与 rootless 二选一，两套 dpkg 互不通用。Packages 页的包管理方式三选一（未开启 / rootless / roothide）；选定后另一种不能选，要先用「清除」（0.4.x 做的 rootless 清除，加上同样做法的 roothide 清除，删 jbroot）回到未开启才能改选。
+- [x] 定（2026-12-15）：按 App 开启只作隔离与稳定性功能来做和宣传，不额外隐藏任何东西（0.4 的边界：不专门对付越狱检测）。
+- [ ] 清除 roothide：与 0.4.x 的清除 rootless 同一做法，删的是 jbroot（`/var/containers/Bundle/Application/.jbroot-…`）及其 App。
 - [ ] jbroot 随机命名，只对开启插件的进程可见（ikernel 的路径解析）；没开启的 App 看到原厂系统。
 - [ ] bootstrap：`fwprep` 下载 roothide 版 Procursus bootstrap、Sileo 与 ElleKit，固定 SHA-256，与 0.4 的 `fwprep jb` 同一做法。
 - [ ] Mac App 的 Packages 页加按 App 的插件开关；ikernel 只给清单里的 App 加 `DYLD_INSERT_LIBRARIES`。
