@@ -93,7 +93,11 @@ final class PortBridge: @unchecked Sendable {
         self.guestPort = guestPort
         (listener, port) = try loopbackListener()
         let fd = listener
-        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
+            let error = systemError()
+            close(fd)
+            throw error
+        }
         source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
         source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.accepting() } }
         source.setCancelHandler { close(fd) }
@@ -169,12 +173,12 @@ final class GuestVM: NSObject {
     private var gpu: GPUBoot?
     private var bridges = [PortBridge]()
     private var diskLock: FileHandle?
-    private var stopping: ((Bool) -> Void)?
+    private var stopCallbacks: [(Bool) -> Void] = []
     var changed: (() -> Void)?
     private(set) var state = "Pending"
     private(set) var failure: String?
     var running: Bool {
-        guard stopping == nil && failure == nil else { return false }
+        guard stopCallbacks.isEmpty && failure == nil else { return false }
         return gpu != nil && state == "Running"
     }
     var ports: [UInt16] { bridges.map(\.port) }
@@ -258,32 +262,33 @@ final class GuestVM: NSObject {
             report("Failed", "This copy of Carryseed is incomplete. Download it again from carryseed’s releases.")
             return
         }
-        report("Starting")
         do {
             try prepareDisk(reset: reset)
             try rotateLog()
             try prepareBridges()
             let boot = GPUBoot()
             gpu = boot
+            report("Starting")
             Task {
                 let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk, log: log,
                                             cpu: cpu, memory: memory, bridges: bridges,
                                             display: displaySocket, packages: packages) { report("Running") }
                 gpu = nil
                 diskLock = nil
-                let callback = stopping
-                stopping = nil
+                let callbacks = stopCallbacks
+                stopCallbacks.removeAll()
                 if let reason { report("Failed", reason) }
-                else if callback == nil { report("Failed", "Linux shut down unexpectedly.") }
+                else if callbacks.isEmpty { report("Failed", "Linux shut down unexpectedly.") }
                 else { report("Stopped") }
-                callback?(true)
+                callbacks.forEach { $0(true) }
             }
         } catch { diskLock = nil; report("Failed", error.localizedDescription) }
     }
 
     func stop(_ completion: @escaping (Bool) -> Void) {
         guard let gpu else { completion(true); return }
-        stopping = completion
+        stopCallbacks.append(completion)
+        guard !gpu.stopRequested else { return }
         gpu.stopRequested = true
         report("Stopping")
     }

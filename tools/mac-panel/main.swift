@@ -1600,7 +1600,7 @@ private final class SettingsTabs: NSTabViewController {
             content.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 20),
             content.leadingAnchor.constraint(greaterThanOrEqualTo: controller.view.leadingAnchor, constant: 20),
         ])
-        controller.title = title  // the window shows the selected tab's name, as System Settings does
+        controller.title = title
         let item = NSTabViewItem(viewController: controller)
         item.label = title
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
@@ -1648,7 +1648,7 @@ private final class Settings: NSObject {
         let connected: Bool
     }
 
-    let tabs = SettingsTabs()
+    private let tabs = SettingsTabs()
     lazy var window = NSWindow(contentViewController: tabs)
     let connection = NSTextField(labelWithString: "")
     let pinch = NSButton(checkboxWithTitle: "Two-Finger Drag", target: nil, action: nil)
@@ -1672,6 +1672,7 @@ private final class Settings: NSObject {
 
     private let vm: GuestVM
     private let cameraLink: CameraLink
+    private var resources = [String: NSTextField]()
     private let vmStatus = NSTextField(labelWithString: "")
     private let host = NSTextField(labelWithString: "")
     private let diskSize = NSTextField(labelWithString: "")
@@ -1851,6 +1852,7 @@ private final class Settings: NSObject {
 
     private func resource(_ key: String, _ fallback: Int, _ range: ClosedRange<Int>) -> NSTextField {
         let field = NSTextField(string: String(vm.device.setting(key, fallback, range)))
+        resources[key] = field
         field.identifier = .init(key)
         field.widthAnchor.constraint(equalToConstant: 90).isActive = true
         field.target = self
@@ -2067,7 +2069,7 @@ private final class Settings: NSObject {
         guard let base = vm.webPanelURL else { return }
         let url = base.appendingPathComponent("api/tweak-apps")
         chooseApps.isEnabled = false
-        Task {
+        Task { [self] in
             defer { chooseApps.isEnabled = vm.webPanelURL != nil }
             guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(
                       url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)),
@@ -2076,6 +2078,7 @@ private final class Settings: NSObject {
                 packagesStatus.stringValue = "Could not get the apps from iOS."
                 return
             }
+            guard window.isVisible else { return }
             // A table: only the visible rows are views, and it scrolls as AppKit's lists do.
             let picker = TweakAppPicker(list.apps)
             let scroll = picker.scrollView(size: NSSize(width: 300, height: 320))
@@ -2159,6 +2162,8 @@ private final class Settings: NSObject {
     }
 
     func refresh() {
+        resources["vmCPU"]?.integerValue = vm.device.cpu
+        resources["vmMemory"]?.integerValue = vm.device.setting("vmMemory", GuestVM.defaultMemory, GuestVM.memoryRange)
         refreshCamera()
         refreshVM()
         refreshPackages()
@@ -2337,11 +2342,6 @@ private final class TimeZoneSync {
     private var sent: String?
     private var retry: Timer?
 
-    func resend() {
-        sent = nil
-        send()
-    }
-
     func send() {
         retry?.invalidate()
         retry = nil
@@ -2353,7 +2353,7 @@ private final class TimeZoneSync {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["zone": zone])
-        Task {
+        Task { [self] in
             let status = (try? await URLSession.shared.data(for: request))
                 .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
             if status == 200 {
@@ -2492,7 +2492,7 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        Task {
+        Task { [self] in
             let status = (try? await URLSession.shared.data(for: request))
                 .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
             if status == 200 || status == 400 {
@@ -2576,6 +2576,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private var showHUD = false
     weak var settings: Settings?
     private var installTask: Task<Void, Never>?
+    private var removalWatch: Task<Void, Never>?
     private var safeModeWatch: Task<Void, Never>?
     private let hostDisplay = HostDisplay()
     private var started = false
@@ -2622,6 +2623,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         if !window.setFrameUsingName(frame) {
             resizeWindow(width: 390)
             window.center()
+            if let other = NSApp.windows.first(where: { $0 is PanelWindow && $0.isVisible }) {
+                let point = NSPoint(x: other.frame.minX + 26, y: other.frame.maxY - 26)
+                window.cascadeTopLeft(from: point)
+            }
         }
         window.setFrameAutosaveName(frame)
         appsMenu.delegate = self
@@ -2646,6 +2651,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     func open(start: Bool) {
         guard !closing else { return }
         window.makeKeyAndOrderFront(nil)
+        updateVisibility()
         if start || autoStart { startVM() }
     }
 
@@ -2676,8 +2682,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private func vmChanged() {
         app.refreshDevices()
         guard !closing else { return }
-        started = true
-        view.showSetup(false)
+        started = vm.state != "Stopped"
+        if started { view.showSetup(false) }
+        else { view.showStart { [weak self] in self?.startVM() } }
         if vm.running, vm.ports.count == 5 {
             connect(panelPort: vm.ports[0], audioPort: vm.ports[1], volumePort: vm.ports[3],
                     cameraPort: vm.ports[4])
@@ -2694,14 +2701,16 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     // Remove Packages: once iOS, started with it, reports /var/jb gone, the mark goes, so later
     // starts do not try again.
     private func finishRemoval() {
+        removalWatch?.cancel()
         guard vm.running, vm.packages == "remove", let base = vm.webPanelURL else { return }
         let request = URLRequest(url: base.appendingPathComponent("api/packages"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
-        Task { [weak self] in
+        removalWatch = Task { [weak self] in
             for _ in 0..<30 {
+                guard !Task.isCancelled else { return }
                 if let (data, _) = try? await URLSession.shared.data(for: request),
                    let state = try? JSONDecoder().decode(PackagesState.self, from: data),
-                   state.installed == false, state.error == nil {
+                   state.installed == false, state.error == nil, !Task.isCancelled {
                     if let vm = self?.vm, vm.packages == "remove" { vm.device.set(false, forKey: GuestVM.removeKey) }
                     self?.settings?.refreshPackages()
                     return
@@ -2779,6 +2788,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         closing = true
         window.setFrameAutosaveName("")
         view.showSetup(false)
+        removalWatch?.cancel()
+        hideStatus?.cancel()
+        hideConfirmation?.cancel()
         installTask?.cancel()
         installQueue.removeAll()
         safeModeWatch?.cancel()
@@ -3052,7 +3064,6 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             showInstall(message + installCount)
             return "\(name): \(message)"
         }
-        // Finder can deliver a document before applicationDidFinishLaunching.
         startVM()
         let deadline = ProcessInfo.processInfo.systemUptime + 60
         showInstall("Waiting for Linux…")
@@ -3363,6 +3374,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     private var devicesWindow: DevicesWindow?
     private var controllers = [String: DeviceController]()
     private var zones = [String: TimeZoneSync]()
+    private var deviceActions = [NSMenuItem]()
     private let appsItem = NSMenuItem()
     private let emptyApps = NSMenu(title: "Apps")
     private let openMenu = NSMenu(title: "Open Device")
@@ -3371,7 +3383,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     private var quitting = false
     private var settings: Settings?
     private weak var editing: DeviceController?
-    private lazy var emptySettings: NSWindow = {
+    private var placeholder: NSWindow?
+
+    private func makePlaceholder() -> NSWindow {
         let tabs = SettingsTabs()
         tabs.tabStyle = .toolbar
         for (title, symbol) in [("General", "gearshape"), ("Device", "iphone"), ("Packages", "shippingbox")] {
@@ -3386,8 +3400,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         window.setContentSize(CGSize(width: 420, height: 100))
         window.isReleasedWhenClosed = false
         window.center()
+        placeholder = window
         return window
-    }()
+    }
 
     private var keyDevice: DeviceController? { NSApp.keyWindow?.delegate as? DeviceController }
 
@@ -3409,11 +3424,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
             return
         }
         installMenus()
-        NotificationCenter.default.addObserver(self, selector: #selector(zoneChanged),
+        NotificationCenter.default.addObserver(self, selector: #selector(zoneChanged(_:)),
                                                name: .NSSystemTimeZoneDidChange, object: nil)
         NSApp.activate()
         if initial.isEmpty { showDevices() }
-        for device in initial { open(device, start: initial.count > 1 || (store?.devices.count ?? 0) > 1) }
+        let restoring = (store?.devices.count ?? 0) > 1
+        for device in initial { open(device, start: restoring) }
         launched = true
         if !pendingFiles.isEmpty { application(NSApp, open: pendingFiles); pendingFiles = [] }
         updates.checkAtLaunch()
@@ -3427,7 +3443,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     }
 
     func openDevice(_ device: Device) { open(device, start: true) }
-    func stopDevice(_ device: Device) { controllers[device.id]?.window.close() }
+    func stopDevice(_ device: Device) {
+        guard let controller = controllers[device.id], !controller.closing else { return }
+        controller.window.close()
+    }
 
     func state(of device: Device) -> String {
         guard let vm = controllers[device.id]?.vm, vm.active else { return "Stopped" }
@@ -3505,9 +3524,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         sync.send()
     }
 
-    @objc private func zoneChanged() { zones.values.forEach { $0.send() } }
+    @objc nonisolated private func zoneChanged(_ notification: Notification) {
+        Task { @MainActor in zones.values.forEach { $0.send() } }
+    }
 
     func focus(_ controller: DeviceController?) {
+        for item in deviceActions { item.target = controller }
         appsItem.submenu = controller?.appsMenu ?? emptyApps
         appsItem.isEnabled = controller != nil
         if let controller { followSettings(controller) }
@@ -3516,8 +3538,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     func devicesFocused() { followSettings(nil) }
 
     private func followSettings(_ controller: DeviceController?) {
-        let current = settings?.window ?? emptySettings
-        if current.isVisible && editing !== controller { presentSettings(controller, activate: false) }
+        guard editing !== controller, let current = settings?.window ?? placeholder,
+              current.isVisible else { return }
+        presentSettings(controller, activate: false)
     }
 
     @objc func showSettings() {
@@ -3526,19 +3549,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     }
 
     private func presentSettings(_ controller: DeviceController?, activate: Bool) {
-        let previous = settings?.window ?? emptySettings
+        let previous = settings?.window ?? placeholder
         if editing !== controller {
-            let index = (previous.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex ?? 0
-            previous.orderOut(nil)
+            previous?.orderOut(nil)
             editing?.settings = nil
             editing = controller
             settings = controller?.makeSettings()
-            let next = settings?.window ?? emptySettings
-            (next.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex = index
-            next.setFrameTopLeftPoint(NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
+        }
+        let window = settings?.window ?? placeholder ?? makePlaceholder()
+        if let previous, window !== previous {
+            let index = (previous.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex ?? 0
+            (window.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex = index
+            window.setFrameTopLeftPoint(NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
         }
         settings?.refresh()
-        let window = settings?.window ?? emptySettings
         if activate { window.makeKeyAndOrderFront(nil) }
         else { window.orderFront(nil) }
     }
@@ -3657,6 +3681,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         placeItem.image = NSImage(systemSymbolName: "location", accessibilityDescription: "Location")
         placeItem.submenu = place
         appsItem.submenu = emptyApps
+        appsItem.isEnabled = false
         bar.addItem(appsItem)
 
         let display = menu("View")
@@ -3667,10 +3692,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         display.addItem(.separator())
         display.addItem(withTitle: "Show Performance HUD", action: #selector(DeviceController.toggleHUD(_:)), keyEquivalent: "")
         display.addItem(.separator())
+        deviceActions = [file, device, place, display].flatMap { $0.items }.filter { $0.action != nil }
         let full = display.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
                                    keyEquivalent: "f")
         full.keyEquivalentModifierMask = [.command, .control]
-
 
         let windows = menu("Window")
         windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")

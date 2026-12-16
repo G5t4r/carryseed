@@ -8,8 +8,8 @@ final class Device {
     let legacy: Bool
     var id: String { folder.lastPathComponent }
     var disk: URL { folder.appendingPathComponent("data.img") }
-    var name: String { values["name"] as! String }
-    var created: Date { values["created"] as! Date }
+    var name: String { values["name"] as? String ?? "iPhone" }
+    var created: Date { values["created"] as? Date ?? .distantPast }
     fileprivate var values: [String: Any]
     private var plist: URL { folder.appendingPathComponent("device.plist") }
 
@@ -17,7 +17,6 @@ final class Device {
         self.folder = folder
         self.legacy = legacy
         self.values = values
-        if legacy { self.values["name"] = "iPhone" }
     }
 
     fileprivate func save(_ updated: [String: Any]) throws {
@@ -59,6 +58,10 @@ final class Device {
     static func lock(_ folder: URL) throws -> FileHandle {
         let fd = open(folder.appendingPathComponent("vm.lock").path,
                       O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600)
+        if fd < 0 && errno == EWOULDBLOCK {
+            throw NSError(domain: "Carryseed", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Another copy of Carryseed is using this disk. Quit it and try again."])
+        }
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
@@ -102,7 +105,9 @@ final class DeviceStore {
             .first { UUID(uuidString: $0.lastPathComponent) != nil } ?? stage.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
         var values: [String: Any] = ["name": "iPhone", "model": "iPhone14,7", "created": Date()]
-        let persisted = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) }
+        // Never save transient command-line overrides into the migrated device.
+        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        let persisted = UserDefaults.standard.persistentDomain(forName: domain)
         for key in ["vmCPU", "vmMemory", "packagesSileo", "packagesTweaks", "packagesRoothide",
                     "packagesRemove", "packagesInstalled", "CameraSource", "CameraVideoPath",
                     "Location", "LocationMode", "LocationCustom", "MotionHeading"] {

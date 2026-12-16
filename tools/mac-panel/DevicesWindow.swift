@@ -57,12 +57,16 @@ final class DevicesWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTa
         table.style = .sourceList
         table.rowHeight = 58
         table.allowsEmptySelection = false
-        table.addTableColumn(NSTableColumn(identifier: .init("Device")))
+        let column = NSTableColumn(identifier: .init("Device"))
+        column.width = window.frame.width
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.addTableColumn(column)
         table.delegate = self
         table.dataSource = self
         table.target = self
         table.doubleAction = #selector(renameSelected)
         list.documentView = table
+        table.autoresizingMask = [.width]
 
         let add = button("", #selector(create))
         add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New iPhone")
