@@ -19,6 +19,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -111,6 +112,8 @@ struct Proc {
   uint64_t start_abstime;         // mach_absolute_time when this process started
   uint64_t tcp_rx_bytes, tcp_tx_bytes, tcp_rx_packets, tcp_tx_packets;
   uint64_t udp_rx_bytes, udp_tx_bytes, udp_rx_packets, udp_tx_packets;
+  bool jetsam_set;                // runningboardd gave it a jetsam priority (band)
+  int32_t jetsam_priority;
 };
 
 struct Table {
@@ -706,13 +709,23 @@ void on_exit(int status) {
 // memorystatus_get_level): XNU exposes available memory as a percentage of total memory
 // (0..100, falling as pressure rises; the base answered a constant 80). iOS sheds processes
 // itself when memory runs out, lowest priority first; ikernel has no memorystatus daemon,
-// and until now the first thing to die under Android pressure was the panel app whole
-// (LMK-killed, every guest process in it). So pid 1, from poll_children, watches the host's
-// MemAvailable and under pressure kills restartable guest processes: on-demand extensions
-// (widget and poster .appex processes, which launchd starts again when asked) below 12%,
-// and non-core system daemons below 6%. Core daemons (including iDroid's own installer and
-// DNS daemons), active camera capture, and foreground apps are never shed.
+// so pid 1, from poll_children, watches the host's MemAvailable and does it: below 20% the
+// idle band (the priority runningboardd gives suspended apps and their helpers through
+// memorystatus_control), below 12% on-demand extensions and apps in the background too, and
+// below 6% non-core system daemons. Without it every app opened stayed in memory until the
+// whole system ran short and new processes (Safari's web content) hung. Core daemons
+// (including iDroid's own installer and DNS daemons), active camera capture, and the
+// foreground app are never shed.
 int32_t memorystatus_level() { return g ? g->mem_level.load() : 80; }
+
+bool set_jetsam_priority(int32_t pid, int32_t priority) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p) return false;
+  p->jetsam_set = true;
+  p->jetsam_priority = priority;
+  return true;
+}
 
 bool is_protected_daemon(const char* path) {
   if (!path || !*path) return false;
@@ -780,13 +793,17 @@ void shed_under_pressure() {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
   g->mem_level = static_cast<int32_t>(pct);
-  if (pct >= 12) return;
-  const bool severe = pct < 6;
+  if (pct >= 20) return;
+  const bool low = pct < 12, severe = pct < 6;
 
+  // As XNU's jetsam: the idle band first (priority 0, where runningboardd puts a suspended
+  // app and its WebKit processes), then, as memory keeps falling, extensions and apps in the
+  // background (below 100, the foreground app's priority here), then non-core daemons.
   struct Victim {
     int32_t pid;
     int32_t host;
     int tier;
+    int32_t priority;
     char path[256];
   };
   static thread_local Victim victims[kMaxProcs];
@@ -794,24 +811,35 @@ void shed_under_pressure() {
   {
     shm::Hold h(g->lock);
     for (auto& p : g->procs) {
-      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1) continue;
+      if (!p.used || p.exited || p.host_pid <= 0 || p.pid == 1 || is_protected_daemon(p.path)) continue;
       const std::string_view gp(p.path);
+      const bool app = gp.find(".app/") != std::string_view::npos;
+      const bool extension = gp.find(".appex/") != std::string_view::npos;
       int tier;
-      if (gp.find(".appex/") != std::string_view::npos)
-        tier = 0;  // on-demand extension: shed first, restarted when asked again
-      else if (severe && !is_protected_daemon(p.path) &&
-               gp.find(".app/") == std::string_view::npos &&
-               (gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/")))
-        tier = 1;  // a non-core system daemon binary, never an app or protected daemon
+      if (p.jetsam_set && p.jetsam_priority <= 0)
+        tier = 0;  // idle: launchd or the app's next launch starts it again
+      else if (low && extension)
+        tier = 1;  // on-demand extension: shed first, restarted when asked again
+      else if (low && app && p.jetsam_set && p.jetsam_priority < 100)
+        tier = 2;  // an app in the background
+      else if (severe && !app && (gp.starts_with("/usr/libexec/") || gp.starts_with("/System/Library/")))
+        tier = 3;  // a non-core system daemon binary, never an app or protected daemon
       else
         continue;
       victims[n].pid = p.pid;
       victims[n].host = p.host_pid;
       victims[n].tier = tier;
+      victims[n].priority = p.jetsam_set ? p.jetsam_priority : 0;
       snprintf(victims[n].path, sizeof victims[n].path, "%s", p.path);
       ++n;
     }
   }
+  // Within a tier, the lowest priority, then the longest running (the lowest pid), first.
+  std::sort(victims, victims + n, [](const Victim& a, const Victim& b) {
+    if (a.tier != b.tier) return a.tier < b.tier;
+    if (a.priority != b.priority) return a.priority < b.priority;
+    return a.pid < b.pid;
+  });
   // A batch a tick, lowest tier first. Shed processes come back (chronod respawns a shed
   // widget extension), so not the same path twice in 20 s: re-killing it each second is churn,
   // not relief. Capacity 512 (> 20 s * 16 severe kills/s = 320), only expired slots reused,
@@ -822,11 +850,12 @@ void shed_under_pressure() {
     uint64_t hash;
     int64_t at_ns;
   } shed[kCooldownCap];
-  const int budget = severe ? 16 : 8;
+  // An app frees hundreds of megabytes: a few a second, the rest at the next look if
+  // memory is still short.
+  const int budget = severe ? 16 : low ? 8 : 4;
   int killed = 0;
-  for (int tier = 0; tier <= 1 && killed < budget; ++tier) {
+  {
     for (int i = 0; i < n && killed < budget; ++i) {
-      if (victims[i].tier != tier) continue;
       uint64_t vh = 1469598103934665603ull;
       for (const char* s = victims[i].path; *s; ++s) {
         vh ^= static_cast<uint8_t>(*s);
