@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Wed, 16 Dec 2026 12:28:37 -0800
+Subject: [PATCH] metal: wrap RGB8_444_2P surfaces (_RB4), as map tiles decode
+ to
+
+Maps' raster tiles decode to a two-plane 4:4:4 RGB surface ('_RB4') that MapKit samples as
+pixel format 542. The wrapping IOSurface laid out only the YCbCr kinds, so the texture was
+refused and the map in the location prompt stayed black.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Everett <everettjf@live.com>
+---
+ .../reims-vgpu-metal/src/gpu/surface_wrap.rs  | 46 ++++++++++++++++++-
+ 1 file changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs b/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
+index d8c54f3a646e0a85d7b11a3e706217be72ca326e..009beca97cdfae41ed7caff5c62f06e8d5d20394 100644
+--- a/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
++++ b/crates/reims-vgpu-metal/src/gpu/surface_wrap.rs
+@@ -92,8 +92,9 @@ fn planes_of(os_type: u32, width: u64, height: u64) -> Option<[PlaneShape; 2]> {
+             plane(2, width, height),
+             plane(4, half(width), half(height)),
+         ],
+-        // 8-bit 4:4:4.
+-        b"444v" | b"444f" => [plane(1, width, height), plane(2, width, height)],
++        // 8-bit 4:4:4, and its RGB kind (Metal's RGB8_444_2P, 542: green, then blue and red
++        // at full size), which map tiles decode to.
++        b"444v" | b"444f" | b"_RB4" => [plane(1, width, height), plane(2, width, height)],
+         // 10-bit 4:4:4 in 16-bit elements.
+         b"x444" | b"xf44" => [plane(2, width, height), plane(4, width, height)],
+         // 8-bit 4:2:2.
+@@ -266,6 +267,47 @@ mod tests {
+         assert!(planes_of(u32::from_be_bytes(*b"BGRA"), 4, 4).is_none());
+     }
+ 
++    /// A texture of format 542 (RGB8_444_2P) is made over a `_RB4` surface laid on a buffer, as
++    /// a map tile's: both planes at full size, the second of two-byte elements
++    #[test]
++    fn an_rgb_444_texture_lies_on_the_buffer_s_bytes() {
++        use objc2_metal::{
++            MTLCreateSystemDefaultDevice, MTLDevice as _, MTLResourceOptions, MTLTextureDescriptor,
++        };
++        let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
++        let buffer = device
++            .newBufferWithLength_options(512 * 512 * 3, MTLResourceOptions::StorageModeShared)
++            .unwrap();
++        // SAFETY: a plain 2D descriptor of format 542.
++        let descriptor = unsafe {
++            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
++                std::mem::transmute::<u64, objc2_metal::MTLPixelFormat>(542),
++                512,
++                512,
++                false,
++            )
++        };
++        let plane = SurfacePlane {
++            plane: 0,
++            offset: 0,
++            bytes_per_row: 512,
++            planar: true,
++            facts: None,
++        };
++        let facts = SurfaceFacts {
++            pixel_format: u32::from_be_bytes(*b"_RB4"),
++            plane_count: 2,
++            width: 512,
++            height: 512,
++            chroma_offset: 512 * 512,
++            chroma_bytes_per_row: 1024,
++            ycbcr_matrix: None,
++        };
++        let t = texture(&buffer, &descriptor, &plane, &facts).expect("a texture");
++        assert_eq!(t.pixelFormat().0, 542);
++        assert_eq!((t.width(), t.height()), (512, 512));
++    }
++
+     /// A texture of format 500 is made over a Shared buffer's bytes through the wrapping IOSurface,
+     /// at the facts' size; a Private buffer, with no bytes to lie on, makes none
+     #[test]
