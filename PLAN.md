@@ -470,11 +470,13 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [ ] 网站放上 0.4 的使用视频（视频 ID 加进 `site/src/data/videos.js`）。
 - [ ] IPA 兼容性清单写成文档：已验证的 17 个装的 App，加上 0.4 测过的 NewTerm。
 - [ ] 锁屏：Settings 加「启用锁屏」开关（`fwprep data -lockscreen`），默认保持现在的不锁屏（`SBDontLockEver`）。
-- [ ] 清除 rootless：现在关掉开关后 `/var/jb` 和图标都留着，没有办法彻底删掉。Packages 页加「清除 rootless…」按钮，确认框写明删什么、不动什么、不能撤销；下次 iOS 重启时执行，完成后回到未开启。
+- [x] 清除 rootless（0.4.1）：之前关掉开关后 `/var/jb` 和图标都留着，没有办法彻底删掉。Packages 页加「清除 rootless…」按钮，确认框写明删什么、不动什么、不能撤销；下次 iOS 重启时执行，完成后回到未开启。
   - iOS 启动前：`fwprep jb -remove` 删掉 `/var/jb`（包、插件、Sileo 与软件源、dpkg 数据库）、根目录的 `/bin/sh` 链接、安装中断标记与安全模式文件，以及下载缓存 `/data/cache/packages`。先改名移走再删，中途断电下次接着删。
   - iOS 启动后：`idroid-installd` 的图标同步在开关关了但登记表不空时再跑一次，注销包里的 App（Sileo、NewTerm 等）并删掉它们的数据容器（现在 `registerJBApps` 只在开关开着时运行）。
   - 不动：装的 IPA 及其数据、系统 App、iOS 设置。插件运行时写在 `/var/mobile/Library/Preferences` 的设置文件不在 dpkg 清单里，无法可靠归属，保留（没有插件加载就不起作用），确认框里说明。
   - 当前方式记在数据盘上，经 `/api/packages` 报告，不只存在 Mac 的偏好设置里；换数据盘或恢复备份后页面仍然正确。
+  - 实现：`fwprep jb -remove`（`jb_test.go` 三项测试）、entrypoint 的 `carryseed.packages=remove`、`packages.json` 的 `installed`、`idroid-installd` 的 `removeJBApps`（复用 `-uninstall`）、Mac App 的 Remove Packages… / Keep Packages（`packagesRemove`，iOS 报告已删后自动清掉）。
+  - 验收（APFS 克隆的数据盘）：开着 Sileo 时有 Sileo 与 NewTerm；清除后 `/var/jb`、`.jb-removing`、`jb-apps.plist`、下载缓存、`/bin/sh` 链接都没了（debugfs 检查），两个图标消失，数据容器被清空（与卸载 IPA 相同，只留 containermanagerd 的元数据）；再开 Sileo 重新下载、能打开 Featured，NewTerm 不回来；从 Settings 的存储值走完整路径，标记在 iOS 报告后自动清掉。
 
 #### 0.5 roothide：按 App 开启插件
 

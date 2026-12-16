@@ -161,14 +161,17 @@ python3 -I /opt/idroid/docker/volume-relay.py "$DATA/volume.sock" 27045 &
 # Settings has them (IDROID_PACKAGES, vm/init): the first boot with them on downloads the
 # Procursus bootstrap and Sileo (fwprep jb, pinned SHA-256s) into /var/jb, later ones only
 # refresh what Carryseed manages there. Off, /var/jb stays as it is and nothing reaches it.
+# "remove" (Settings > Packages > Remove, with Sileo off) deletes /var/jb and the downloads
+# (fwprep jb -remove); idroid-installd then takes the packages' apps off the Home Screen.
 # What happened goes to $DATA/packages.json for the Mac app (GET /api/packages). Safe mode
 # (ikernel, after SpringBoard crashed twice with tweaks) ends with this boot, so its notice of
 # the boot before goes too.
 rm -f "$ROOT_DIR/private/var/idroid/safe-mode.txt"
 PACKAGE_ARGS=()
 packages_status() {
-  python3 -c 'import json, sys; json.dump(dict(sileo=sys.argv[1] == "1", tweaks=sys.argv[2] == "1", error=sys.argv[3] or None), open(sys.argv[4] + ".new", "w"))' \
-    "$1" "$2" "$3" "$DATA/packages.json" && mv "$DATA/packages.json.new" "$DATA/packages.json"
+  python3 -c 'import json, os, sys; json.dump(dict(sileo=sys.argv[1] == "1", tweaks=sys.argv[2] == "1", error=sys.argv[3] or None, installed=os.path.lexists(sys.argv[5]) or os.path.lexists(sys.argv[6])), open(sys.argv[4] + ".new", "w"))' \
+    "$1" "$2" "$3" "$DATA/packages.json" "$ROOT_DIR/private/var/jb" "$ROOT_DIR/private/var/.jb-removing" &&
+    mv "$DATA/packages.json.new" "$DATA/packages.json"
 }
 case ",${IDROID_PACKAGES:-}," in
 *,sileo,*)
@@ -179,6 +182,15 @@ case ",${IDROID_PACKAGES:-}," in
     packages_status 1 "$([ "${#PACKAGE_ARGS[@]}" = 2 ] && echo 1 || echo 0)" ""
   else
     echo "fwprep jb failed; booting without packages: $JB_ERROR" >&2
+    packages_status 0 0 "$JB_ERROR"
+  fi
+  ;;
+*,remove,*)
+  setup_stage packages
+  if JB_ERROR="$(fwprep jb -remove -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
+    packages_status 0 0 ""
+  else
+    echo "fwprep jb -remove failed: $JB_ERROR" >&2
     packages_status 0 0 "$JB_ERROR"
   fi
   ;;

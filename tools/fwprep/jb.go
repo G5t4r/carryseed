@@ -52,15 +52,57 @@ func jbCmd(args []string) error {
 	root := fs.String("root", "", "the root ikernel boots")
 	cache := fs.String("cache", "", "where the downloaded archives are kept")
 	offline := fs.Bool("offline", false, "use only the archives already in -cache")
+	remove := fs.Bool("remove", false, "remove the rootless packages and the downloads instead")
 	fs.Parse(args)
 	if *root == "" || *cache == "" {
 		return errors.New("jb: -root and -cache are required")
+	}
+	if *remove {
+		return jbRemove(*root, *cache)
 	}
 	return jbInstallOrRefresh(*root, *cache, !*offline)
 }
 
 func jbDir(root string) string     { return filepath.Join(root, "private/var/jb") }
 func jbPending(root string) string { return filepath.Join(root, "private/var/.sileo-installing") }
+
+// Where /var/jb goes while it is being deleted, so iOS never sees half of it.
+func jbRemoving(root string) string { return filepath.Join(root, "private/var/.jb-removing") }
+
+// jbRemove takes away what the rootless packages put in the root, before iOS starts: /var/jb
+// (every package, tweak, Sileo and its sources, the dpkg database), the /bin/sh link made for
+// maintainer scripts, the markers, and the downloaded archives in cache. /var/jb is first
+// renamed, so a removal cut short is finished at the next start. The apps the packages brought
+// are taken off the Home Screen by idroid-installd once iOS is up and /var/jb is gone.
+func jbRemove(root, cache string) error {
+	jb, gone := jbDir(root), jbRemoving(root)
+	if _, err := os.Lstat(jb); err == nil {
+		if err := os.RemoveAll(gone); err != nil {
+			return err
+		}
+		if err := os.Rename(jb, gone); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	binSh := filepath.Join(root, "bin/sh")
+	if target, err := os.Readlink(binSh); err == nil && target == "/var/jb/bin/sh" {
+		if err := os.Remove(binSh); err != nil {
+			return err
+		}
+	}
+	for _, p := range []string{jbPending(root), filepath.Join(root, "private/var/idroid/safe-mode.txt"),
+		filepath.Join(root, "private/var/idroid/safe-mode.txt.part")} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := os.RemoveAll(cache); err != nil {
+		return err
+	}
+	return os.RemoveAll(gone)
+}
 
 // Installed: the dpkg database is there and no first unpacking was cut short.
 func jbInstalled(root string) bool {

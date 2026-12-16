@@ -277,3 +277,70 @@ func TestJBRefusesWrongArchive(t *testing.T) {
 		t.Fatal("unpacked before every input was checked")
 	}
 }
+
+func TestJBRemove(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	jb := jbDir(root)
+	for _, d := range []string{"usr/bin", "Library/dpkg", "Applications/Sileo.app"} {
+		if err := os.MkdirAll(filepath.Join(jb, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(jb, "Library/dpkg/status"), []byte("Package: x\n"), 0o644)
+	// A read-only directory, as packages sometimes leave.
+	os.Chmod(filepath.Join(jb, "usr/bin"), 0o555)
+	os.MkdirAll(filepath.Join(root, "bin"), 0o755)
+	os.Symlink("/var/jb/bin/sh", filepath.Join(root, "bin/sh"))
+	os.MkdirAll(filepath.Join(root, "private/var/idroid"), 0o755)
+	os.WriteFile(filepath.Join(root, "private/var/idroid/safe-mode.txt"), nil, 0o644)
+	os.WriteFile(filepath.Join(root, "private/var/idroid/jb-apps.plist"), nil, 0o644)
+	os.WriteFile(filepath.Join(root, "private/var/mobile-file"), nil, 0o644)
+	os.WriteFile(filepath.Join(cache, jbInputs[0].name), []byte("archive"), 0o644)
+
+	if err := jbRemove(root, cache); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{jb, jbRemoving(root), filepath.Join(root, "bin/sh"),
+		filepath.Join(root, "private/var/idroid/safe-mode.txt"), cache} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is still there", p)
+		}
+	}
+	// What is not the packages' stays: idroid-installd still needs its records of their apps.
+	for _, p := range []string{filepath.Join(root, "private/var/idroid/jb-apps.plist"), filepath.Join(root, "private/var/mobile-file")} {
+		if _, err := os.Lstat(p); err != nil {
+			t.Errorf("%s is gone: %v", p, err)
+		}
+	}
+	if jbInstalled(root) {
+		t.Error("still reported installed")
+	}
+	// Nothing left to remove is not an error.
+	if err := jbRemove(root, cache); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJBRemoveFinishesCutShortRemoval(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	gone := jbRemoving(root)
+	os.MkdirAll(filepath.Join(gone, "usr/lib"), 0o755)
+	if err := jbRemove(root, cache); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+		t.Error("the set-aside /var/jb is still there")
+	}
+}
+
+func TestJBRemoveKeepsOtherShell(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(root, "bin"), 0o755)
+	os.Symlink("/usr/bin/other-sh", filepath.Join(root, "bin/sh"))
+	if err := jbRemove(root, cache); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(filepath.Join(root, "bin/sh")); err != nil || target != "/usr/bin/other-sh" {
+		t.Errorf("/bin/sh changed: %q %v", target, err)
+	}
+}

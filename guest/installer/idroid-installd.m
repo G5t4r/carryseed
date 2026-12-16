@@ -438,10 +438,44 @@ static void ensureManagedHelpers(void) {
 static BOOL packagesEnabled;
 static NSObject* installLock(void);
 
+static NSString* uninstallApp(NSString* ident);
+
+// With the packages off and /var/jb gone (Settings > Packages > Remove: fwprep jb -remove
+// deleted it before iOS started), uninstalls the apps registered from it, with their data, as
+// "-uninstall" does. An app that is no longer there counts as removed; one that cannot be
+// removed stays in the records for the next try.
+static void removeJBApps(void) {
+  if (absent(kJBRegisteredApps) || !absent(@"/private/var/jb")) return;
+  @synchronized(installLock()) {
+    NSDictionary* tracked = installDictionary(kJBRegisteredApps);
+    if (!tracked) {
+      NSLog(@"JB apps: cannot read ownership records; nothing removed");
+      return;
+    }
+    NSMutableDictionary* left = [NSMutableDictionary dictionary];
+    for (NSString* ident in tracked) {
+      NSString* why = uninstallApp(ident);
+      if (!why || [why isEqual:@"It is not an app installed here."] ||
+          [why isEqual:@"Its bundle container holds no app."]) {
+        NSLog(@"JB app %@ removed with the rootless packages%@", ident, why ? @" (already gone)" : @"");
+      } else {
+        NSLog(@"JB app %@ not removed: %@", ident, why);
+        left[ident] = tracked[ident];
+      }
+    }
+    if (left.count ? !saveJBOwners(kJBRegisteredApps, left)
+                   : unlink(kJBRegisteredApps.fileSystemRepresentation) != 0)
+      NSLog(@"JB apps: cannot update ownership records");
+  }
+}
+
 // Registers the apps in /var/jb/Applications (and unregisters removed ones), under the
 // installer's lock.
 static void registerJBApps(void) {
-  if (!packagesEnabled) return;
+  if (!packagesEnabled) {
+    removeJBApps();
+    return;
+  }
   @synchronized(installLock()) {
     LSApplicationWorkspace* ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
     syncJailbreakApps(

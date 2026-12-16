@@ -177,9 +177,12 @@ final class GuestVM: NSObject {
     // CARRYSEED_PACKAGES).
     nonisolated static let sileoKey = "packagesSileo"
     nonisolated static let tweaksKey = "packagesTweaks"
+    // Settings > Packages > Remove, with Sileo off: the next start deletes /var/jb and the
+    // downloads ("remove", fwprep jb -remove). Cleared once iOS reports them gone.
+    nonisolated static let removeKey = "packagesRemove"
     nonisolated static var packages: String? {
         let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: sileoKey) else { return nil }
+        guard defaults.bool(forKey: sileoKey) else { return defaults.bool(forKey: removeKey) ? "remove" : nil }
         return defaults.bool(forKey: tweaksKey) ? "sileo,tweaks" : "sileo"
     }
 

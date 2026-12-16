@@ -1442,6 +1442,8 @@ private struct PackagesState: Decodable {
     let sileo: Bool
     let tweaks: Bool
     let error: String?
+    // Whether /var/jb is there (nil from iOS started by 0.4.0, which did not say).
+    let installed: Bool?
     let safeMode: String?
 }
 
@@ -1495,6 +1497,7 @@ private final class Settings: NSObject {
     private let tweaks = NSButton(checkboxWithTitle: "Tweaks", target: nil, action: nil)
     private let packagesStatus = NSTextField(wrappingLabelWithString: "")
     private let restartForPackages = NSButton(title: "Restart iOS", target: nil, action: nil)
+    private let removePackages = NSButton(title: "Remove Packages…", target: nil, action: nil)
 
     init(location: LocationSync, motion: MotionSensors) {
         self.motion = motion
@@ -1600,10 +1603,13 @@ private final class Settings: NSObject {
         tweaks.toolTip = "Load the installed tweaks into SpringBoard and apps"
         restartForPackages.target = self
         restartForPackages.action = #selector(restartPackages)
+        removePackages.target = self
+        removePackages.action = #selector(changeRemoval)
+        removePackages.toolTip = "Delete /var/jb: every package, tweak and Sileo, and the apps they brought"
         let notes = [
             "Sileo installs packages for rootless iOS from the Procursus, Chariz and Havoc repositories. The first start with it on downloads the Procursus bootstrap and Sileo (about 24 MB) from their projects.",
             "Tweaks are other people's code, loaded into SpringBoard and apps. If SpringBoard keeps crashing with them, iOS starts without them until the next restart.",
-            "Turning either off keeps the installed packages. Changes apply when iOS restarts.",
+            "Turning either off keeps the installed packages; with Sileo off, Remove Packages deletes them. Changes apply when iOS restarts.",
         ].map { text -> NSTextField in
             let note = NSTextField(wrappingLabelWithString: text)
             note.textColor = .secondaryLabelColor
@@ -1620,8 +1626,9 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, notes[1]],
             [NSGridCell.emptyContentView, notes[2]],
             [NSGridCell.emptyContentView, packagesStatus],
+            [NSGridCell.emptyContentView, removePackages],
             [NSGridCell.emptyContentView, restartForPackages],
-        ]), height: 400)
+        ]), height: 430)
         refreshPackages()
 
         let name = NSTextField(labelWithString: "Carryseed")
@@ -1791,8 +1798,12 @@ private final class Settings: NSObject {
         tweaks.state = sileo.state == .on && defaults.bool(forKey: GuestVM.tweaksKey) ? .on : .off
         tweaks.isEnabled = sileo.state == .on
         restartForPackages.isHidden = true
+        let removing = sileo.state == .off && defaults.bool(forKey: GuestVM.removeKey)
+        removePackages.title = removing ? "Keep Packages" : "Remove Packages…"
+        removePackages.isHidden = !removing
         packagesStatus.textColor = .secondaryLabelColor
-        packagesStatus.stringValue = ""
+        packagesStatus.stringValue = removing ? "The packages are removed when iOS restarts." : ""
+        if removing { offerRestart() }
         guard let base = webPanelURL else { return }
         let request = URLRequest(url: base.appendingPathComponent("api/packages"),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
@@ -1800,6 +1811,21 @@ private final class Settings: NSObject {
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let state = try? JSONDecoder().decode(PackagesState.self, from: data) else { return }
             let wanted = (sileo.state == .on, tweaks.state == .on)
+            if removing, state.installed == false, state.error == nil {
+                UserDefaults.standard.set(false, forKey: GuestVM.removeKey)
+                removePackages.isHidden = true
+                restartForPackages.isHidden = true
+                packagesStatus.stringValue = "The packages are removed."
+                return
+            }
+            removePackages.isHidden = sileo.state == .on || (!removing && state.installed != true)
+            if removing {
+                if let error = state.error {
+                    packagesStatus.textColor = .systemRed
+                    packagesStatus.stringValue = "The packages could not all be removed: \(error)"
+                }
+                return
+            }
             if let error = state.error {
                 packagesStatus.textColor = .systemRed
                 packagesStatus.stringValue = "Sileo could not be set up: \(error)"
@@ -1825,6 +1851,7 @@ private final class Settings: NSObject {
             guard alert.runModal() == .alertFirstButtonReturn else { sileo.state = .off; return }
         }
         UserDefaults.standard.set(sileo.state == .on, forKey: GuestVM.sileoKey)
+        UserDefaults.standard.set(false, forKey: GuestVM.removeKey)
         if sileo.state == .off { UserDefaults.standard.set(false, forKey: GuestVM.tweaksKey) }
         refreshPackages()
         offerRestart()
@@ -1842,6 +1869,26 @@ private final class Settings: NSObject {
         UserDefaults.standard.set(tweaks.state == .on, forKey: GuestVM.tweaksKey)
         refreshPackages()
         offerRestart()
+    }
+
+    // Remove Packages… asks first, then marks the removal for the next start; Keep Packages
+    // takes the mark back.
+    @objc private func changeRemoval() {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: GuestVM.removeKey) {
+            defaults.set(false, forKey: GuestVM.removeKey)
+        } else {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Remove the packages?"
+            alert.informativeText = "The next start of iOS deletes /var/jb: every package and tweak, Sileo and its sources, and the downloaded bootstrap. The apps they brought (Sileo, a terminal) leave the Home Screen with their data.\n\nYour own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's preferences stay too; without the tweaks they do nothing.\n\nThis cannot be undone. Turning Sileo on again starts from a fresh download."
+            alert.addButton(withTitle: "Remove")
+            alert.addButton(withTitle: "Cancel")
+            alert.buttons[0].hasDestructiveAction = true
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            defaults.set(true, forKey: GuestVM.removeKey)
+        }
+        refreshPackages()
     }
 
     private func offerRestart() {
@@ -2364,7 +2411,28 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
         settings?.refreshVM()
         settings?.refreshPackages()
         watchSafeMode()
+        finishRemoval()
         present()
+    }
+
+    // Remove Packages: once iOS, started with it, reports /var/jb gone, the mark goes, so later
+    // starts do not try again.
+    private func finishRemoval() {
+        guard vm.running, GuestVM.packages == "remove", let base = webPanelURL else { return }
+        let request = URLRequest(url: base.appendingPathComponent("api/packages"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        Task { [weak self] in
+            for _ in 0..<30 {
+                if let (data, _) = try? await URLSession.shared.data(for: request),
+                   let state = try? JSONDecoder().decode(PackagesState.self, from: data),
+                   state.installed == false, state.error == nil {
+                    if GuestVM.packages == "remove" { UserDefaults.standard.set(false, forKey: GuestVM.removeKey) }
+                    self?.settings?.refreshPackages()
+                    return
+                }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
     }
 
     // With tweaks on, a notice when ikernel has started SpringBoard without them (safe mode,

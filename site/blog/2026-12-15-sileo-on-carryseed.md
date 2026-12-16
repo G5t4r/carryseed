@@ -88,8 +88,9 @@ fixes help every program, not only packages:
 6. If a tweak keeps crashing SpringBoard, safe mode starts it without tweaks and Carryseed names
    the suspect. Remove or update it in Sileo and restart iOS.
 
-Turning a switch off keeps what is installed. To start over completely, **Reset iOS…** in Settings
-erases all of iOS's data.
+Turning a switch off keeps what is installed. Since 0.4.1, **Remove Packages…** (with Sileo off)
+deletes `/var/jb`, the downloads and the apps the packages brought, and leaves your own apps and
+data alone. To start over completely, **Reset iOS…** in Settings erases all of iOS's data.
 
 ## Limits
 

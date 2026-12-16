@@ -61,8 +61,25 @@ safe mode works too.
 
 Turning a switch off keeps what is installed: Sileo's packages stay in `/var/jb`, and turning it on
 again finds them as you left them (a package you removed stays removed). With Sileo off, iOS starts
-as it would without it. To remove everything, use **Reset iOS…** in Settings, which erases all of
-iOS's data.
+as it would without it.
+
+### Remove the packages
+
+To delete them for good (since 0.4.1), turn Sileo off, then click **Remove Packages…** on the same
+tab and confirm. The next start of iOS:
+
+- deletes `/var/jb`: every package and tweak, Sileo and its sources, and the dpkg database, along
+  with the downloaded bootstrap and Sileo;
+- takes the apps the packages brought (Sileo, a terminal) off the Home Screen, with their data.
+
+Your own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's
+preferences (`/var/mobile/Library/Preferences`) stay too: they are not in any package's file list,
+so Carryseed cannot tell them apart, and without the tweaks they do nothing. The removal cannot be
+undone; turning Sileo on again starts from a fresh download. Until iOS restarts, **Keep Packages**
+takes the choice back. If a removal is cut short (the Mac sleeps or loses power), the next start
+finishes it.
+
+To erase all of iOS's data instead, use **Reset iOS…** in Settings.
 
 ## How it works
 

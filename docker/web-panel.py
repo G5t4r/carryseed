@@ -278,6 +278,7 @@ def packages_state(data=None):
         "sileo": bool(state.get("sileo")),
         "tweaks": bool(state.get("tweaks")),
         "error": state.get("error") or None,
+        "installed": bool(state.get("installed")),
         "safeMode": safe,
     }
 
