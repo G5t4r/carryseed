@@ -6,7 +6,7 @@ Carryseed draws iOS with Metal on the Mac's GPU (since 0.2.1 the only way; there
 renderer any more). Since 0.3.0 iOS's Metal calls run on the Mac's Metal directly; before, they
 were translated to Vulkan and back to Metal (metal2vulkan and KosmicKrisp). Since 0.3.1 that is
 the only path: the Vulkan one and its libraries are gone from the app. Every app below was opened
-again on 0.3.1: all 49 open, none crashes, and none takes the Home Screen down (before 0.2.9,
+again on 0.4.0: all 49 open, none crashes, and none takes the Home Screen down (before 0.2.9,
 opening Contacts restarted iOS).
 
 **Works** (opens to its normal first screen; what needs an account, a SIM or hardware says so):

@@ -436,7 +436,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] Safari 网页里播放视频几秒后 backboardd 自己 abort、主屏幕重启（0.3.1）：Core Animation 在 IOKit 里找到为 cameracaptured 放的设备缩放器（AppleM2ScalerCSCDriver），把缩放的视频帧交给它，打不开就 abort。ikernel 现在只让被告知是真机的程序（cameracaptured）看到它。
 - 不走 Apple 的 ParavirtualizedGraphics：它要求客体里有 Apple 的半虚拟化 GPU 驱动，我们的 iOS 固件没有；从别的固件移植这个驱动、逆向两头的私有协议，都不符合 0.3 节的规则。
 
-### 0.4 Sileo 包管理与插件注入（rootless，照 iDroid#2113）
+### 0.4 Sileo 包管理与插件注入（rootless，照 iDroid#2113；0.4.0 于 2026-12-15 发布）
 
 2026-12-15 定：照上游 [tiann/iDroid#2113](https://github.com/tiann/iDroid/pull/2113)（#1381 的后续，未合并）的 rootless 方式做，包管理和插件注入都在 0.4，原定的 roothide 方式往后放。两个开关，都默认关闭：先开 Sileo（包管理），再单独开插件注入；安全启动时都跳过。关掉开关下次冷启动生效，已装的包和图标保留。
 
