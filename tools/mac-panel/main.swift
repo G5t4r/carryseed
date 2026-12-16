@@ -1441,10 +1441,25 @@ private let credits = "Based on iDroid. Thanks to its authors."
 private struct PackagesState: Decodable {
     let sileo: Bool
     let tweaks: Bool
+    // roothide's packages are on this start (nil from iOS started before 0.5).
+    let roothide: Bool?
     let error: String?
-    // Whether /var/jb is there (nil from iOS started by 0.4.0, which did not say).
+    // Whether packages are installed (nil from iOS started by 0.4.0, which did not say), and
+    // which kind: "rootless" or "roothide" (nil before 0.5).
     let installed: Bool?
+    let scheme: String?
     let safeMode: String?
+}
+
+// GET /api/tweak-apps (docker/web-panel.py): the apps roothide's tweaks may go into.
+private struct TweakApps: Decodable {
+    struct App: Decodable {
+        let bundle: String
+        let name: String
+        let kind: String
+        let picked: Bool
+    }
+    let apps: [App]
 }
 
 @MainActor
@@ -1493,8 +1508,11 @@ private final class Settings: NSObject {
     private let diskSize = NSTextField(labelWithString: "")
     private let reset = NSButton(title: "Reset iOS…", target: nil, action: nil)
 
-    private let sileo = NSButton(checkboxWithTitle: "Sileo", target: nil, action: nil)
-    private let tweaks = NSButton(checkboxWithTitle: "Tweaks", target: nil, action: nil)
+    // Off, rootless, roothide (the menu's items, in this order).
+    private let packagesKind = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let tweaks = NSButton(checkboxWithTitle: "Tweaks in SpringBoard and every app", target: nil, action: nil)
+    private let chooseApps = NSButton(title: "Choose Apps…", target: nil, action: nil)
+    private let packagesNote = NSTextField(wrappingLabelWithString: "")
     private let packagesStatus = NSTextField(wrappingLabelWithString: "")
     private let restartForPackages = NSButton(title: "Restart iOS", target: nil, action: nil)
     private let removePackages = NSButton(title: "Remove Packages…", target: nil, action: nil)
@@ -1595,21 +1613,24 @@ private final class Settings: NSObject {
         placeStatus.widthAnchor.constraint(equalToConstant: 270).isActive = true
         refreshLocation()
 
-        sileo.target = self
-        sileo.action = #selector(changeSileo)
-        sileo.toolTip = "The Sileo package manager and the Procursus packages, in /var/jb"
+        packagesKind.addItems(withTitles: ["Off", "Rootless", "roothide"])
+        packagesKind.autoenablesItems = false
+        packagesKind.target = self
+        packagesKind.action = #selector(changeKind)
+        packagesKind.toolTip = "Sileo and its packages: rootless's in /var/jb, or roothide's in a hidden folder with tweaks only in the apps you choose"
         tweaks.target = self
         tweaks.action = #selector(changeTweaks)
         tweaks.toolTip = "Load the installed tweaks into SpringBoard and apps"
+        chooseApps.target = self
+        chooseApps.action = #selector(pickTweakApps)
         restartForPackages.target = self
         restartForPackages.action = #selector(restartPackages)
         removePackages.target = self
         removePackages.action = #selector(changeRemoval)
-        removePackages.toolTip = "Delete /var/jb: every package, tweak and Sileo, and the apps they brought"
+        removePackages.toolTip = "Delete the installed packages: every package, tweak and Sileo, and the apps they brought"
         let notes = [
-            "Sileo installs packages for rootless iOS from the Procursus, Chariz and Havoc repositories. The first start with it on downloads the Procursus bootstrap and Sileo (about 24 MB) from their projects.",
-            "Tweaks are other people's code, loaded into SpringBoard and apps. If SpringBoard keeps crashing with them, iOS starts without them until the next restart.",
-            "Turning either off keeps the installed packages; with Sileo off, Remove Packages deletes them. Changes apply when iOS restarts.",
+            "Tweaks are other people's code. If SpringBoard keeps crashing with them, iOS starts without them until the next restart.",
+            "Rootless and roothide cannot share one iOS: to change, choose Off and remove the packages first. Turning packages off keeps them. Changes apply when iOS restarts.",
         ].map { text -> NSTextField in
             let note = NSTextField(wrappingLabelWithString: text)
             note.textColor = .secondaryLabelColor
@@ -1617,18 +1638,24 @@ private final class Settings: NSObject {
             note.widthAnchor.constraint(equalToConstant: 300).isActive = true
             return note
         }
+        packagesNote.textColor = .secondaryLabelColor
+        packagesNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        packagesNote.widthAnchor.constraint(equalToConstant: 300).isActive = true
         packagesStatus.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         packagesStatus.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        let injection = NSStackView(views: [tweaks, chooseApps])
+        injection.orientation = .vertical
+        injection.alignment = .leading
         addTab("Packages", symbol: "shippingbox", content: grid([
-            [NSTextField(labelWithString: "Packages:"), sileo],
+            [NSTextField(labelWithString: "Packages:"), packagesKind],
+            [NSGridCell.emptyContentView, packagesNote],
+            [NSTextField(labelWithString: "Tweaks:"), injection],
             [NSGridCell.emptyContentView, notes[0]],
-            [NSTextField(labelWithString: "Injection:"), tweaks],
             [NSGridCell.emptyContentView, notes[1]],
-            [NSGridCell.emptyContentView, notes[2]],
             [NSGridCell.emptyContentView, packagesStatus],
             [NSGridCell.emptyContentView, removePackages],
             [NSGridCell.emptyContentView, restartForPackages],
-        ]), height: 430)
+        ]), height: 450)
         refreshPackages()
 
         let name = NSTextField(labelWithString: "Carryseed")
@@ -1791,14 +1818,42 @@ private final class Settings: NSObject {
         reset.isEnabled = exists && vm.state != "Stopping"
     }
 
+    // The kind chosen: 0 off, 1 rootless, 2 roothide (packagesKind's items).
+    private var chosenKind: Int {
+        let defaults = UserDefaults.standard
+        return defaults.bool(forKey: GuestVM.roothideKey) ? 2 : defaults.bool(forKey: GuestVM.sileoKey) ? 1 : 0
+    }
+
+    // The kind installed, as iOS last said: the other cannot be chosen until it is removed.
+    private func holdBackOtherKind() {
+        let installed = UserDefaults.standard.string(forKey: GuestVM.installedKey)
+        for (index, kind) in [(1, "rootless"), (2, "roothide")] {
+            let item = packagesKind.item(at: index)
+            let other = installed != nil && installed != kind
+            item?.isEnabled = !other
+            item?.toolTip = other ? "Remove the \(installed ?? "") packages first: choose Off, then Remove Packages." : nil
+        }
+    }
+
     // What the switches say, and what iOS was started with (GET /api/packages).
     func refreshPackages() {
         let defaults = UserDefaults.standard
-        sileo.state = defaults.bool(forKey: GuestVM.sileoKey) ? .on : .off
-        tweaks.state = sileo.state == .on && defaults.bool(forKey: GuestVM.tweaksKey) ? .on : .off
-        tweaks.isEnabled = sileo.state == .on
+        let kind = chosenKind
+        packagesKind.selectItem(at: kind)
+        holdBackOtherKind()
+        tweaks.state = kind == 1 && defaults.bool(forKey: GuestVM.tweaksKey) ? .on : .off
+        tweaks.isEnabled = kind == 1
+        tweaks.isHidden = kind == 2
+        chooseApps.isHidden = kind != 2
+        chooseApps.isEnabled = webPanelURL != nil
+        chooseApps.toolTip = chooseApps.isEnabled ? "The apps tweaks go into" : "Start iOS to choose the apps"
+        packagesNote.stringValue = [
+            "Sileo installs packages from Procursus and other repositories. The first start with packages on downloads a bootstrap and Sileo (about 24 MB) from their projects.",
+            "Rootless: Sileo and the Procursus packages in /var/jb, with tweaks, if on, in SpringBoard and every app.",
+            "roothide: Sileo and roothide's packages in a hidden folder with a random name, with tweaks only in the apps you choose; the others run as if no packages were there.",
+        ][kind]
         restartForPackages.isHidden = true
-        let removing = sileo.state == .off && defaults.bool(forKey: GuestVM.removeKey)
+        let removing = kind == 0 && defaults.bool(forKey: GuestVM.removeKey)
         removePackages.title = removing ? "Keep Packages" : "Remove Packages…"
         removePackages.isHidden = !removing
         packagesStatus.textColor = .secondaryLabelColor
@@ -1810,7 +1865,12 @@ private final class Settings: NSObject {
         Task {
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let state = try? JSONDecoder().decode(PackagesState.self, from: data) else { return }
-            let wanted = (sileo.state == .on, tweaks.state == .on)
+            if let installed = state.installed {
+                let scheme = installed ? (state.scheme ?? (state.roothide == true ? "roothide" : "rootless")) : nil
+                UserDefaults.standard.set(scheme, forKey: GuestVM.installedKey)
+                holdBackOtherKind()
+            }
+            let wanted = (kind == 1, tweaks.state == .on, kind == 2)
             if removing, state.installed == false, state.error == nil {
                 UserDefaults.standard.set(false, forKey: GuestVM.removeKey)
                 removePackages.isHidden = true
@@ -1818,7 +1878,7 @@ private final class Settings: NSObject {
                 packagesStatus.stringValue = "The packages are removed."
                 return
             }
-            removePackages.isHidden = sileo.state == .on || (!removing && state.installed != true)
+            removePackages.isHidden = kind != 0 || (!removing && state.installed != true)
             if removing {
                 if let error = state.error {
                     packagesStatus.textColor = .systemRed
@@ -1832,29 +1892,114 @@ private final class Settings: NSObject {
             } else if state.safeMode != nil {
                 packagesStatus.textColor = .systemOrange
                 packagesStatus.stringValue = "Safe mode: SpringBoard is running without tweaks."
-            } else if (state.sileo, state.tweaks) != wanted {
+            } else if (state.sileo, state.tweaks, state.roothide ?? false) != wanted {
                 packagesStatus.stringValue = "iOS is running with the previous choice; restart iOS to apply this one."
                 restartForPackages.isHidden = false
+            } else if state.roothide == true {
+                packagesStatus.stringValue = "roothide is on; tweaks go into the apps you choose."
             } else if state.sileo {
                 packagesStatus.stringValue = state.tweaks ? "Sileo is on, with tweaks." : "Sileo is on."
             }
         }
     }
 
-    @objc private func changeSileo() {
-        if sileo.state == .on {
+    @objc private func changeKind() {
+        let kind = packagesKind.indexOfSelectedItem
+        guard kind != chosenKind else { return }
+        if kind != 0 {
             let alert = NSAlert()
-            alert.messageText = "Turn on Sileo?"
-            alert.informativeText = "The next start of iOS downloads the Procursus bootstrap and Sileo from their projects and installs them in /var/jb. Packages from Sileo's repositories are not Carryseed's and run with the rights their installers give them."
+            alert.messageText = kind == 1 ? "Turn on rootless packages?" : "Turn on roothide packages?"
+            alert.informativeText = (kind == 1
+                ? "The next start of iOS downloads the Procursus bootstrap and Sileo from their projects and installs them in /var/jb."
+                : "The next start of iOS downloads roothide's Procursus bootstrap and Sileo from roothide's project and installs them in a hidden folder. Tweaks go only into the apps you choose here.")
+                + " Packages from Sileo's repositories are not Carryseed's and run with the rights their installers give them.\n\nTo change to the other kind later, the packages have to be removed first."
             alert.addButton(withTitle: "Turn On")
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { sileo.state = .off; return }
+            guard alert.runModal() == .alertFirstButtonReturn else { packagesKind.selectItem(at: chosenKind); return }
         }
-        UserDefaults.standard.set(sileo.state == .on, forKey: GuestVM.sileoKey)
-        UserDefaults.standard.set(false, forKey: GuestVM.removeKey)
-        if sileo.state == .off { UserDefaults.standard.set(false, forKey: GuestVM.tweaksKey) }
+        let defaults = UserDefaults.standard
+        defaults.set(kind == 1, forKey: GuestVM.sileoKey)
+        defaults.set(kind == 2, forKey: GuestVM.roothideKey)
+        defaults.set(false, forKey: GuestVM.removeKey)
+        if kind != 1 { defaults.set(false, forKey: GuestVM.tweaksKey) }
         refreshPackages()
         offerRestart()
+    }
+
+    // roothide: the apps tweaks go into (GET and POST /api/tweak-apps, kept on the data disk).
+    // An app picks up a change when it next opens; SpringBoard when iOS restarts.
+    @objc private func pickTweakApps() {
+        guard let base = webPanelURL else { return }
+        let url = base.appendingPathComponent("api/tweak-apps")
+        chooseApps.isEnabled = false
+        Task {
+            defer { chooseApps.isEnabled = webPanelURL != nil }
+            guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(
+                      url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)),
+                  let list = try? JSONDecoder().decode(TweakApps.self, from: data) else {
+                packagesStatus.textColor = .systemRed
+                packagesStatus.stringValue = "Could not get the apps from iOS."
+                return
+            }
+            let rows = NSStackView()
+            rows.orientation = .vertical
+            rows.alignment = .leading
+            rows.spacing = 6
+            var boxes: [(NSButton, String)] = []
+            var section = ""
+            for app in list.apps {
+                let heading = app.kind == "installed" ? "Installed apps" : "iOS"
+                if heading != section {
+                    section = heading
+                    let label = NSTextField(labelWithString: heading)
+                    label.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+                    rows.addArrangedSubview(label)
+                }
+                let box = NSButton(checkboxWithTitle: app.name, target: nil, action: nil)
+                box.state = app.picked ? .on : .off
+                box.toolTip = app.bundle
+                rows.addArrangedSubview(box)
+                boxes.append((box, app.bundle))
+            }
+            let document = NSView()
+            document.translatesAutoresizingMaskIntoConstraints = false
+            rows.translatesAutoresizingMaskIntoConstraints = false
+            document.addSubview(rows)
+            NSLayoutConstraint.activate([
+                rows.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 4),
+                rows.topAnchor.constraint(equalTo: document.topAnchor, constant: 4),
+                rows.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -4),
+                document.widthAnchor.constraint(equalToConstant: 280),
+            ])
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 320))
+            scroll.hasVerticalScroller = true
+            scroll.borderType = .bezelBorder
+            scroll.documentView = document
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor).isActive = true
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor).isActive = true
+
+            let alert = NSAlert()
+            alert.messageText = "Tweaks go into these apps"
+            alert.informativeText = "Apps not chosen run as if no packages were there. An app picks up a change when it next opens; the Home Screen when iOS restarts. Only tweaks made for an app load into it."
+            alert.accessoryView = scroll
+            alert.addButton(withTitle: "Save")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn, let base = webPanelURL else { return }
+            var request = URLRequest(url: base.appendingPathComponent("api/tweak-apps"),
+                                     cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: [
+                "bundles": boxes.filter { $0.0.state == .on }.map(\.1),
+            ])
+            let status = (try? await URLSession.shared.data(for: request))
+                .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+            packagesStatus.textColor = status == 200 ? .secondaryLabelColor : .systemRed
+            let count = boxes.filter { $0.0.state == .on }.count
+            packagesStatus.stringValue = status == 200
+                ? (count == 0 ? "Tweaks go into no app." : "Tweaks go into \(count) app\(count == 1 ? "" : "s").")
+                : "Could not save the apps."
+        }
     }
 
     @objc private func changeTweaks() {
@@ -1880,8 +2025,9 @@ private final class Settings: NSObject {
         } else {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Remove the packages?"
-            alert.informativeText = "The next start of iOS deletes /var/jb: every package and tweak, Sileo and its sources, and the downloaded bootstrap. The apps they brought (Sileo, a terminal) leave the Home Screen with their data.\n\nYour own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's preferences stay too; without the tweaks they do nothing.\n\nThis cannot be undone. Turning Sileo on again starts from a fresh download."
+            let roothide = defaults.string(forKey: GuestVM.installedKey) == "roothide"
+            alert.messageText = roothide ? "Remove the roothide packages?" : "Remove the packages?"
+            alert.informativeText = "The next start of iOS deletes " + (roothide ? "roothide's folder" : "/var/jb") + ": every package and tweak, Sileo and its sources, and the downloaded bootstrap. The apps they brought (Sileo, a terminal) leave the Home Screen with their data.\n\nYour own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's preferences stay too; without the tweaks they do nothing.\n\nThis cannot be undone. Turning packages on again, of either kind, starts from a fresh download."
             alert.addButton(withTitle: "Remove")
             alert.addButton(withTitle: "Cancel")
             alert.buttons[0].hasDestructiveAction = true
@@ -2438,7 +2584,7 @@ private final class Application: NSObject, NSApplicationDelegate, NSWindowDelega
     // With tweaks on, a notice when ikernel has started SpringBoard without them (safe mode,
     // /private/var/idroid/safe-mode.txt), once a start of iOS.
     private func watchSafeMode() {
-        guard vm.running, GuestVM.packages == "sileo,tweaks" else {
+        guard vm.running, GuestVM.packages == "sileo,tweaks" || GuestVM.packages == "roothide" else {
             safeModeWatch?.cancel()
             safeModeWatch = nil
             return

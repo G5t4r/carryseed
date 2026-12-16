@@ -128,8 +128,13 @@ bool assumed_identity();
 // (debugging: OS_ACTIVITY_DT_MODE=1 sends os_log to stderr, which the trap log shows).
 extern const char* g_guest_env[16];
 extern int g_nguest_env;
-extern bool g_sileo_enabled;  // --sileo: the packages (/var/jb) are on this boot
+extern bool g_sileo_enabled;  // --sileo or --roothide: the packages are on this boot
 extern bool g_tweaks_enabled;  // --tweaks (with --sileo): managed tweak injection
+// --roothide JBROOT: the packages are roothide's, in that jbroot, and tweaks go into the apps
+// /private/var/idroid/tweak-apps.txt names (bundle identifiers, one a line), read at each exec.
+extern bool g_roothide;
+// The packages' root as iOS sees it: /var/jb (rootless) or the jbroot (roothide).
+extern char g_jb[256];
 // --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
 // added to the environment of every program.
 extern const char* g_panel_env;

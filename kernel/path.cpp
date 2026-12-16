@@ -57,6 +57,27 @@ bool to_host(const char* guest, char* host) {
 
 }  // namespace
 
+namespace {
+char g_jbroot[kMax];           // "/private/var/containers/Bundle/Application/.jbroot-…"
+char g_jbroot_shared[kMax];    // "/private/var/mobile/Containers/Shared/AppGroup/.jbroot-…"
+
+// Whether the resolved guest prefix p (len n) is in the jbroot or its second directory.
+bool in_jbroot(const char* p, size_t n) {
+  for (const char* r : {g_jbroot, g_jbroot_shared}) {
+    size_t rl = strlen(r);
+    if (rl && n >= rl && !memcmp(p, r, rl) && (n == rl || p[rl] == '/')) return true;
+  }
+  return false;
+}
+}  // namespace
+
+void set_jbroot(const char* j) {
+  const char* name = strrchr(j, '/');
+  if (!name || strncmp(name, "/.jbroot-", 9) != 0) return;
+  snprintf(g_jbroot, sizeof g_jbroot, "%s%s", strncmp(j, "/private/", 9) ? "/private" : "", j);
+  snprintf(g_jbroot_shared, sizeof g_jbroot_shared, "/private/var/mobile/Containers/Shared/AppGroup%s", name);
+}
+
 void set_root(const char* r_in) {
   // Absolute: host paths read back from /proc/self/fd are matched against it.
   char abs[kMax];
@@ -150,12 +171,25 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
       continue;
     }
     size_t saved = olen;
+    const bool dot_jbroot = n == 7 && !memcmp(pending + pos, ".jbroot", 7) && g_jbroot[0];
     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
     pos = end;
     if (last && !follow_last) break;
     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
     struct stat st;
-    if (lstat(tmp, &st) != 0 || !S_ISLNK(st.st_mode)) continue;
+    if (lstat(tmp, &st) != 0) {
+      // roothide's ".jbroot" where its packages left none (set_jbroot).
+      if (errno != ENOENT || !dot_jbroot || !in_jbroot(out, saved)) continue;
+      if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
+      size_t ln = strlen(g_jbroot), rest = strlen(pending + pos);
+      if (ln + rest + 1 >= kMax) return darwin::ENAMETOOLONG_;
+      memmove(pending + ln, pending + pos, rest + 1);
+      memcpy(pending, g_jbroot, ln);
+      pos = 0;
+      out[0] = '/'; out[1] = 0; olen = 1;
+      continue;
+    }
+    if (!S_ISLNK(st.st_mode)) continue;
     // A lookup that may not pass through a link at all stops at the first one it meets in
     // the middle of the path, the way XNU's namei answers FSOPT_NOFOLLOW_ANY. A path
     // under "/.nofollow/" (that prefix taken off above) passes through none: that is

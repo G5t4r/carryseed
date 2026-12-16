@@ -491,10 +491,15 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
   - 与 rootless 不共存：Bootstrap 自己就先删 `/var/jb`，免得 `@rpath` 载错库。
 - [x] 定（2026-12-15）：与 rootless 二选一，两套 dpkg 互不通用。Packages 页的包管理方式三选一（未开启 / rootless / roothide）；选定后另一种不能选，要先用「清除」（0.4.x 做的 rootless 清除，加上同样做法的 roothide 清除，删 jbroot）回到未开启才能改选。
 - [x] 定（2026-12-15）：按 App 开启只作隔离与稳定性功能来做和宣传，不额外隐藏任何东西（0.4 的边界：不专门对付越狱检测）。
-- [ ] 清除 roothide：与 0.4.x 的清除 rootless 同一做法，删的是 jbroot（`/var/containers/Bundle/Application/.jbroot-…`）及其 App。
-- [ ] jbroot 随机命名，只对开启插件的进程可见（ikernel 的路径解析）；没开启的 App 看到原厂系统。
-- [ ] bootstrap：`fwprep` 下载 roothide 版 Procursus bootstrap、Sileo 与 ElleKit，固定 SHA-256，与 0.4 的 `fwprep jb` 同一做法。
-- [ ] Mac App 的 Packages 页加按 App 的插件开关；ikernel 只给清单里的 App 加 `DYLD_INSERT_LIBRARIES`。
+- [x] 清除 roothide：与 0.4.x 的清除 rootless 同一做法（`fwprep jb -remove`），删 jbroot、它的第二目录（`/var/mobile/Containers/Shared/AppGroup/.jbroot-…`，放 `var`）、下载缓存与 Sileo 的图标；中途断掉下次接着删。按 App 的清单留着。
+- [x] 二选一：fwprep 装一种前先查另一种，装着就拒绝；`fwprep jb -status` 报装的是哪种，`/api/packages` 的 `scheme` 带给 Mac App，Mac App 记下来，另一种在菜单里变灰。
+- [x] jbroot 随机命名（16 位十六进制，最低字节为其余 7 字节的异或）。按 2026-12-15 的决定不另外隐藏：没选的 App 只是不注入，看得到 jbroot。
+- [x] bootstrap：`fwprep jb -roothide` 下载 roothide 版 Procursus bootstrap 与 Sileo（固定在 Bootstrap 的 `053072440b88`，SHA-256 同上），解到 jbroot，给每个放 Mach-O 的目录建 `.jbroot`；ElleKit 不预装，从 roothide 源装（Sileo 搜得到）。giveMeRoot 等与 0.4 一样换成 idroid-pkgclient，dpkg diversion 保护。
+- [x] dpkg 装的包不带 `.jbroot`（实测 ElleKit 的 `usr/lib/ellekit` 没有）：ikernel 的路径解析在 jbroot 里遇到不存在的 `.jbroot` 时当作指向 jbroot 的链接（`--roothide JBROOT`）。
+- [x] Sileo 的图标：idroid-installd 把 Sileo.app 复制进容器，`.jbroot` 改成指向 jbroot 的绝对链接。包服务（Sileo 经 giveMeRoot 调 apt/dpkg）认 jbroot 路径。
+- [x] Mac App：Packages 页的「Packages」菜单三选一（Off / Rootless / roothide）；roothide 时「Choose Apps…」列出 iOS 自带的 App（Home Screen 在最前）和装的 App，存进数据盘的 `/var/idroid/tweak-apps.txt`（`GET`/`POST /api/tweak-apps`）。ikernel 读 App 的 Info.plist 拿 bundle id，只给清单里的 App（及其扩展）加 ElleKit 的 injector。
+- [x] 验收（2026-12-15，克隆盘）：选 roothide 启动后 Sileo 出现、能打开、Featured 能载入；从 roothide 源装 ElleKit 1.2-3 成功；清单里只有计算器时测试插件只进了计算器；清除后 jbroot、第二目录、下载与 Sileo 图标都没了，再选 rootless 正常，Sileo（rootless）能打开；Mac App 的测试副本（另一个 bundle id，不碰用户设置）里菜单、Choose Apps 存清单都正常。`go test`、`test_install.py` 通过。
+- [ ] 发布 0.5.0。
 
 #### 0.6 硬件与系统接口
 
@@ -515,9 +520,9 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 - 天气预报（FairPlay 签名）、Apple 账号登录、App Store 加密的 IPA、专门对付 App 越狱检测的功能。
 
-### 之后（待定）：roothide 方式
+### roothide 方式（0.5 已做）
 
-原定 0.4（2026-12-14），12-15 改为 rootless 先做。roothide 的 jbroot 随机命名、只对开启插件的进程可见（ikernel 的路径解析可以直接做到），插件按 App 开启，没开启的 App 看到原厂系统。arm64e 插件能加载，0.4 已经证明（见 0.5）。
+原定 0.4（2026-12-14），12-15 改为 rootless 先做，0.5 做完（见上）。下面是当时的设想：roothide 的 jbroot 随机命名、只对开启插件的进程可见（ikernel 的路径解析可以直接做到），插件按 App 开启，没开启的 App 看到原厂系统。arm64e 插件能加载，0.4 已经证明（见 0.5）。
 
 - [x] 验证原理（2026-12-13）：`ikernel` 已替 AMFI 回答 dyld"全部允许"，`--only Calculator --guest-env DYLD_INSERT_LIBRARIES=...` 把一个临时签名的测试库注入了系统计算器，构造函数成功执行。
 - 许可证（2026-12-14 查）：libroothide、Bootstrap、Dopamine-roothide 是 MIT，roothide 的 ellekit 是 BSD 风格，都与 GPL-3.0 兼容；二进制不进仓库。

@@ -94,10 +94,11 @@ sample app (`scripts/build-hello.sh` builds `build/hello/CarryseedHello.ipa`).
 
 ## Packages and tweaks (Sileo)
 
-Settings > Packages has two switches, both off by default: **Sileo** installs the Sileo package
-manager and the rootless Procursus packages, and **Tweaks** (only with Sileo on) loads the tweaks
-you install into SpringBoard and the apps. Each asks before it turns on, and a change applies when
-iOS restarts. How to set them up and use them is in [Packages and tweaks](packages.md).
+Settings > Packages chooses the kind of packages, **Off** by default: **Rootless** installs the
+Sileo package manager and the rootless Procursus packages, with **Tweaks** loading the tweaks you
+install into SpringBoard and every app; **roothide** installs roothide's, with tweaks only in the
+apps you pick with **Choose Apps…**. One kind at a time: to change, remove the packages first. Each
+asks before it turns on, and a change applies when iOS restarts. How to set them up and use them is in [Packages and tweaks](packages.md).
 
 ## Stop, restart, start over
 

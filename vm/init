@@ -78,7 +78,8 @@ gpu_host=$(sed -n 's/.*carryseed\.gpu=\([^ ]*\).*/\1/p' /proc/cmdline)
 # between them.
 kernel_args=$(sed -n 's/.*carryseed\.args=\([^ ]*\).*/\1/p' /proc/cmdline | tr , ' ')
 # carryseed.packages= (krun-vm's CARRYSEED_PACKAGES, the Mac app's Settings): "sileo" or
-# "sileo,tweaks", the rootless packages docker/entrypoint.sh sets up, or "remove" to delete them.
+# "sileo,tweaks" (rootless), or "roothide", the packages docker/entrypoint.sh sets up, or
+# "remove" to delete them.
 packages=$(sed -n 's/.*carryseed\.packages=\([a-z,]*\).*/\1/p' /proc/cmdline)
 exec >/dev/hvc0 2>&1
 log "Mounting writable directories"

@@ -97,9 +97,8 @@ extern SInt32 displayNotice(CFTimeInterval timeout, CFOptionFlags flags, CFURLRe
 
 static NSString* const kTransactions = @"/private/var/mobile/Library/iDroidInstallTransactions";
 static NSString* const kInbox = @"/private/var/mobile/Media/iDroidInbox";
-// The rootless packages (Sileo, opt-in): apps there, the ones registered from there, and the
-// client Sileo's privileged helpers are replaced with (it asks the package service below).
-static NSString* const kJBApps = @"/private/var/jb/Applications";
+// The packages (Sileo, opt-in): the apps registered from them, and the client Sileo's
+// privileged helpers are replaced with (it asks the package service below).
 static NSString* const kJBRegisteredApps = @"/private/var/idroid/jb-apps.plist";
 static NSString* const kPkgClientBinary = @"/usr/libexec/idroid-pkgclient";
 // (Not in /var/run, which the boot makes anew: the app watches the directory.)
@@ -399,36 +398,89 @@ static NSString* installEntry(NSString* entry, NSString** name, NSSet* blocked, 
                     info, rebuildRegistration, report);
 }
 
+// The packages' root, found once at start (nil: there are none): rootless's /private/var/jb,
+// or roothide's jbroot, /private/var/containers/Bundle/Application/.jbroot-<16 hex digits>
+// (fwprep jb -roothide). rootless's tools see it as /var/jb; roothide's see it as /, and
+// iOS's own root as /rootfs.
+static NSString* jbRoot;
+static BOOL jbRoothide;
+
+// libroothide's rule for a jbroot's name: 16 upper-case hex digits whose low byte is the XOR
+// of the other seven.
+static BOOL jbrootName(NSString* name) {
+  if (name.length != 24 || ![name hasPrefix:@".jbroot-"]) return NO;
+  uint64_t v = 0;
+  for (NSUInteger i = 8; i < 24; ++i) {
+    unichar c = [name characterAtIndex:i];
+    if (c >= '0' && c <= '9') v = v << 4 | (uint64_t)(c - '0');
+    else if (c >= 'A' && c <= 'F') v = v << 4 | (uint64_t)(c - 'A' + 10);
+    else return NO;
+  }
+  uint8_t x = 0;
+  for (int k = 1; k < 8; ++k) x ^= (uint8_t)(v >> (8 * k));
+  return x == (uint8_t)v;
+}
+
+static void findPackagesRoot(void) {
+  if (realDirectory(@"/private/var/jb")) {
+    jbRoot = @"/private/var/jb";
+    return;
+  }
+  NSString* bundles = @"/private/var/containers/Bundle/Application";
+  for (NSString* n in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bundles error:nil]) {
+    NSString* p = [bundles stringByAppendingPathComponent:n];
+    if (jbrootName(n) && realDirectory(p)) {
+      jbRoot = p;
+      jbRoothide = YES;
+      return;
+    }
+  }
+}
+
+static NSString* jbPath(NSString* rel) { return [jbRoot stringByAppendingPathComponent:rel]; }
+
+// The uicache stand-in: it wakes this daemon, which registers the packages' apps. (fwprep
+// writes the same, so that the two do not take turns rewriting it.)
+static NSString* uicacheScript(void) {
+  if (jbRoothide)
+    return @"#!/bin/sh\n"
+            "if [ -p /rootfs/private/var/mobile/Media/iDroidInbox/.wake ]; then\n"
+            "  printf '1' > /rootfs/private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n"
+            "fi\n"
+            "exit 0\n";
+  return @"#!/var/jb/bin/sh\n"
+          "if [ -p /private/var/mobile/Media/iDroidInbox/.wake ]; then\n"
+          "  printf '1' > /private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n"
+          "fi\n"
+          "exit 0\n";
+}
+
+// The PATH the packages' tools run with.
+static const char* packagesPath(void) {
+  return jbRoothide ? "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/rootfs/usr/bin:/rootfs/bin:/rootfs/usr/sbin:/rootfs/sbin"
+                    : "PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
+}
+
 static void ensureManagedHelpers(void) {
-  if (!realDirectory(@"/private/var/jb")) return;
+  if (!jbRoot) return;
   NSMutableDictionary<NSString*, id>* cache = [NSMutableDictionary dictionary];
   JBSignBinary signFn = ^enum AdhocSignResult(NSString* p, NSMutableDictionary<NSString*, id>* c) {
     return signBinary(p, c);
   };
-  static NSString* const kHelpers[] = {
-      @"/private/var/jb/usr/bin/sbreload",
-      @"/private/var/jb/usr/bin/ldrestart",
-      @"/private/var/jb/usr/bin/launchctl",
-      @"/private/var/jb/sbin/reboot",
-  };
-  for (size_t i = 0; i < sizeof(kHelpers) / sizeof(kHelpers[0]); ++i) {
-    if (realDirectory(kHelpers[i].stringByDeletingLastPathComponent))
-      (void)installPkgClientBinaryAt(kHelpers[i], kPkgClientBinary, signFn, cache);
+  for (NSString* rel in @[ @"usr/bin/sbreload", @"usr/bin/ldrestart", @"usr/bin/launchctl", @"sbin/reboot" ]) {
+    NSString* helper = jbPath(rel);
+    if (realDirectory(helper.stringByDeletingLastPathComponent))
+      (void)installPkgClientBinaryAt(helper, kPkgClientBinary, signFn, cache);
   }
-  NSString* uicache = @"/private/var/jb/usr/bin/uicache";
+  NSString* uicache = jbPath(@"usr/bin/uicache");
   if (realDirectory(uicache.stringByDeletingLastPathComponent)) {
-    static NSString* const kUicacheScript =
-        @"#!/var/jb/bin/sh\n"
-         "if [ -p /private/var/mobile/Media/iDroidInbox/.wake ]; then\n"
-         "  printf '1' > /private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n"
-         "fi\n"
-         "exit 0\n";
+    NSString* script = uicacheScript();
     NSString* cur = [NSString stringWithContentsOfFile:uicache encoding:NSUTF8StringEncoding error:nil];
-    if (![cur isEqualToString:kUicacheScript])
-      [kUicacheScript writeToFile:uicache atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    if (![cur isEqualToString:script])
+      [script writeToFile:uicache atomically:YES encoding:NSUTF8StringEncoding error:nil];
     chmod(uicache.fileSystemRepresentation, 0755);
   }
-  NSString* sileoSrc = @"/private/var/jb/Applications/Sileo.app";
+  NSString* sileoSrc = jbPath(@"Applications/Sileo.app");
   if (realDirectory(sileoSrc))
     (void)installPkgClientBinaryAt([sileoSrc stringByAppendingPathComponent:@"giveMeRoot"],
                                    kPkgClientBinary, signFn, cache);
@@ -440,12 +492,12 @@ static NSObject* installLock(void);
 
 static NSString* uninstallApp(NSString* ident);
 
-// With the packages off and /var/jb gone (Settings > Packages > Remove: fwprep jb -remove
-// deleted it before iOS started), uninstalls the apps registered from it, with their data, as
-// "-uninstall" does. An app that is no longer there counts as removed; one that cannot be
+// With the packages gone (Settings > Packages > Remove: fwprep jb -remove deleted /var/jb or
+// the jbroot before iOS started), uninstalls the apps registered from them, with their data,
+// as "-uninstall" does. An app that is no longer there counts as removed; one that cannot be
 // removed stays in the records for the next try.
 static void removeJBApps(void) {
-  if (absent(kJBRegisteredApps) || !absent(@"/private/var/jb")) return;
+  if (absent(kJBRegisteredApps) || jbRoot) return;
   @synchronized(installLock()) {
     NSDictionary* tracked = installDictionary(kJBRegisteredApps);
     if (!tracked) {
@@ -457,7 +509,7 @@ static void removeJBApps(void) {
       NSString* why = uninstallApp(ident);
       if (!why || [why isEqual:@"It is not an app installed here."] ||
           [why isEqual:@"Its bundle container holds no app."]) {
-        NSLog(@"JB app %@ removed with the rootless packages%@", ident, why ? @" (already gone)" : @"");
+        NSLog(@"JB app %@ removed with the packages%@", ident, why ? @" (already gone)" : @"");
       } else {
         NSLog(@"JB app %@ not removed: %@", ident, why);
         left[ident] = tracked[ident];
@@ -469,17 +521,17 @@ static void removeJBApps(void) {
   }
 }
 
-// Registers the apps in /var/jb/Applications (and unregisters removed ones), under the
-// installer's lock.
+// Registers the apps in the packages' Applications (and unregisters removed ones), under the
+// installer's lock. A roothide app's copy keeps finding its jbroot (syncJailbreakAppsIn).
 static void registerJBApps(void) {
-  if (!packagesEnabled) {
+  if (!packagesEnabled || !jbRoot) {
     removeJBApps();
     return;
   }
   @synchronized(installLock()) {
     LSApplicationWorkspace* ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
-    syncJailbreakApps(
-        kJBApps, kJBRegisteredApps, kPkgClientBinary,
+    syncJailbreakAppsIn(
+        jbPath(@"Applications"), kJBRegisteredApps, kPkgClientBinary,
         ^NSURL*(NSString* bundleID, NSError** err) {
           NSURL* b = container(@"MCMAppContainer", bundleID, err);
           if (!b || !container(@"MCMAppDataContainer", bundleID, err)) return nil;
@@ -491,7 +543,8 @@ static void registerJBApps(void) {
         rebuildRegistration,
         ^BOOL(NSString* bundleID, NSString* expectedPath, NSDictionary* info) {
           return [ws applicationIsInstalled:bundleID] && registeredAt(bundleID, expectedPath, info);
-        });
+        },
+        jbRoothide ? jbRoot : nil);
   }
 }
 
@@ -840,7 +893,7 @@ static void watchControls(const char *path, void (*consume)(char)) {
 // ---- Rootless bootstrap one-time preparation (serialized off the critical watchHome path) ----
 
 static void repairDpkgStatusVirtualPackages(void) {
-  NSString* statusPath = @"/private/var/jb/Library/dpkg/status";
+  NSString* statusPath = jbPath(@"Library/dpkg/status");
   NSString* status = [NSString stringWithContentsOfFile:statusPath encoding:NSUTF8StringEncoding error:nil];
   if (!status) return;
 
@@ -867,9 +920,9 @@ static void repairDpkgStatusVirtualPackages(void) {
         [out appendString:[out hasSuffix:@"\n"] ? @"\n" : @"\n\n"];
       }
       [out appendFormat:@"Package: %@\nStatus: install ok installed\nPriority: required\n"
-                         "Section: System\nMaintainer: iDroid\nArchitecture: iphoneos-arm64\n"
+                         "Section: System\nMaintainer: iDroid\nArchitecture: %@\n"
                          "Version: %@\nDescription: %@\n\n",
-                        kPkgs[i][0], kPkgs[i][1], kPkgs[i][2]];
+                        kPkgs[i][0], jbRoothide ? @"iphoneos-arm64e" : @"iphoneos-arm64", kPkgs[i][1], kPkgs[i][2]];
     }
   }
   if (![out isEqualToString:status]) {
@@ -881,17 +934,19 @@ static void prepBootstrapOnce(void) {
   static dispatch_once_t once;
   dispatch_once(&once, ^{
     @autoreleasepool {
-      if (!realDirectory(@"/private/var/jb")) return;
+      if (!jbRoot) return;
 
       // Run Procursus's one-time prep_bootstrap.sh without interactive prompts so base package
-      // postinst scripts and pwd_mkdb run while keeping the guest root account locked.
-      const char* prepScript = "/var/jb/prep_bootstrap.sh";
+      // postinst scripts and pwd_mkdb run while keeping the guest root account locked. (roothide's
+      // shell sees the jbroot as /.)
       struct stat st;
-      if (stat(prepScript, &st) == 0) {
-        char* argv[] = {(char*)"/var/jb/bin/sh", (char*)prepScript, NULL};
+      if (stat(jbPath(@"prep_bootstrap.sh").fileSystemRepresentation, &st) == 0) {
+        NSString* sh = jbPath(@"bin/sh");
+        char* argv[] = {(char*)sh.fileSystemRepresentation,
+                        (char*)(jbRoothide ? "/prep_bootstrap.sh" : "/var/jb/prep_bootstrap.sh"), NULL};
         char* envp[] = {
             (char*)"NO_PASSWORD_PROMPT=1",
-            (char*)"PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin",
+            (char*)packagesPath(),
             NULL,
         };
         pid_t pid = -1;
@@ -973,10 +1028,10 @@ static BOOL pkgVerifySileoBundleDir(NSString* bundleDir) {
 }
 
 static BOOL pkgIsDirectRebootHelperPath(const char* peerReal) {
-  return strcmp(peerReal, "/private/var/jb/usr/bin/sbreload") == 0 ||
-         strcmp(peerReal, "/private/var/jb/usr/bin/ldrestart") == 0 ||
-         strcmp(peerReal, "/private/var/jb/usr/bin/launchctl") == 0 ||
-         strcmp(peerReal, "/private/var/jb/sbin/reboot") == 0;
+  if (!jbRoot) return NO;
+  for (NSString* rel in @[ @"usr/bin/sbreload", @"usr/bin/ldrestart", @"usr/bin/launchctl", @"sbin/reboot" ])
+    if (strcmp(peerReal, jbPath(rel).fileSystemRepresentation) == 0) return YES;
+  return NO;
 }
 
 static BOOL authenticatePkgPeer(int cfd, BOOL* outRebootOnly) {
@@ -1004,7 +1059,7 @@ static BOOL authenticatePkgPeer(int cfd, BOOL* outRebootOnly) {
   if (!realpath(parentRaw, parentReal)) return NO;
 
   const char* kContainerPrefix = "/private/var/containers/Bundle/Application/";
-  const char* kJbAppsPrefix = "/private/var/jb/Applications/";
+  const char* kJbAppsPrefix = [jbPath(@"Applications") stringByAppendingString:@"/"].fileSystemRepresentation;
 
   if (pkgIsDirectRebootHelperPath(peerReal)) {
     const char* kSileoSuffix = "/Sileo.app/Sileo";
@@ -1065,8 +1120,52 @@ static BOOL pkgMatchesDir(const char* norm, const char* dir) {
   return strncmp(norm, dir, dlen) == 0 && (norm[dlen] == '/' || norm[dlen] == '\0');
 }
 
+// The directories the package managers may write, from the packages' root.
+static NSArray<NSString*>* pkgWritableDirs(void) {
+  return @[ @"etc/apt", @"var/lib/apt", @"var/cache/apt", @"Library/dpkg", @"Library/LaunchDaemons", @"tmp" ];
+}
+
+// roothide: the real path a tool that sees the jbroot as / means by p (a path in the jbroot
+// may also be given whole, and /rootfs is iOS's own root). NO when it is too long.
+static BOOL pkgRoothidePath(const char* p, char* out, size_t n) {
+  const char* root = jbRoot.fileSystemRepresentation;
+  const char* bare = root + 8;  // without "/private"
+  int w;
+  if (strncmp(p, root, strlen(root)) == 0 || strncmp(p, bare, strlen(bare)) == 0)
+    w = snprintf(out, n, "%s", p);
+  else if (strncmp(p, "/rootfs/", 8) == 0)
+    w = snprintf(out, n, "%s", p + 7);
+  else
+    w = snprintf(out, n, "%s%s", root, p);
+  return w > 0 && (size_t)w < n;
+}
+
+// realpath of p, or of its nearest existing parent (with the rest of p after it).
+static BOOL pkgRealPrefix(const char* p, char* resolved) {
+  char probe[PATH_MAX];
+  if (snprintf(probe, sizeof probe, "%s", p) >= (int)sizeof probe) return NO;
+  while (!realpath(probe, resolved)) {
+    char* slash = strrchr(probe, '/');
+    if (!slash || slash == probe) return NO;
+    *slash = '\0';
+  }
+  return YES;
+}
+
+static BOOL pkgRoothideWritable(const char* p) {
+  char mapped[PATH_MAX], resolved[PATH_MAX], dir[PATH_MAX];
+  if (!pkgRoothidePath(p, mapped, sizeof mapped) || !pkgRealPrefix(mapped, resolved)) return NO;
+  for (NSString* rel in pkgWritableDirs()) {
+    // The directory as it is (var is in the jbroot's second directory), or as it would be.
+    if (!pkgRealPrefix(jbPath(rel).fileSystemRepresentation, dir)) continue;
+    if (pkgMatchesDir(resolved, dir)) return YES;
+  }
+  return NO;
+}
+
 static BOOL pkgIsWritablePath(const char* p) {
   if (pkgHasDotDot(p)) return NO;
+  if (jbRoothide) return pkgRoothideWritable(p);
   const char* n = pkgNormalizePath(p);
   if (!(pkgMatchesDir(n, "/var/jb/etc/apt") ||
         pkgMatchesDir(n, "/var/jb/var/lib/apt") ||
@@ -1097,6 +1196,7 @@ static BOOL pkgIsReadableSourcePath(const char* p) {
   if (pkgIsWritablePath(p)) return YES;
   if (pkgHasDotDot(p)) return NO;
   const char* n = pkgNormalizePath(p);
+  if (jbRoothide && strncmp(n, "/rootfs/", 8) == 0) n = pkgNormalizePath(n + 7);
   return pkgMatchesDir(n, "/var/mobile/Containers/Data/Application") ||
          pkgMatchesDir(n, "/tmp");
 }
@@ -1235,9 +1335,9 @@ static int pkgRunAllowedBinary(int cfd, const char* binPath, uint32_t argc, char
 
   char* envp[10];
   int ei = 0;
-  envp[ei++] = (char*)"PATH=/var/jb/usr/bin:/var/jb/bin:/var/jb/usr/sbin:/var/jb/sbin:/usr/bin:/bin:/usr/sbin:/sbin";
+  envp[ei++] = (char*)packagesPath();
   envp[ei++] = (char*)"HOME=/var/root";
-  envp[ei++] = (char*)"TMPDIR=/var/jb/tmp";
+  envp[ei++] = (char*)(jbRoothide ? "TMPDIR=/tmp" : "TMPDIR=/var/jb/tmp");
   envp[ei++] = (char*)"TERM=dumb";
   envp[ei++] = (char*)"DEBIAN_FRONTEND=noninteractive";
   if (wantFinishFd6) {
@@ -1307,6 +1407,13 @@ static int pkgRunAllowedBinary(int cfd, const char* binPath, uint32_t argc, char
 static const char* pkgResolveCommandName(const char* raw) {
   if (!raw || !raw[0]) return NULL;
   if (!strchr(raw, '/')) return raw;
+  // roothide's Sileo names its tools by their whole path in the jbroot.
+  if (jbRoothide) {
+    const char* root = jbRoot.fileSystemRepresentation;
+    size_t n = strlen(root);
+    if (strncmp(raw, root, n) == 0 && raw[n] == '/') raw += n;
+    else if (strncmp(raw, root + 8, n - 8) == 0 && raw[n - 8] == '/') raw += n - 8;
+  }
   static const char* const kPrefixes[] = {
       "/var/jb/usr/bin/",
       "/private/var/jb/usr/bin/",
@@ -1462,8 +1569,8 @@ static void handlePkgClient(int cfd) {
   };
   for (size_t i = 0; i < sizeof(kPkgManagers) / sizeof(kPkgManagers[0]); ++i) {
     if (strcmp(cmd, kPkgManagers[i]) == 0) {
-      char binPath[128];
-      snprintf(binPath, sizeof binPath, "/var/jb/usr/bin/%s", cmd);
+      char binPath[PATH_MAX];
+      snprintf(binPath, sizeof binPath, "%s/usr/bin/%s", jbRoot.fileSystemRepresentation, cmd);
       char* orig0 = argv[0];
       argv[0] = binPath;
       pkgRunAllowedBinary(cfd, binPath, argc, argv);
@@ -1546,8 +1653,8 @@ static void handlePkgClient(int cfd) {
       goto done;
     }
 
-    char binPath[128];
-    snprintf(binPath, sizeof binPath, "/var/jb/usr/bin/%s", cmd);
+    char binPath[PATH_MAX];
+    snprintf(binPath, sizeof binPath, "%s/usr/bin/%s", jbRoot.fileSystemRepresentation, cmd);
     char* orig0 = argv[0];
     argv[0] = binPath;
     pkgRunAllowedBinary(cfd, binPath, argc, argv);
@@ -1566,7 +1673,7 @@ done:
 static void watchPkgService(void) {
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     prepBootstrapOnce();
-    if (!realDirectory(@"/private/var/jb")) return;
+    if (!jbRoot) return;
     mkdir("/private/var/idroid", 0755);
     unlink(kPkgSock);
     int sfd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1610,6 +1717,7 @@ int main(void) {
     size_t size = sizeof enabled;
     packagesEnabled = sysctlbyname("kern.idroid.packages", &enabled, &size, NULL, 0) == 0 &&
                       size == sizeof enabled && enabled == 1;
+    findPackagesRoot();
     watchControls("/dev/idroid-quick-actions", runAction);
     watchControls("/dev/idroid-open-app", openAppByte);
     watchHome();  // first: SpringBoard may finish while the inbox is scanned

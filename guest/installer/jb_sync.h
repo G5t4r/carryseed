@@ -177,10 +177,44 @@ static inline BOOL saveJBOwners(NSString* path, NSDictionary* records) {
   return [out writeToFile:path atomically:YES];
 }
 
+// roothide: a copy of an app from the jbroot keeps finding it. Its ".jbroot" links lead back
+// up to the jbroot by relative paths that end elsewhere once copied, so each becomes the
+// jbroot's own path (libroothide finds the jbroot from where its libraries really are).
+static inline BOOL relinkJBRoot(NSString* app, NSString* jbroot) {
+  NSFileManager* fm = NSFileManager.defaultManager;
+  for (NSString* rel in [[fm enumeratorAtPath:app] allObjects]) {
+    if (![rel.lastPathComponent isEqualToString:@".jbroot"]) continue;
+    NSString* link = [app stringByAppendingPathComponent:rel];
+    struct stat st;
+    if (lstat(link.fileSystemRepresentation, &st) != 0 || !S_ISLNK(st.st_mode)) continue;
+    if (unlink(link.fileSystemRepresentation) != 0 || symlink(jbroot.fileSystemRepresentation, link.fileSystemRepresentation) != 0)
+      return NO;
+  }
+  NSString* top = [app stringByAppendingPathComponent:@".jbroot"];
+  struct stat st;
+  if (lstat(top.fileSystemRepresentation, &st) != 0 && symlink(jbroot.fileSystemRepresentation, top.fileSystemRepresentation) != 0)
+    return NO;
+  return YES;
+}
+
+static inline void syncJailbreakAppsIn(NSString* jbAppsDir, NSString* trackingPlistPath,
+                                       NSString* pkgClientSrcPath, JBContainerLookup lookupContainer,
+                                       JBSignBinary signFn, RegisterBundle rebuild,
+                                       JBIsInstalled isInstalled, NSString* jbroot);
+
 static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlistPath,
                                      NSString* pkgClientSrcPath, JBContainerLookup lookupContainer,
                                      JBSignBinary signFn, RegisterBundle rebuild,
                                      JBIsInstalled isInstalled) {
+  syncJailbreakAppsIn(jbAppsDir, trackingPlistPath, pkgClientSrcPath, lookupContainer, signFn, rebuild,
+                      isInstalled, nil);
+}
+
+// jbroot: roothide's, whose apps' copies get relinked to it (relinkJBRoot); nil for rootless.
+static inline void syncJailbreakAppsIn(NSString* jbAppsDir, NSString* trackingPlistPath,
+                                       NSString* pkgClientSrcPath, JBContainerLookup lookupContainer,
+                                       JBSignBinary signFn, RegisterBundle rebuild,
+                                       JBIsInstalled isInstalled, NSString* jbroot) {
   NSFileManager* fm = NSFileManager.defaultManager;
   NSDictionary* rawPrev = installDictionary(trackingPlistPath);
   if (!rawPrev && !absent(trackingPlistPath)) {
@@ -314,9 +348,8 @@ static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlis
         @autoreleasepool {
           NSString* full = [stagingApp stringByAppendingPathComponent:rel];
           struct stat fst;
-          if (lstat(full.fileSystemRepresentation, &fst) == 0 && !S_ISLNK(fst.st_mode)) {
-            chmod(full.fileSystemRepresentation, 0755);
-          }
+          if (lstat(full.fileSystemRepresentation, &fst) != 0 || S_ISLNK(fst.st_mode)) continue;
+          chmod(full.fileSystemRepresentation, 0755);
           if (signFn) {
             enum AdhocSignResult sr = signFn(full, infoCache);
             if (sr == ADHOC_SIGN_SIGNED) {
@@ -335,6 +368,11 @@ static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlis
           NSLog(@"JB app %@: failed to stage giveMeRoot helper", bundleID);
           signFailed = YES;
         }
+      }
+      // After signing, which walks the copy: the new links lead out of it, into the jbroot.
+      if (!signFailed && jbroot && !relinkJBRoot(stagingApp, jbroot)) {
+        NSLog(@"JB app %@: cannot link the copy to its jbroot", bundleID);
+        signFailed = YES;
       }
       if (signFailed) {
         [fm removeItemAtPath:stagingDir error:nil];

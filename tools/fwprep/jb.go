@@ -7,7 +7,11 @@
 // manages there (the helpers Sileo calls, the dpkg database's virtual packages, the tweak
 // directories), so what the user removed stays removed.
 //
-//	fwprep jb -root DIR -cache DIR [-offline]
+//	fwprep jb -root DIR -cache DIR [-offline] [-roothide]
+//	fwprep jb -remove -root DIR -cache DIR
+//	fwprep jb -status -root DIR
+//
+// -roothide is the other way of packages, in a jbroot (rh.go); the two never share a root.
 //
 // The work is iDroid#2113's (its scripts/build-sileo.sh and the app's SileoBootstrap.java), done
 // here at boot instead of at build time: the archives are not part of the app.
@@ -52,13 +56,33 @@ func jbCmd(args []string) error {
 	root := fs.String("root", "", "the root ikernel boots")
 	cache := fs.String("cache", "", "where the downloaded archives are kept")
 	offline := fs.Bool("offline", false, "use only the archives already in -cache")
-	remove := fs.Bool("remove", false, "remove the rootless packages and the downloads instead")
+	remove := fs.Bool("remove", false, "remove the packages (rootless or roothide) and the downloads instead")
+	roothide := fs.Bool("roothide", false, "roothide's packages in a jbroot instead of rootless's /var/jb")
+	status := fs.Bool("status", false, "print which packages are installed: \"rootless /var/jb\", \"roothide JBROOT\" or nothing")
 	fs.Parse(args)
-	if *root == "" || *cache == "" {
+	if *root == "" || (*cache == "" && !*status) {
 		return errors.New("jb: -root and -cache are required")
 	}
-	if *remove {
+	switch {
+	case *status:
+		if jbPresent(*root) {
+			fmt.Println("rootless /var/jb")
+		} else if name := rhFind(*root); name != "" {
+			fmt.Println("roothide " + rhGuest(name))
+		} else if rhPresent(*root) {
+			fmt.Println("roothide")
+		}
+		return nil
+	case *remove:
+		if err := rhRemove(*root); err != nil {
+			return err
+		}
 		return jbRemove(*root, *cache)
+	case *roothide:
+		return rhInstallOrRefresh(*root, *cache, !*offline)
+	}
+	if rhPresent(*root) {
+		return errors.New("jb: the roothide packages are installed; remove them before turning rootless on")
 	}
 	return jbInstallOrRefresh(*root, *cache, !*offline)
 }
@@ -232,7 +256,7 @@ func jbUnpack(jb, bootstrap, sileoDeb string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := jbExtract(zr, jb); err != nil {
+	if _, err := jbExtract(zr, jb, jbRel, "/var/jb/"); err != nil {
 		zr.Close()
 		wait()
 		return fmt.Errorf("jb: bootstrap: %w", err)
@@ -242,55 +266,11 @@ func jbUnpack(jb, bootstrap, sileoDeb string) error {
 		return fmt.Errorf("jb: bootstrap: zstd: %w", err)
 	}
 
-	control, data, err := jbDebMembers(sileoDeb)
-	if err != nil {
+	if _, err := jbInstallDeb(jb, sileoDeb, jbRel, "/var/jb/"); err != nil {
 		return err
-	}
-	dr, err := jbDecompress(data.name, bytes.NewReader(data.body))
-	if err != nil {
-		return err
-	}
-	list, err := jbExtract(dr, jb)
-	if err != nil {
-		return fmt.Errorf("jb: Sileo: %w", err)
 	}
 	if !isDir(filepath.Join(jb, "Applications/Sileo.app")) {
 		return errors.New("jb: Sileo.app is missing after unpacking")
-	}
-	cr, err := jbDecompress(control.name, bytes.NewReader(control.body))
-	if err != nil {
-		return err
-	}
-	controlText, err := jbTarFile(cr, "control")
-	if err != nil {
-		return fmt.Errorf("jb: Sileo's control: %w", err)
-	}
-
-	dpkg := filepath.Join(jb, "Library/dpkg")
-	for _, d := range []string{"info", "updates", "triggers"} {
-		if err := os.MkdirAll(filepath.Join(dpkg, d), 0o755); err != nil {
-			return err
-		}
-	}
-	sort.Strings(list)
-	if err := os.WriteFile(filepath.Join(dpkg, "info/org.coolstar.sileo.list"),
-		[]byte(strings.Join(list, "\n")+"\n"), 0o644); err != nil {
-		return err
-	}
-	statusPath := filepath.Join(dpkg, "status")
-	status, _ := os.ReadFile(statusPath)
-	if !regexp.MustCompile(`(?m)^Package: org\.coolstar\.sileo$`).Match(status) {
-		var stanza strings.Builder
-		for _, line := range strings.Split(strings.TrimRight(controlText, "\n"), "\n") {
-			stanza.WriteString(line + "\n")
-			if strings.HasPrefix(line, "Package:") {
-				stanza.WriteString("Status: install ok installed\n")
-			}
-		}
-		status = append(jbEndStanza(status), []byte(stanza.String()+"\n")...)
-		if err := jbWriteAtomic(statusPath, status, 0o644); err != nil {
-			return err
-		}
 	}
 
 	sources := filepath.Join(jb, "etc/apt/sources.list.d")
@@ -332,6 +312,65 @@ func jbUnpack(jb, bootstrap, sileoDeb string) error {
 		}
 	}
 	return nil
+}
+
+// jbInstallDeb unpacks a package's data into jb (names mapped by rel; list paths start with
+// prefix, where dpkg sees jb) and records it in jb's dpkg database as installed, the way dpkg
+// -i would. It returns the unpacked paths.
+func jbInstallDeb(jb, deb string, rel func(string) string, prefix string) ([]string, error) {
+	control, data, err := jbDebMembers(deb)
+	if err != nil {
+		return nil, err
+	}
+	dr, err := jbDecompress(data.name, bytes.NewReader(data.body))
+	if err != nil {
+		return nil, err
+	}
+	list, err := jbExtract(dr, jb, rel, prefix)
+	if err != nil {
+		return nil, fmt.Errorf("jb: %s: %w", filepath.Base(deb), err)
+	}
+	cr, err := jbDecompress(control.name, bytes.NewReader(control.body))
+	if err != nil {
+		return nil, err
+	}
+	controlText, err := jbTarFile(cr, "control")
+	if err != nil {
+		return nil, fmt.Errorf("jb: %s's control: %w", filepath.Base(deb), err)
+	}
+	pkg := regexp.MustCompile(`(?m)^Package:\s*(\S+)`).FindStringSubmatch(controlText)
+	if pkg == nil {
+		return nil, fmt.Errorf("jb: %s names no package", filepath.Base(deb))
+	}
+
+	dpkg := filepath.Join(jb, "Library/dpkg")
+	for _, d := range []string{"info", "updates", "triggers"} {
+		if err := os.MkdirAll(filepath.Join(dpkg, d), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	sorted := append([]string(nil), list...)
+	sort.Strings(sorted)
+	if err := os.WriteFile(filepath.Join(dpkg, "info", pkg[1]+".list"),
+		[]byte(strings.Join(sorted, "\n")+"\n"), 0o644); err != nil {
+		return nil, err
+	}
+	statusPath := filepath.Join(dpkg, "status")
+	status, _ := os.ReadFile(statusPath)
+	if !regexp.MustCompile(`(?m)^Package: ` + regexp.QuoteMeta(pkg[1]) + `$`).Match(status) {
+		var stanza strings.Builder
+		for _, line := range strings.Split(strings.TrimRight(controlText, "\n"), "\n") {
+			stanza.WriteString(line + "\n")
+			if strings.HasPrefix(line, "Package:") {
+				stanza.WriteString("Status: install ok installed\n")
+			}
+		}
+		status = append(jbEndStanza(status), []byte(stanza.String()+"\n")...)
+		if err := jbWriteAtomic(statusPath, status, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
 }
 
 func isDir(p string) bool {
@@ -436,10 +475,10 @@ func jbRel(name string) string {
 	return ""
 }
 
-// jbExtract unpacks the entries under var/jb into jb (owners are not kept: they are root's,
-// or mobile's under /var/jb/var/mobile, as ikernel says by default). It returns the guest
-// paths of the files and links, for dpkg's list.
-func jbExtract(r io.Reader, jb string) ([]string, error) {
+// jbExtract unpacks an archive's entries into jb, each where rel maps its name ("" leaves it
+// out). Owners are not kept: they are root's, or mobile's under var/mobile, as ikernel says by
+// default. It returns the paths dpkg sees (prefix, then the mapped name), for dpkg's list.
+func jbExtract(r io.Reader, jb string, mapName func(string) string, prefix string) ([]string, error) {
 	tr := tar.NewReader(r)
 	var list []string
 	type dirMode struct {
@@ -455,7 +494,7 @@ func jbExtract(r io.Reader, jb string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		rel := jbRel(h.Name)
+		rel := mapName(h.Name)
 		if rel == "" || strings.Contains("/"+rel+"/", "/../") {
 			continue
 		}
@@ -467,7 +506,7 @@ func jbExtract(r io.Reader, jb string) ([]string, error) {
 				return nil, err
 			}
 			dirs = append(dirs, dirMode{dst, mode | 0o700})
-			list = append(list, "/var/jb/"+rel)
+			list = append(list, prefix+rel)
 			continue
 		case tar.TypeReg, tar.TypeRegA:
 			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -485,7 +524,7 @@ func jbExtract(r io.Reader, jb string) ([]string, error) {
 				return nil, err
 			}
 		case tar.TypeLink:
-			target := jbRel(h.Linkname)
+			target := mapName(h.Linkname)
 			if target == "" {
 				continue
 			}
@@ -508,7 +547,7 @@ func jbExtract(r io.Reader, jb string) ([]string, error) {
 		default:
 			continue
 		}
-		list = append(list, "/var/jb/"+rel)
+		list = append(list, prefix+rel)
 	}
 	for i := len(dirs) - 1; i >= 0; i-- {
 		if err := os.Chmod(dirs[i].path, dirs[i].mode); err != nil {
@@ -677,6 +716,11 @@ func jbZshenv(jb string) error {
 // it as PATH.distrib instead of over it. A packaged copy already in place moves there, as
 // dpkg-divert --rename would.
 func jbDivert(jb string, wrappers map[string][]byte) error {
+	return jbDivertAs(jb, "/var/jb/", wrappers)
+}
+
+// jbDivertAs is jbDivert for a dpkg that sees jb as prefix ("/var/jb/", or "/" in a jbroot).
+func jbDivertAs(jb, prefix string, wrappers map[string][]byte) error {
 	dbPath := filepath.Join(jb, "Library/dpkg/diversions")
 	if !isDir(filepath.Dir(dbPath)) {
 		return nil
@@ -707,7 +751,7 @@ func jbDivert(jb string, wrappers map[string][]byte) error {
 		if err != nil {
 			return err
 		}
-		from := "/var/jb/" + filepath.ToSlash(rel)
+		from := prefix + filepath.ToSlash(rel)
 		if have[from] {
 			continue
 		}
@@ -757,6 +801,11 @@ var jbLaunchctlVersion = regexp.MustCompile(`(?m)(^Package: launchctl\n(?:[^\n]+
 // jbVirtualPackages separates stanzas, adds the packages iOS itself stands for, and holds
 // launchctl (its stand-in is ours).
 func jbVirtualPackages(statusPath string) error {
+	return jbVirtualPackagesFor(statusPath, "iphoneos-arm64")
+}
+
+// jbVirtualPackagesFor is jbVirtualPackages for the dpkg architecture arch.
+func jbVirtualPackagesFor(statusPath, arch string) error {
 	raw, err := os.ReadFile(statusPath)
 	if os.IsNotExist(err) {
 		return nil
@@ -782,7 +831,7 @@ func jbVirtualPackages(statusPath string) error {
 		header := "Package: " + p[0] + "\n"
 		if !strings.HasPrefix(txt, header) && !strings.Contains(txt, "\n"+header) {
 			fmt.Fprintf(&add, "\nPackage: %s\nStatus: install ok installed\nPriority: required\nSection: System\n"+
-				"Maintainer: Carryseed\nArchitecture: iphoneos-arm64\nVersion: %s\nDescription: %s\n", p[0], p[1], p[2])
+				"Maintainer: Carryseed\nArchitecture: %s\nVersion: %s\nDescription: %s\n", p[0], arch, p[1], p[2])
 		}
 	}
 	// dpkg warns about a package with no list of files: these have none.

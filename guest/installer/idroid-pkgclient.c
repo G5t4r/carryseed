@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Caller-authenticated client helper staged as Sileo.app/giveMeRoot and as the
-// direct Sileo reboot/respring helpers (/var/jb/usr/bin/{sbreload,ldrestart,launchctl}
-// and /var/jb/sbin/reboot).
+// direct Sileo reboot/respring helpers (usr/bin/{sbreload,ldrestart,launchctl} and
+// sbin/reboot in the packages' root: /var/jb, or roothide's jbroot).
 //
 // When invoked by Sileo.app/Sileo, forwards the request over /private/var/idroid/pkgd.sock
 // to root idroid-installd (which independently verifies peer + parent via LOCAL_PEERPID).
@@ -58,22 +58,39 @@ static int read_all(int fd, void *buf, size_t len) {
   return 0;
 }
 
+// The length of the packages' root that real path p starts with: rootless's /private/var/jb,
+// or roothide's jbroot (/private/var/containers/Bundle/Application/.jbroot-<16 hex digits>);
+// 0 for neither. (idroid-installd checks the name fully before it trusts a caller.)
+static size_t packages_root_len(const char *p) {
+  static const char kJb[] = "/private/var/jb";
+  static const char kJbroot[] = "/private/var/containers/Bundle/Application/.jbroot-";
+  if (strncmp(p, kJb, sizeof(kJb) - 1) == 0 && p[sizeof(kJb) - 1] == '/') return sizeof(kJb) - 1;
+  size_t n = sizeof(kJbroot) - 1;
+  if (strncmp(p, kJbroot, n) != 0) return 0;
+  for (size_t i = 0; i < 16; ++i) {
+    char c = p[n + i];
+    if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'))) return 0;
+  }
+  return p[n + 16] == '/' ? n + 16 : 0;
+}
+
 static int is_sileo_app_parent(const char *parent_real) {
   static const char kContainerPrefix[] = "/private/var/containers/Bundle/Application/";
-  static const char kJbAppsPrefix[] = "/private/var/jb/Applications/";
   static const char kSileoSuffix[] = "/Sileo.app/Sileo";
   size_t len = strlen(parent_real);
   size_t slen = sizeof(kSileoSuffix) - 1;
   if (len <= slen || strcmp(parent_real + len - slen, kSileoSuffix) != 0) return 0;
-  return strncmp(parent_real, kContainerPrefix, sizeof(kContainerPrefix) - 1) == 0 ||
-         strncmp(parent_real, kJbAppsPrefix, sizeof(kJbAppsPrefix) - 1) == 0;
+  size_t root = packages_root_len(parent_real);
+  if (root && strncmp(parent_real + root, "/Applications/", 14) == 0) return 1;
+  return strncmp(parent_real, kContainerPrefix, sizeof(kContainerPrefix) - 1) == 0;
 }
 
 static int is_direct_reboot_helper(const char *self_real) {
-  return strcmp(self_real, "/private/var/jb/usr/bin/sbreload") == 0 ||
-         strcmp(self_real, "/private/var/jb/usr/bin/ldrestart") == 0 ||
-         strcmp(self_real, "/private/var/jb/usr/bin/launchctl") == 0 ||
-         strcmp(self_real, "/private/var/jb/sbin/reboot") == 0;
+  size_t root = packages_root_len(self_real);
+  if (!root) return 0;
+  const char *rel = self_real + root;
+  return strcmp(rel, "/usr/bin/sbreload") == 0 || strcmp(rel, "/usr/bin/ldrestart") == 0 ||
+         strcmp(rel, "/usr/bin/launchctl") == 0 || strcmp(rel, "/sbin/reboot") == 0;
 }
 
 static void kill_userspace_as_root(void) {

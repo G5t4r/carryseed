@@ -227,8 +227,8 @@ int main(int argc, char** argv) {
   // ("--log,missing"), which vm/init hands to ikernel as carryseed.args=.
   char cmdline[1024];
   const char* extra = getenv("CARRYSEED_KERNEL_ARGS");
-  // CARRYSEED_PACKAGES: "sileo" or "sileo,tweaks", the Settings switches for the rootless
-  // packages (docker/entrypoint.sh), as carryseed.packages=.
+  // CARRYSEED_PACKAGES: "sileo", "sileo,tweaks", "roothide" or "remove", the Settings
+  // switches for the packages (docker/entrypoint.sh), as carryseed.packages=.
   const char* packages = getenv("CARRYSEED_PACKAGES");
   if (packages && strspn(packages, "abcdefghijklmnopqrstuvwxyz,") != strlen(packages)) packages = NULL;
   const char* shell_env = getenv("CARRYSEED_DEBUG_SHELL");

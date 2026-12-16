@@ -17,6 +17,12 @@ inline bool has_nofollow_prefix(const char* guest) {
 }
 
 void set_root(const char* host_root);
+// roothide (--roothide): its jbroot as iOS sees it. A directory in it, or in its second
+// directory (/var/mobile/Containers/Shared/AppGroup/ of the same name), that has no ".jbroot"
+// of its own resolves one as a link to the jbroot, as roothide's runtime gives every
+// directory of its packages: binaries load their libraries through @loader_path/.jbroot, and
+// roothide's dpkg does not make the links.
+void set_jbroot(const char* guest_jbroot);
 const char* root();
 size_t root_len();
 // The host directory of this boot's shared memory files (POSIX shared memory and

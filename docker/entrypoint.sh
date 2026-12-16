@@ -157,45 +157,61 @@ fi
 # iOS's volume, for the Mac app: ikernel's volume link (beside the root) on TCP 27045.
 python3 -I /opt/idroid/docker/volume-relay.py "$DATA/volume.sock" 27045 &
 
-# The rootless packages (Sileo, and tweaks injected into SpringBoard and apps), as the Mac app's
-# Settings has them (IDROID_PACKAGES, vm/init): the first boot with them on downloads the
-# Procursus bootstrap and Sileo (fwprep jb, pinned SHA-256s) into /var/jb, later ones only
-# refresh what Carryseed manages there. Off, /var/jb stays as it is and nothing reaches it.
-# "remove" (Settings > Packages > Remove, with Sileo off) deletes /var/jb and the downloads
-# (fwprep jb -remove); idroid-installd then takes the packages' apps off the Home Screen.
-# What happened goes to $DATA/packages.json for the Mac app (GET /api/packages). Safe mode
-# (ikernel, after SpringBoard crashed twice with tweaks) ends with this boot, so its notice of
-# the boot before goes too.
+# The packages, as the Mac app's Settings has them (IDROID_PACKAGES, vm/init): "sileo" (with
+# ",tweaks": injected into SpringBoard and apps) is rootless's, Sileo and the Procursus bootstrap
+# in /var/jb (fwprep jb); "roothide" is roothide's, in a jbroot (fwprep jb -roothide), with
+# tweaks in the apps picked in Settings (ikernel reads /private/var/idroid/tweak-apps.txt). The
+# first boot with one on downloads its archives (pinned SHA-256s), later ones only refresh what
+# Carryseed manages there; the two never share a root, and fwprep refuses one while the other
+# is installed. Off, what is installed stays as it is and nothing reaches it. "remove"
+# (Settings > Packages > Remove, with both off) deletes either and the downloads (fwprep jb
+# -remove); idroid-installd then takes the packages' apps off the Home Screen. What happened,
+# and which kind is installed, goes to $DATA/packages.json for the Mac app (GET /api/packages).
+# Safe mode (ikernel, after SpringBoard crashed twice with tweaks) ends with this boot, so its
+# notice of the boot before goes too.
 rm -f "$ROOT_DIR/private/var/idroid/safe-mode.txt"
 PACKAGE_ARGS=()
-packages_status() {
-  python3 -c 'import json, os, sys; json.dump(dict(sileo=sys.argv[1] == "1", tweaks=sys.argv[2] == "1", error=sys.argv[3] or None, installed=os.path.lexists(sys.argv[5]) or os.path.lexists(sys.argv[6])), open(sys.argv[4] + ".new", "w"))' \
-    "$1" "$2" "$3" "$DATA/packages.json" "$ROOT_DIR/private/var/jb" "$ROOT_DIR/private/var/.jb-removing" &&
+packages_status() {  # sileo tweaks roothide error
+  local installed
+  installed="$(fwprep jb -status -root "$ROOT_DIR" 2>/dev/null | cut -d' ' -f1)"
+  python3 -c 'import json, sys; json.dump(dict(sileo=sys.argv[1] == "1", tweaks=sys.argv[2] == "1", roothide=sys.argv[3] == "1", error=sys.argv[4] or None, installed=bool(sys.argv[5]), scheme=sys.argv[5] or None), open(sys.argv[6] + ".new", "w"))' \
+    "$1" "$2" "$3" "$4" "$installed" "$DATA/packages.json" &&
     mv "$DATA/packages.json.new" "$DATA/packages.json"
 }
 case ",${IDROID_PACKAGES:-}," in
+*,roothide,*)
+  setup_stage packages
+  if JB_ERROR="$(fwprep jb -roothide -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
+    JBROOT="$(fwprep jb -status -root "$ROOT_DIR" | sed -n 's/^roothide //p')"
+    PACKAGE_ARGS=(--roothide "$JBROOT")
+    packages_status 0 0 1 ""
+  else
+    echo "fwprep jb -roothide failed; booting without packages: $JB_ERROR" >&2
+    packages_status 0 0 0 "$JB_ERROR"
+  fi
+  ;;
 *,sileo,*)
   setup_stage packages
   if JB_ERROR="$(fwprep jb -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
     PACKAGE_ARGS=(--sileo)
     case ",$IDROID_PACKAGES," in *,tweaks,*) PACKAGE_ARGS+=(--tweaks) ;; esac
-    packages_status 1 "$([ "${#PACKAGE_ARGS[@]}" = 2 ] && echo 1 || echo 0)" ""
+    packages_status 1 "$([ "${#PACKAGE_ARGS[@]}" = 2 ] && echo 1 || echo 0)" 0 ""
   else
     echo "fwprep jb failed; booting without packages: $JB_ERROR" >&2
-    packages_status 0 0 "$JB_ERROR"
+    packages_status 0 0 0 "$JB_ERROR"
   fi
   ;;
 *,remove,*)
   setup_stage packages
   if JB_ERROR="$(fwprep jb -remove -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
-    packages_status 0 0 ""
+    packages_status 0 0 0 ""
   else
     echo "fwprep jb -remove failed: $JB_ERROR" >&2
-    packages_status 0 0 "$JB_ERROR"
+    packages_status 0 0 0 "$JB_ERROR"
   fi
   ;;
 *)
-  packages_status 0 0 ""
+  packages_status 0 0 0 ""
   ;;
 esac
 

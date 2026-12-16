@@ -274,11 +274,15 @@ def packages_state(data=None):
         safe = (data / "root/private/var/idroid/safe-mode.txt").read_text(errors="replace")[:1024]
     except OSError:
         safe = None
+    scheme = state.get("scheme")
     return {
         "sileo": bool(state.get("sileo")),
         "tweaks": bool(state.get("tweaks")),
+        "roothide": bool(state.get("roothide")),
         "error": state.get("error") or None,
         "installed": bool(state.get("installed")),
+        # Which kind is installed: "rootless", "roothide", or None.
+        "scheme": scheme if scheme in ("rootless", "roothide") else None,
         "safeMode": safe,
     }
 
@@ -733,6 +737,83 @@ def installed_apps(root=None):
     return sorted(apps, key=lambda app: app["name"].casefold())
 
 
+TWEAK_APPS = Path("private/var/idroid/tweak-apps.txt")
+
+
+def _plist(path):
+    try:
+        with open(path, "rb") as f:
+            info = plistlib.loads(f.read(1024 * 1024))
+    except Exception:
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def _system_app(app):
+    """An app of iOS's own (its Info.plist; None for one the Home Screen does not show)."""
+    info = _plist(app / "Info.plist")
+    if not info:
+        return None
+    bundle, exe = info.get("CFBundleIdentifier"), info.get("CFBundleExecutable")
+    tags = info.get("SBAppTags")
+    if not isinstance(bundle, str) or not isinstance(exe, str) or (isinstance(tags, list) and "hidden" in tags):
+        return None
+    name = None
+    for lproj in ("en.lproj", "Base.lproj"):
+        strings = _plist(app / lproj / "InfoPlist.strings") or {}
+        name = strings.get("CFBundleDisplayName") or strings.get("CFBundleName")
+        if isinstance(name, str) and name:
+            break
+    if not isinstance(name, str) or not name:
+        name = info.get("CFBundleDisplayName") or info.get("CFBundleName") or app.stem
+    return dict(bundle=bundle, name=str(name))
+
+
+def picked_tweak_apps(data=None):
+    try:
+        text = (Path(data or DATA) / "root" / TWEAK_APPS).read_text(errors="replace")
+    except OSError:
+        return []
+    return sorted({line.strip() for line in text.splitlines() if line.strip()})
+
+
+def tweak_apps(data=None):
+    """The apps roothide's tweaks may go into: the Home Screen (SpringBoard), iOS's own apps and
+    the installed ones, each with whether it is picked (ikernel injects into those)."""
+    data = Path(data or DATA)
+    root = data / "root"
+    picked = set(picked_tweak_apps(data))
+    apps = [dict(bundle="com.apple.springboard", name="Home Screen", kind="system")]
+    system = []
+    try:
+        candidates = sorted((root / "Applications").glob("*.app"))
+    except OSError:
+        candidates = []
+    for app in candidates:
+        info = _system_app(app)
+        if info and info["bundle"] != "com.apple.springboard":
+            system.append(dict(info, kind="system"))
+    apps += sorted(system, key=lambda a: a["name"].casefold())
+    apps += [dict(bundle=a["bundle"], name=a["name"], kind="installed") for a in installed_apps(root)]
+    for a in apps:
+        a["picked"] = a["bundle"] in picked
+    return {"apps": apps, "picked": sorted(picked)}
+
+
+def set_tweak_apps(bundles, data=None):
+    """Saves the apps roothide's tweaks go into; an app picks it up when it next starts."""
+    if not isinstance(bundles, list) or len(bundles) > 1000:
+        raise ValueError("expected a list of bundle identifiers")
+    for b in bundles:
+        _validate_bundle(b)
+    path = Path(data or DATA) / "root" / TWEAK_APPS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_text("".join(b + "\n" for b in sorted(set(bundles))))
+    os.replace(tmp, path)
+    return picked_tweak_apps(data)
+
+
 def _validate_bundle(bundle):
     if not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,199}", bundle):
         raise ValueError("expected a bundle identifier")
@@ -1007,6 +1088,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 self._json(battery.snapshot())
             elif self.path == "/api/packages":
                 self._json(packages_state())
+            elif self.path == "/api/tweak-apps":
+                self._json(tweak_apps())
             elif self.path == "/api/setup":
                 path = Path(os.environ.get("IDROID_SETUP_STATUS", "/data/setup.json"))
                 try:
@@ -1157,6 +1240,14 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self._json({"opened": open_app(data.get("bundle"))})
                 except ValueError as e:
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                return
+            if self.path == "/api/tweak-apps":
+                try:
+                    self._json({"picked": set_tweak_apps(data.get("bundles") if isinstance(data, dict) else None)})
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                except OSError:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not save the apps")
                 return
             if self.path == "/api/uninstall":
                 try:

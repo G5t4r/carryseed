@@ -71,7 +71,7 @@ const features = [
   },
   {
     title: 'Packages and tweaks',
-    text: 'New in 0.4, off until you turn it on: the Sileo package manager with rootless Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit.',
+    text: 'Off until you turn it on: the Sileo package manager with Procursus packages, rootless or (new in 0.5) roothide, and tweaks loaded with ElleKit, with roothide only into the apps you pick.',
   },
   {
     title: 'An ordinary app',
@@ -91,8 +91,9 @@ const roadmap = [
   ['0.1.x', 'iOS boots on the Mac, the built-in apps work, your own .ipa apps install.'],
   ['0.2.x', 'The Mac’s GPU: Metal and OpenGL ES on the Mac’s GPU, video through VideoToolbox; app installing with a queue, uninstall and update.'],
   ['0.3.x', 'Metal straight to Metal: apps open about a quarter sooner and use less CPU; Safari videos play, camera recordings save.'],
-  ['0.4', 'Packages and tweaks (current), the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.', true],
-  ['Later', 'Tweaks the roothide way; ARM Linux and Windows.'],
+  ['0.4', 'Packages and tweaks, the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.'],
+  ['0.5', 'roothide packages (current), as a choice beside rootless, one at a time with a remove: tweaks go only into the apps you pick.', true],
+  ['Later', 'Motion and other hardware interfaces; ARM Linux and Windows.'],
 ];
 
 export default function Home() {
@@ -149,7 +150,7 @@ export default function Home() {
             only the kernel is replaced. Carryseed’s <code>ikernel</code> plays XNU inside a small Linux VM that ships in
             the app: every system call iOS makes is trapped and answered there. iOS’s Metal calls go over vsock to{' '}
             <code>gpu-host</code> on the Mac, which runs them on the Mac’s own Metal and draws straight into the window.
-            Packages and tweaks run inside iOS, rootless, from <code>/var/jb</code>.{' '}
+            Packages and tweaks run inside iOS, rootless from <code>/var/jb</code> or roothide from a hidden folder.{' '}
             <Link to="/docs/how-it-works/">How it works</Link> and the{" "}
             <Link to="/docs/mac-architecture/">architecture</Link> are in the docs.
           </p>

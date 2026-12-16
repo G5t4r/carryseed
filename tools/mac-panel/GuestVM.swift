@@ -172,16 +172,24 @@ final class GuestVM: NSObject {
     private(set) var cpu = 0
     private(set) var memory = 0
 
-    // Settings > Packages: Sileo (the rootless packages under /var/jb), and tweaks injected
-    // with it. Off by default; read at every start (docker/entrypoint.sh, krun-vm's
+    // Settings > Packages: which packages, if any. Rootless (sileoKey): Sileo and the Procursus
+    // packages under /var/jb, with tweaks in SpringBoard and every app when tweaksKey is on.
+    // roothide (roothideKey): roothide's Sileo and packages in a jbroot, with tweaks in the apps
+    // picked in Settings (the data disk keeps that list). Never both: a kind stays until it is
+    // removed. Off by default; read at every start (docker/entrypoint.sh, krun-vm's
     // CARRYSEED_PACKAGES).
     nonisolated static let sileoKey = "packagesSileo"
     nonisolated static let tweaksKey = "packagesTweaks"
-    // Settings > Packages > Remove, with Sileo off: the next start deletes /var/jb and the
-    // downloads ("remove", fwprep jb -remove). Cleared once iOS reports them gone.
+    nonisolated static let roothideKey = "packagesRoothide"
+    // Settings > Packages > Remove, with both off: the next start deletes the installed kind and
+    // the downloads ("remove", fwprep jb -remove). Cleared once iOS reports them gone.
     nonisolated static let removeKey = "packagesRemove"
+    // The kind iOS last reported installed ("rootless" or "roothide"; absent: none), so that
+    // Settings holds the other back while iOS is not running to say.
+    nonisolated static let installedKey = "packagesInstalled"
     nonisolated static var packages: String? {
         let defaults = UserDefaults.standard
+        if defaults.bool(forKey: roothideKey) { return "roothide" }
         guard defaults.bool(forKey: sileoKey) else { return defaults.bool(forKey: removeKey) ? "remove" : nil }
         return defaults.bool(forKey: tweaksKey) ? "sileo,tweaks" : "sileo"
     }

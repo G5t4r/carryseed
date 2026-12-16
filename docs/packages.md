@@ -3,33 +3,39 @@
 
 Since 0.4, Carryseed can run the [Sileo](https://getsileo.app/) package manager with rootless
 [Procursus](https://github.com/ProcursusTeam/Procursus) packages, and load tweaks into SpringBoard
-and apps with [ElleKit](https://ellekit.space/). It is what a jailbroken iPhone offers, the
-rootless way, without a jailbreak: Carryseed's kernel is its own, so there is nothing to break.
-Both parts are off until you turn them on.
+and apps with [ElleKit](https://ellekit.space/). It is what a jailbroken iPhone offers, without a
+jailbreak: Carryseed's kernel is its own, so there is nothing to break. Since 0.5 there are two
+kinds to choose from, rootless and [roothide](https://github.com/roothide/Bootstrap), and both are
+off until you turn one on.
 
 ![Packages and tweaks: turn on Sileo, Carryseed downloads the Procursus bootstrap and Sileo and checks them, unpacks them into /var/jb, and with Tweaks on ElleKit loads tweaks into SpringBoard and the apps](../site/static/diagrams/packages.svg)
 
-## The two switches
+## Choose a kind
 
-Open **Settings** (Command-comma) in Carryseed and choose **Packages**. There are two switches,
-both off by default:
+Open **Settings** (Command-comma) in Carryseed and choose **Packages**. The **Packages** menu has
+three choices, **Off** by default:
 
-| Switch | What it does |
+| Choice | What it does |
 | --- | --- |
-| **Sileo** | Installs Sileo and the Procursus packages in `/var/jb` (apt, dpkg, a shell and the usual tools). |
-| **Tweaks** | Loads the tweaks you install into SpringBoard and the apps. It can be turned on only while Sileo is on. |
+| **Rootless** | Installs Sileo and the Procursus packages in `/var/jb` (apt, dpkg, a shell and the usual tools). **Tweaks** loads the tweaks you install into SpringBoard and every app. |
+| **roothide** | Installs roothide's Sileo and Procursus packages in a hidden folder with a random name. Tweaks load only into the apps you pick with **Choose Apps…**; the others run as if no packages were there. |
 
 Each asks before it turns on. A change applies when iOS restarts: the tab offers **Restart iOS**.
-Turning Sileo off turns Tweaks off too.
+
+The two kinds cannot share one iOS: their package databases are separate, and a package built for
+one does not work in the other. Once one is installed, the other is greyed out until you remove the
+packages (choose **Off**, then **Remove Packages…**, below).
 
 ## Set up Sileo
 
-1. In **Settings > Packages**, turn on **Sileo** and confirm, then choose **Restart iOS**.
+1. In **Settings > Packages**, choose **Rootless** or **roothide** and confirm, then choose
+   **Restart iOS**.
 2. On that start, Carryseed downloads the Procursus bootstrap and Sileo (about 24 MB) from their
-   projects and checks each file against a fixed SHA-256. Nothing of theirs ships inside the
+   projects (for roothide, from roothide's) and checks each file against a fixed SHA-256. Nothing of theirs ships inside the
    app. The download happens once; if it is interrupted, the next start goes on with it.
 3. Sileo appears on the Home Screen. It starts with the Procursus, Chariz and Havoc
-   repositories; add others in Sileo's **Sources**.
+   repositories (for roothide, roothide's own repository instead of Procursus's); add others in
+   Sileo's **Sources**.
 4. Install, upgrade and remove packages as on a phone. Sileo's **Reboot Device** restarts
    SpringBoard and the apps, not Linux.
 
@@ -41,12 +47,26 @@ the Procursus tools in its `PATH` (`apt`, `dpkg`, `zsh`, the core utilities).
 
 ## Use tweaks
 
-1. With Sileo on, turn on **Tweaks** in **Settings > Packages** and confirm, then restart iOS.
+With rootless:
+
+1. Turn on **Tweaks** in **Settings > Packages** and confirm, then restart iOS.
 2. In Sileo, add the ElleKit repository `https://ellekit.space/` and install **ElleKit**.
 3. Install the tweaks you want, and restart SpringBoard (Sileo offers it after installing).
 
 Tweaks are loaded into SpringBoard and into apps: the built-in apps, the apps you install and those
 under `/var/jb/Applications`. They are not loaded into system daemons.
+
+With roothide:
+
+1. In Sileo, search for **ElleKit** (from the roothide repository, already added) and install it.
+   Install tweaks built for roothide (`iphoneos-arm64e`); rootless ones do not install.
+2. While iOS runs, click **Choose Apps…** in **Settings > Packages** and tick the apps tweaks may
+   go into. **Home Screen** is SpringBoard. An app picks up a change the next time it opens;
+   the Home Screen when iOS restarts.
+
+An app you did not pick runs without ElleKit or any tweak. This is for stability and to keep
+tweaks out of apps they were not meant for; it does not hide the packages from apps that look for
+them.
 
 ### Safe mode
 
@@ -59,23 +79,25 @@ safe mode works too.
 
 ## Turn it off
 
-Turning a switch off keeps what is installed: Sileo's packages stay in `/var/jb`, and turning it on
-again finds them as you left them (a package you removed stays removed). With Sileo off, iOS starts
-as it would without it.
+Choosing **Off** keeps what is installed: the packages stay where they are, and turning the same
+kind on again finds them as you left them (a package you removed stays removed). With packages off,
+iOS starts as it would without them.
 
 ### Remove the packages
 
-To delete them for good (since 0.4.1), turn Sileo off, then click **Remove Packages…** on the same
-tab and confirm. The next start of iOS:
+To delete them for good (since 0.4.1; roothide's since 0.5), choose **Off**, then click **Remove
+Packages…** on the same tab and confirm. The next start of iOS:
 
-- deletes `/var/jb`: every package and tweak, Sileo and its sources, and the dpkg database, along
-  with the downloaded bootstrap and Sileo;
+- deletes `/var/jb` (for roothide, its hidden folder and the second folder that holds its `/var`):
+  every package and tweak, Sileo and its sources, and the dpkg database, along with the downloaded
+  bootstrap and Sileo;
 - takes the apps the packages brought (Sileo, a terminal) off the Home Screen, with their data.
 
 Your own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's
 preferences (`/var/mobile/Library/Preferences`) stay too: they are not in any package's file list,
 so Carryseed cannot tell them apart, and without the tweaks they do nothing. The removal cannot be
-undone; turning Sileo on again starts from a fresh download. Until iOS restarts, **Keep Packages**
+undone; turning packages on again, of either kind, starts from a fresh download. The list of apps
+picked for roothide's tweaks stays, for the next time. Until iOS restarts, **Keep Packages**
 takes the choice back. If a removal is cut short (the Mac sleeps or loses power), the next start
 finishes it.
 
@@ -94,24 +116,35 @@ To erase all of iOS's data instead, use **Reset iOS…** in Settings.
   place, which ask the iOS installer daemon (`idroid-installd`) to do the job. They are registered
   as dpkg diversions, so a package upgrade installs the package's copy beside them instead of over
   them.
+- **roothide's folder.** roothide keeps everything in
+  `/var/containers/Bundle/Application/.jbroot-<random>`, and its programs find their libraries
+  through `.jbroot` links in their own folders. `fwprep jb -roothide` unpacks the bootstrap there,
+  with its `/var` in `/var/mobile/Containers/Shared/AppGroup/` under the same name as on an
+  iPhone. Packages installed later bring no `.jbroot` links of their own, so `ikernel` answers a
+  missing one inside that folder as a link to it. Sileo is registered from a copy in an app
+  container whose `.jbroot` points back to the folder.
 - **What the kernel adds.** `ikernel` runs `#!` scripts (dpkg's maintainer scripts), tells
   `installd` who is calling (`LOCAL_PEERPID`), gives `/var/jb/var/mobile` to the mobile user, puts
   `/var/jb` in the `PATH` and reports the switches as `kern.idroid.packages`.
-- **How tweaks get in.** With both switches on, when SpringBoard or an app starts, `ikernel` adds
+- **How tweaks get in.** With rootless and Tweaks on, when SpringBoard or an app starts, `ikernel` adds
   ElleKit's injector to its `DYLD_INSERT_LIBRARIES`, if ElleKit and at least one tweak are
   installed. A program that sets `DYLD_INSERT_LIBRARIES` itself does not turn this on. `ikernel`
   counts SpringBoard's crashes with tweaks loaded and, after the second, starts it without them
-  (safe mode), noting the suspected tweak for the Mac app.
+  (safe mode), noting the suspected tweak for the Mac app. With roothide, `ikernel` adds roothide
+  ElleKit's injector only for a program inside an app whose bundle identifier is in
+  `/var/idroid/tweak-apps.txt`, the list **Choose Apps…** writes (an app extension goes with its
+  app).
 - **The network.** apt looks up SRV records before downloading. Carryseed's DNS helper in iOS
   passes such questions to the Mac's DNS servers, so they get real answers.
 
-This follows iDroid's rootless design ([tiann/iDroid#2113](https://github.com/tiann/iDroid/pull/2113)).
+Rootless follows iDroid's design ([tiann/iDroid#2113](https://github.com/tiann/iDroid/pull/2113));
+roothide follows roothide's [Bootstrap](https://github.com/roothide/Bootstrap) layout, without its
+jailbreak parts.
 
 ## Limits
 
-- Only the rootless layout (`/var/jb`) is supported. Rootful packages and roothide packages are
-  not.
-- Carryseed has no feature to hide tweaks or `/var/jb` from apps that look for them.
+- Rootless and roothide packages are supported, one kind at a time. Rootful packages are not.
+- Carryseed has no feature to hide tweaks or the packages from apps that look for them.
 - The default sources are open ones. Add any others yourself.
 - iOS is not a phone here: tweaks that need hardware Carryseed does not have (cellular, Face ID,
   the Secure Enclave) do not work.

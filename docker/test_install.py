@@ -425,5 +425,71 @@ class LocationTests(unittest.TestCase):
         self.assertFalse(plistlib.loads(path.read_bytes())["LocationServicesEnabledIn8.0"])
 
 
+class TweakAppsTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.data = Path(temp.name)
+        self.root = self.data / "root"
+
+    def app(self, path, info, strings=None):
+        app = self.root / path
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
+        if strings:
+            (app / "en.lproj").mkdir()
+            (app / "en.lproj/InfoPlist.strings").write_bytes(plistlib.dumps(strings, fmt=plistlib.FMT_BINARY))
+
+    def test_lists_and_saves(self):
+        self.app("System/Library/CoreServices/SpringBoard.app",
+                 dict(CFBundleIdentifier="com.apple.springboard", CFBundleExecutable="SpringBoard"))
+        self.app("Applications/MobileSafari.app", dict(CFBundleIdentifier="com.apple.mobilesafari",
+                 CFBundleExecutable="MobileSafari", CFBundleName="MobileSafari"), dict(CFBundleDisplayName="Safari"))
+        self.app("Applications/Calculator.app", dict(CFBundleIdentifier="com.apple.calculator",
+                 CFBundleExecutable="Calculator", CFBundleDisplayName="Calculator"))
+        self.app("Applications/Setup.app", dict(CFBundleIdentifier="com.apple.purplebuddy",
+                 CFBundleExecutable="Setup", SBAppTags=["hidden"]))
+        self.app("Applications/NoExe.app", dict(CFBundleIdentifier="com.apple.noexe"))
+        self.app("private/var/containers/Bundle/Application/A/X.app",
+                 dict(CFBundleIdentifier="com.example.x", CFBundleDisplayName="Example"))
+        # A jbroot beside the containers is not an app.
+        (self.root / "private/var/containers/Bundle/Application/.jbroot-C3667980CD5566A2/Applications").mkdir(parents=True)
+
+        listed = panel.tweak_apps(self.data)
+        self.assertEqual([(a["bundle"], a["name"], a["kind"]) for a in listed["apps"]], [
+            ("com.apple.springboard", "Home Screen", "system"),
+            ("com.apple.calculator", "Calculator", "system"),
+            ("com.apple.mobilesafari", "Safari", "system"),
+            ("com.example.x", "Example", "installed"),
+        ])
+        self.assertEqual(listed["picked"], [])
+        self.assertFalse(any(a["picked"] for a in listed["apps"]))
+
+        self.assertEqual(panel.set_tweak_apps(["com.example.x", "com.apple.springboard", "com.example.x"], self.data),
+                         ["com.apple.springboard", "com.example.x"])
+        self.assertEqual((self.root / "private/var/idroid/tweak-apps.txt").read_text(),
+                         "com.apple.springboard\ncom.example.x\n")
+        listed = panel.tweak_apps(self.data)
+        self.assertEqual([a["bundle"] for a in listed["apps"] if a["picked"]], ["com.apple.springboard", "com.example.x"])
+        self.assertEqual(panel.set_tweak_apps([], self.data), [])
+
+    def test_rejects_bad_lists(self):
+        for bad in (None, "com.example.x", ["a b"], ["a\nb"], [3], ["x" * 201], ["ok"] * 1001):
+            with self.assertRaises(ValueError):
+                panel.set_tweak_apps(bad, self.data)
+        self.assertFalse((self.root / "private/var/idroid/tweak-apps.txt").exists())
+
+    def test_packages_state(self):
+        (self.data / "packages.json").write_text(json.dumps(dict(
+            sileo=False, tweaks=False, roothide=True, error=None, installed=True, scheme="roothide")))
+        state = panel.packages_state(self.data)
+        self.assertEqual((state["roothide"], state["installed"], state["scheme"]), (True, True, "roothide"))
+        (self.data / "packages.json").write_text(json.dumps(dict(installed=True, scheme="other")))
+        self.assertIsNone(panel.packages_state(self.data)["scheme"])
+        (self.data / "packages.json").write_text("{}")
+        state = panel.packages_state(self.data)
+        self.assertEqual((state["roothide"], state["installed"], state["scheme"]), (False, False, None))
+
+
 if __name__ == "__main__":
     unittest.main()

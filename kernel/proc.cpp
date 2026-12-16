@@ -33,6 +33,7 @@
 #include "kevent.h"
 #include "loader.h"
 #include "log.h"
+#include "bundle_id.h"
 #include "path.h"
 #include "shm.h"
 #include "signals.h"
@@ -48,6 +49,8 @@ const char* g_guest_env[16];
 int g_nguest_env = 0;
 bool g_sileo_enabled = false;
 bool g_tweaks_enabled = false;
+bool g_roothide = false;
+char g_jb[256] = "/var/jb";
 const char* g_panel_env = nullptr;
 namespace {
 
@@ -387,17 +390,14 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
       }
     }
     const char* resolved_interp = interp;
-    char check_host[path::kMax];
+    char check_host[path::kMax], in_jb[path::kMax];
     if (path::resolve(resolved_interp, true, check_host) != 0 || access(check_host, R_OK) != 0) {
-      if (strcmp(interp, "/bin/sh") == 0 &&
-          path::resolve("/var/jb/bin/sh", true, check_host) == 0 && access(check_host, R_OK) == 0) {
-        resolved_interp = "/var/jb/bin/sh";
-      } else if (strcmp(interp, "/bin/bash") == 0 &&
-                 path::resolve("/var/jb/bin/bash", true, check_host) == 0 && access(check_host, R_OK) == 0) {
-        resolved_interp = "/var/jb/bin/bash";
-      } else if (strcmp(interp, "/usr/bin/env") == 0 &&
-                 path::resolve("/var/jb/usr/bin/env", true, check_host) == 0 && access(check_host, R_OK) == 0) {
-        resolved_interp = "/var/jb/usr/bin/env";
+      // An interpreter iOS does not have is the packages' own (/var/jb, or the jbroot).
+      if (strcmp(interp, "/bin/sh") == 0 || strcmp(interp, "/bin/bash") == 0 ||
+          strcmp(interp, "/usr/bin/env") == 0) {
+        snprintf(in_jb, sizeof in_jb, "%s%s", g_jb, interp);
+        if (path::resolve(in_jb, true, check_host) == 0 && access(check_host, R_OK) == 0)
+          resolved_interp = in_jb;
       }
     }
     int extra = opt ? 2 : 1;
@@ -422,9 +422,11 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   snprintf(self().path, sizeof self().path, "%s", path_buf);
   set_comm(self(), path_buf);
   hold_image(path_buf);
-  // Opt-in rootless ElleKit / TweakInject injection into SpringBoard and UIKit apps.
-  // Disabled by default. Both --sileo and --tweaks must be enabled; a guest process
-  // setting DYLD_INSERT_LIBRARIES itself does not activate managed injection.
+  // Opt-in ElleKit / TweakInject injection. Rootless (--sileo --tweaks): SpringBoard and
+  // every UIKit app. roothide (--roothide): the apps whose bundle identifiers
+  // /private/var/idroid/tweak-apps.txt lists (an app extension goes with its app), and none
+  // when it lists none. Off by default; a guest process setting DYLD_INSERT_LIBRARIES itself
+  // does not activate managed injection.
   {
     self().tweak_injected = false;
     bool safe_mode_env = false;
@@ -468,7 +470,32 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
       return found;
     };
 
-    const bool tweaks_opt_in = g_tweaks_enabled && g_sileo_enabled;
+    // roothide: the executable's bundle is one the user picked.
+    auto picked_app = [](const char* gpath) -> bool {
+      char hp[path::kMax], id[256], list_hp[path::kMax];
+      if (path::resolve(gpath, true, hp) != 0 || !bundle::executable_bundle_id(hp, id, sizeof id)) return false;
+      if (path::resolve("/private/var/idroid/tweak-apps.txt", true, list_hp) != 0) return false;
+      FILE* f = fopen(list_hp, "re");
+      if (!f) return false;
+      bool found = false;
+      char line[512];
+      size_t idn = strlen(id);
+      while (!found && fgets(line, sizeof line, f)) {
+        size_t n = strcspn(line, "\r\n");
+        line[n] = 0;
+        if (!n) continue;
+        found = (n == idn && !memcmp(line, id, n)) || (idn > n && !memcmp(line, id, n) && id[n] == '.');
+      }
+      fclose(f);
+      return found;
+    };
+    auto jb = [](const char* rel, char* out) -> const char* {
+      snprintf(out, path::kMax, "%s%s", g_jb, rel);
+      return out;
+    };
+    char jb_a[path::kMax], jb_b[path::kMax], jb_c[path::kMax];
+
+    const bool tweaks_opt_in = (g_tweaks_enabled || g_roothide) && g_sileo_enabled;
     const bool is_springboard =
         strcmp(path_buf, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0;
     const bool safe_mode_active =
@@ -506,17 +533,20 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
       }
     }
 
-    if (tweaks_opt_in && !safe_mode_env && !safe_mode_active && is_tweak_target(path_buf) &&
+    if (tweaks_opt_in && !safe_mode_env && !safe_mode_active &&
+        (g_roothide ? picked_app(path_buf) : is_tweak_target(path_buf)) &&
         !host_exists("/var/mobile/.eksafemode") &&
-        !host_exists("/var/jb/var/mobile/.eksafemode") &&
-        !host_exists("/var/jb/usr/lib/ellekit/.safemode")) {
+        !host_exists(jb("/var/mobile/.eksafemode", jb_a)) &&
+        !host_exists(jb("/usr/lib/ellekit/.safemode", jb_a))) {
       const char* injector = nullptr;
-      if (host_exists("/var/jb/usr/lib/TweakInject.dylib"))
-        injector = "/var/jb/usr/lib/TweakInject.dylib";
-      else if (host_exists("/var/jb/usr/lib/ellekit/libinjector.dylib"))
-        injector = "/var/jb/usr/lib/ellekit/libinjector.dylib";
-      if (injector && (dir_has_dylib("/var/jb/usr/lib/TweakInject") ||
-                       dir_has_dylib("/var/jb/Library/MobileSubstrate/DynamicLibraries"))) {
+      // roothide's TweakInject.dylib is a link that only its own tools can follow (to
+      // /usr/lib/ellekit in the jbroot): ElleKit's injector is named directly there.
+      if (!g_roothide && host_exists(jb("/usr/lib/TweakInject.dylib", jb_b)))
+        injector = jb_b;
+      else if (host_exists(jb("/usr/lib/ellekit/libinjector.dylib", jb_b)))
+        injector = jb_b;
+      if (injector && (dir_has_dylib(jb("/usr/lib/TweakInject", jb_a)) ||
+                       (!g_roothide && dir_has_dylib(jb("/Library/MobileSubstrate/DynamicLibraries", jb_c))))) {
         bool injected = false;
         if (insert_idx >= 0) {
           if (strstr(envp[insert_idx] + 22, injector) != nullptr) {
