@@ -94,7 +94,10 @@ const roadmap = [
   ['0.4', 'Packages and tweaks, the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.'],
   ['0.5', 'RootHide packages, as a choice beside rootless, one at a time with a remove: tweaks go only into the apps you pick.'],
   ['0.6', 'Hardware and system interfaces (current): turn the phone to landscape, background apps closed when memory runs low, and the network calls apps still missed.', true],
-  ['0.7', 'An AI that works your iPhone for you: it sees the iOS screen, hears what you ask, and taps and types in iOS while you watch, and you can stop it anytime.'],
+  ['0.7', 'An AI that works your iPhone for you: through a local MCP server, any agent sees the iOS screen and taps, swipes, types and opens apps.'],
+  ['0.8', 'Accurate and safe: the AI reads the screen’s elements, you see what it does and can stop it anytime, and it asks before paying, sending or deleting.'],
+  ['0.9', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
+  ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];
 
 export default function Home() {

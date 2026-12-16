@@ -130,7 +130,11 @@ it helps others find the project.
 | 0.4 | Packages and tweaks, the rootless way, both off until you turn them on: the Sileo package manager with Procursus packages (downloaded from their projects when you turn it on), and tweaks loaded into SpringBoard and apps, with a safe mode that names a tweak that crashes |
 | 0.5 | Packages the RootHide way, as a choice beside rootless (one at a time, with a remove): tweaks go only into the apps you pick |
 | **0.6** | **Hardware and system interfaces** (current): turn the phone to landscape, background apps closed when memory runs low as on an iPhone, and the network calls apps still missed |
-| 0.7 | An AI that works your iPhone for you: it sees the iOS screen, hears what you ask, and taps, swipes and types in iOS while you watch, and you can stop it at any time; any agent can drive it through a local MCP server |
+| 0.6.x | Fixes as they come: a sign-off check for pull requests, the location prompt's map, and a look at what Wi-Fi would take |
+| 0.7 | An AI that works your iPhone for you, part one: a local MCP server (off until you turn it on) lets any agent see the iOS screen and tap, swipe, type and open apps in iOS |
+| 0.8 | Part two, accurate and safe: the AI reads the screen's elements, not only its picture; you see what it does and can stop it at any time; it asks you before paying, sending or deleting |
+| 0.9 | Talk to it (the Mac's own speech recognition), and a built-in assistant with your own API key |
+| 1.0 | Stable: updates itself, snapshots of the iOS data you can go back to, and the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).
 
