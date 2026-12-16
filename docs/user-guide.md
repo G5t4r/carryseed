@@ -94,26 +94,10 @@ sample app (`scripts/build-hello.sh` builds `build/hello/CarryseedHello.ipa`).
 
 ## Packages and tweaks (Sileo)
 
-![Packages and tweaks: turn on Sileo, Carryseed downloads the Procursus bootstrap and Sileo and checks them, unpacks them into /var/jb, and with Tweaks on ElleKit loads tweaks into SpringBoard and the apps](../site/static/diagrams/packages.svg)
-
-Settings > Packages has two switches, both off by default. Each asks before it turns on, and a
-change applies when iOS restarts (the tab offers Restart iOS).
-
-- **Sileo** installs the [Sileo](https://getsileo.app/) package manager and the rootless
-  [Procursus](https://github.com/ProcursusTeam/Procursus) packages in `/var/jb`. The first start with it on downloads
-  the Procursus bootstrap and Sileo (about 24 MB) from their projects; each file is checked against a
-  fixed SHA-256. Sileo starts with the Procursus, Chariz and Havoc repositories; add others in
-  Sileo's Sources. Sileo installs, upgrades and removes packages as on a phone, and its Reboot
-  Device restarts SpringBoard and the apps, not Linux.
-- **Tweaks** loads the tweaks you install (with ElleKit, from its repository `https://ellekit.space/`)
-  into SpringBoard and the apps. Tweaks are other people's code: if SpringBoard crashes twice in a
-  minute with them, iOS goes on without tweaks until it restarts, and Carryseed says which tweak it
-  suspects. Remove or update that tweak in Sileo, then restart iOS.
-
-Turning a switch off keeps what is installed: Sileo's packages stay in `/var/jb`, and turning it
-on again finds them as you left them (a package you removed stays removed). Nothing here unlocks
-anything: Carryseed's kernel is its own, so there is no jailbreak, and no feature hides tweaks from
-apps that look for them.
+Settings > Packages has two switches, both off by default: **Sileo** installs the Sileo package
+manager and the rootless Procursus packages, and **Tweaks** (only with Sileo on) loads the tweaks
+you install into SpringBoard and the apps. Each asks before it turns on, and a change applies when
+iOS restarts. How to set them up and use them is in [Packages and tweaks](packages.md).
 
 ## Stop, restart, start over
 

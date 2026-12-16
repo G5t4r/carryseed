@@ -58,7 +58,7 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
 - 49 个系统自带应用都能打开，主屏幕有壁纸。
 - 软件包和插件（0.4）：[Sileo](https://getsileo.app/) 包管理器和 rootless 的 Procursus 软件包，
   以及用 ElleKit 注入 SpringBoard 和应用的插件（tweak）。两者默认关闭，在“设置 > Packages”里打开
-  （[使用指南](docs/user-guide.md#packages-and-tweaks-sileo)）。
+  （[说明](docs/packages.md)）。
 
 图形直接走 Mac 自己的 Metal，视频播放和录制走 Mac 的媒体引擎。还不能用的功能见
 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)。
@@ -153,6 +153,9 @@ iPhone 和 Apple Silicon Mac 都是 arm64 架构，所以只需要替换内核�
 | 文档 | 内容 |
 | --- | --- |
 | [docs/user-guide.md](docs/user-guide.md) | 安装和使用 Carryseed |
+| [docs/packages.md](docs/packages.md) | 软件包和插件：Sileo、Procursus 和 ElleKit（0.4） |
+| [docs/how-it-works.md](docs/how-it-works.md) | Carryseed 运行 iOS 的原理 |
+| [docs/mac-architecture.md](docs/mac-architecture.md) | Mac 上和虚拟机里的各个部件及其连接 |
 | [docs/vm.md](docs/vm.md) | 自己构建 Carryseed.app |
 | [docs/mac-gpu.md](docs/mac-gpu.md) | Mac 上的虚拟机和 GPU 路径 |
 | [PLAN.md](PLAN.md) | Carryseed 在 Mac 上的设计、测量、里程碑和路线图（中文） |

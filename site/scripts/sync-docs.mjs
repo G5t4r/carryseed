@@ -15,13 +15,16 @@ const github = 'https://github.com/everettjf/carryseed';
 // Repository file -> document id (its URL under /docs/), sidebar label and order.
 export const pages = [
   { src: 'docs/user-guide.md', id: 'user-guide', label: 'User guide', slug: '/' },
+  { src: 'docs/packages.md', id: 'packages', label: 'Packages & tweaks (Sileo)' },
   { src: 'KNOWN-ISSUES.md', id: 'known-issues', label: 'Known issues', cut: "The rest of this file is iDroid's" },
   { src: 'tools/mac-panel/README.md', id: 'mac-app', label: 'The Mac app' },
   { src: 'docs/vm.md', id: 'build', label: 'Build Carryseed' },
   { src: 'docs/development.md', id: 'development', label: 'Development & debugging' },
   { src: 'docs/building.md', id: 'building', label: 'Building components' },
   { src: 'tests/abi/README.md', id: 'abi-tests', label: 'ABI tests' },
-  { src: 'docs/architecture.md', id: 'architecture', label: 'Architecture' },
+  { src: 'docs/how-it-works.md', id: 'how-it-works', label: 'How it works' },
+  { src: 'docs/mac-architecture.md', id: 'mac-architecture', label: 'Architecture on the Mac' },
+  { src: 'docs/architecture.md', id: 'architecture', label: 'ikernel internals (iDroid)' },
   { src: 'docs/mac-gpu.md', id: 'mac-gpu', label: 'The Mac GPU path' },
   { src: 'docs/metal-backend-plan.md', id: 'metal-backend', label: 'The Metal backend' },
   { src: 'CONTRIBUTING.md', id: 'contributing', label: 'Contributing' },

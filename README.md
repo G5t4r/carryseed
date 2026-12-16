@@ -63,7 +63,7 @@ app's window.
 - All 49 built-in apps open, and the Home Screen has its wallpaper.
 - Packages and tweaks (0.4): the [Sileo](https://getsileo.app/) package manager with rootless
   Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit. Both are off until
-  you turn them on in Settings > Packages ([user guide](docs/user-guide.md#packages-and-tweaks-sileo)).
+  you turn them on in Settings > Packages ([guide](docs/packages.md)).
 
 Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
 media engines. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
@@ -169,6 +169,9 @@ built from these files.
 | Document | Contents |
 | --- | --- |
 | [docs/user-guide.md](docs/user-guide.md) | Setting up and using Carryseed |
+| [docs/packages.md](docs/packages.md) | Packages and tweaks: Sileo, Procursus and ElleKit (0.4) |
+| [docs/how-it-works.md](docs/how-it-works.md) | How Carryseed runs iOS, in ideas |
+| [docs/mac-architecture.md](docs/mac-architecture.md) | The pieces on the Mac and in the VM, and how they connect |
 | [docs/vm.md](docs/vm.md) | Building Carryseed.app yourself |
 | [docs/mac-gpu.md](docs/mac-gpu.md) | The VM and the GPU path on the Mac |
 | [PLAN.md](PLAN.md) | Carryseed's design on the Mac, measurements, milestones and roadmap (Chinese) |

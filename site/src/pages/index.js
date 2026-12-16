@@ -9,10 +9,11 @@ import styles from './index.module.css';
 const github = 'https://github.com/everettjf/carryseed';
 
 // A YouTube video that loads only when played: until then, its thumbnail and no YouTube request.
-function Video({ id, title }) {
+function Video({ id, title, vertical }) {
   const [playing, setPlaying] = useState(false);
+  const poster = vertical ? 'oardefault' : 'hqdefault';
   return (
-    <figure className={styles.video}>
+    <figure className={vertical ? `${styles.video} ${styles.vertical}` : styles.video}>
       <div className={styles.frame}>
         {playing ? (
           <iframe
@@ -23,7 +24,7 @@ function Video({ id, title }) {
           />
         ) : (
           <button type="button" className={styles.poster} onClick={() => setPlaying(true)} aria-label={`Play: ${title}`}>
-            <img src={`https://i.ytimg.com/vi/${id}/hqdefault.jpg`} alt="" loading="lazy" />
+            <img src={`https://i.ytimg.com/vi/${id}/${poster}.jpg`} alt="" loading="lazy" />
             <span className={styles.play} aria-hidden="true" />
           </button>
         )}
@@ -33,9 +34,13 @@ function Video({ id, title }) {
   );
 }
 
+// A Short goes beside the title; anything else is listed below it.
+const heroVideo = videos[0]?.vertical ? videos[0] : null;
+const listed = heroVideo ? videos.slice(1) : videos;
+
 function Videos() {
-  if (videos.length === 0) return null;
-  const [first, ...rest] = videos;
+  if (listed.length === 0) return null;
+  const [first, ...rest] = listed;
   return (
     <section className={styles.section} id="videos">
       <h2>See it run</h2>
@@ -94,7 +99,8 @@ export default function Home() {
   return (
     <Layout description="Run unmodified iOS user space on an Apple Silicon Mac without CPU emulation.">
       <header className={styles.hero}>
-        <div className={styles.container}>
+        <div className={heroVideo ? `${styles.container} ${styles.heroGrid}` : styles.container}>
+          <div>
           <h1 className={styles.title}>
             <img src="/favicon.svg" alt="" />
             Carryseed
@@ -120,6 +126,8 @@ export default function Home() {
               downloads about 11 GB of firmware directly from Apple; later starts take seconds.
             </p>
           </div>
+          </div>
+          {heroVideo && <Video {...heroVideo} />}
         </div>
       </header>
       <main className={styles.container}>
@@ -142,7 +150,8 @@ export default function Home() {
             the app: every system call iOS makes is trapped and answered there. iOS’s Metal calls go over vsock to{' '}
             <code>gpu-host</code> on the Mac, which runs them on the Mac’s own Metal and draws straight into the window.
             Packages and tweaks run inside iOS, rootless, from <code>/var/jb</code>.{' '}
-            <Link to="/docs/architecture/">More in the docs</Link>.
+            <Link to="/docs/how-it-works/">How it works</Link> and the{" "}
+            <Link to="/docs/mac-architecture/">architecture</Link> are in the docs.
           </p>
           <img
             className={styles.diagram}

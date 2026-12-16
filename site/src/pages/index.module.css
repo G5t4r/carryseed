@@ -9,6 +9,19 @@
   padding: clamp(3rem, 8vw, 5.5rem) 0 2.5rem;
 }
 
+.heroGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 16rem;
+  gap: 2.5rem;
+  align-items: center;
+}
+
+@media (max-width: 52rem) {
+  .heroGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .title {
   display: flex;
   align-items: center;
@@ -196,6 +209,21 @@
 .poster:hover .play,
 .poster:focus-visible .play {
   background: var(--ifm-color-primary);
+}
+
+.vertical {
+  width: 100%;
+  max-width: 16rem;
+  margin: 0 auto;
+}
+
+.vertical .frame {
+  aspect-ratio: 9 / 16;
+}
+
+.vertical figcaption {
+  font-size: 0.9rem;
+  text-align: center;
 }
 
 .videoGrid {

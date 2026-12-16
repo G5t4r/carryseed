@@ -8,6 +8,9 @@ published at [carryseed.com/docs](https://carryseed.com/docs/).
 
 - [User guide](user-guide.md): installing, the controls, installing apps, packages and tweaks, and
   what to do when something goes wrong.
+- [Packages and tweaks](packages.md): Sileo, Procursus and ElleKit tweaks (0.4).
+- [How it works](how-it-works.md): the ideas, from trapped system calls to the Mac's GPU.
+- [Architecture on the Mac](mac-architecture.md): the pieces on the Mac and in the VM.
 - [Build Carryseed for Apple silicon](vm.md): building Carryseed.app yourself.
 - [A Metal device for iOS on the Mac](mac-gpu.md): the VM and the GPU path on the Mac.
 - [The Metal backend](metal-backend-plan.md): how iOS's Metal came to run on the Mac's Metal (0.3).
