@@ -56,6 +56,13 @@ Also known:
 - Since 0.6.0 apps in the background are closed when memory runs low, as on an iPhone: an app
   you go back to may start again. Before, every app opened stayed in memory, and after a few
   dozen Safari could no longer load pages.
+- Wi-Fi shows as off in Settings, and apps that ask the Wi-Fi service itself (Remote) say to
+  turn it on: no Wi-Fi chip is emulated, so its daemon does not run. The network works (it is
+  the Mac's), and apps that ask which kind of network they are on are told Wi-Fi.
+- The small map in the "Allow … to use your location?" prompt stays black. (0.6.1 fixed one
+  cause, map tiles of a 4:4:4 RGB kind the Mac's GPU refused; the map still does not draw.)
+- Before 0.6.1 Fitness stayed black at launch: it waited on Health's store and its own
+  content service, which Carryseed had turned off. Health uses the same store.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.

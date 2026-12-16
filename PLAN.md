@@ -511,6 +511,13 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 蓝牙、NFC、蜂窝：48 个系统 App 摸底，没有卡在等待上的（Remote 提示开 Wi-Fi，电话提示插 SIM，都是正常提示）。
 - [ ] 缺的系统调用和 IOKit 接口：`--log missing` 摸底已跑；其余高频项都是不影响使用的查询。
 
+0.6.1（补丁，2026-12-16）：
+
+- [x] 健身启动黑屏：重新启用（按需）healthd、fitcored 和 fitcoresessiond，健身和健康都能进入设置流程。
+- [x] 地图瓦片的 4:4:4 RGB 双平面表面（`_RB4`，Metal 542）在 Mac 上包成纹理（reims-vgpu 补丁 0043）。
+- [ ] 定位授权弹窗里的小地图仍是黑的，原因未明。
+- [ ] Wi-Fi 显示关闭：要模拟一块 Wi-Fi 芯片（wifid 的驱动接口），单独立项。
+
 #### 0.7 手机里的 Skydive：AI 替你操作 iOS（2026-12-16 定）
 
 方向参照 OpenAI 的 Skydive（2026-12-14 发布，ChatGPT 的 macOS 版里，AI 看着屏幕、听你说话、直接操作电脑；你看得到它在做什么，随时可以纠正或叫停）。Carryseed 里做的是同一件事，对象换成 iOS：AI 看 iOS 的屏幕，按你说的在 iOS 里点、划、打字、开 App。Carryseed 已经有屏幕帧、触摸、按键、打开 App 的接口（panel 链路与 web-panel），缺的是给 AI 用的那一层。
