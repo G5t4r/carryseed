@@ -502,7 +502,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 发布 0.5.0（2026-12-15）。之后的小版本：0.5.1 工具栏的 Settings 按钮；0.5.2 界面文字写作 RootHide；0.5.3、0.5.5 Choose Apps 列表滚动（改成 Settings 窗口上的表单和表格，原来的 `runModal` 嵌在主线程任务里卡住滚动）；0.5.4 Device > Restart SpringBoard；0.5.5 默认位置改为檀香山 Waikiki，只在选 This Mac's Location 时才向 macOS 要定位权限，退出时显示 "Stopping iOS…"；0.5.6 Choose Apps 不列主屏不显示的系统 App（`LSApplicationLaunchProhibited`、`SBIconVisibilityDefaultVisible` 为假）。
 - [x] 天气（2026-12-16 复查）：位置与网络都通，请求卡在 Mescal 签名（`AMSErrorDomain` 12，要 `fairplayd` 与 SEP），仍归「不做」；上游 main 同样禁用 `fairplayd`。
 
-#### 0.6 硬件与系统接口
+#### 0.6 硬件与系统接口（0.6.0 已发布，2026-12-16）
 
 - [x] 转屏：Device > Rotate Left / Right（⌘← / ⌘→）。iOS 收到方向（copyEvent 答当前方向，移植自上游 f2adafd），有横屏布局的 App 跟着转；窗口转画面、触摸和截图跟着转，画面比例不变。
 - [ ] 摇一摇：没有 App 为摇一摇打开加速度计，iOS 走的是协处理器的手势事件，格式不公开；先不做。

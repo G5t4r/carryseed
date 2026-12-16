@@ -49,8 +49,13 @@ Also known:
   one 1280 × 720 picture for the front and back cameras. Recordings are encoded by the Mac and
   play in Photos (since 0.3.1; before, the camera service often took iOS's software encoder,
   which crashed, and nothing was saved).
-- No motion: iOS sees a phone held still, tilted up a little. Compass follows the heading set in
-  Settings > Device.
+- Little motion: iOS sees a phone held still, tilted up a little. Compass follows the heading set
+  in Settings > Device. Since 0.6.0 Device > Rotate Left / Right turns it to landscape, and apps
+  with a landscape layout turn with it; the Home Screen stays upright, as on this iPhone. There is
+  no shake (shake to undo).
+- Since 0.6.0 apps in the background are closed when memory runs low, as on an iPhone: an app
+  you go back to may start again. Before, every app opened stayed in memory, and after a few
+  dozen Safari could no longer load pages.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
