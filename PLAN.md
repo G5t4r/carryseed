@@ -350,7 +350,7 @@ iPhone 一帧实际是 11.85 MB（1170×2532×4），不是先前估的 4.5 MB�
 
 M1–M4 完成后的方向（2026-12-13 定）。
 
-**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定，12-15 调整）：装 App 的改进并入 0.2.x，按 patch 版本陆续发布；0.3 Metal 直连；0.4 包管理与插件注入，照上游 #2113 用 rootless 方式（原定的 roothide 方式往后放）。三者都已发布（2026-12-15）；0.4 之后的版本待定，候选见「下一版本（待定）」。
+**版本号**：第一个公开发布版是 **0.1.0**。在此之前是内部版本 0.0.x：0.0.1 是 M1–M4 的成果，0.0.2、0.0.3、0.0.4 各对应下面一个目标，三个都完成后发 0.1.0。0.2.x 改为用 Mac 的 GPU（2026-12-14 调整，见下）。之后的版本（2026-12-14 定，12-15 调整）：装 App 的改进并入 0.2.x，按 patch 版本陆续发布；0.3 Metal 直连；0.4 包管理与插件注入，照上游 #2113 用 rootless 方式（原定的 roothide 方式往后放）。三者都已发布（2026-12-15）；0.4 之后的顺序见「之后的版本」。
 
 顺序：
 
@@ -368,17 +368,17 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 目标：49 个系统 App 逐个能打开、主要功能能用。
 
 - [x] 摸底：`scripts/app-audit.py` 经 `/dev/idroid-open-app` 逐个打开 49 个 App、截图、查崩溃，自动关掉定位弹窗。结果见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md) 的 "Carryseed on the Mac"：41 能用、4 部分、4 需要 Metal 打不开。
-- [ ] 已知问题：电话等 App 的玻璃标签栏有黑色噪点（已修，见 0.0.4）；地图依赖 Metal；时区是 UTC（已修：mac-panel 把 Mac 的时区报给容器，见 tools/mac-panel/README.md）；默认不锁屏（`SBDontLockEver`，见 M3 说明）。
+- [x] 已知问题：电话等 App 的玻璃标签栏有黑色噪点（已修，见 0.0.4）；地图依赖 Metal（0.2 起用 Mac 的 GPU）；时区是 UTC（已修：mac-panel 把 Mac 的时区报给容器，见 tools/mac-panel/README.md）。默认不锁屏（`SBDontLockEver`，见 M3 说明）移到 0.4.x。
 - [x] 已修：Journal（屏幕色域报 P3，只带 P3 图的 App 不再取不到图）；Passwords（`AppleCredentialManager` 服务，无密码设备可解锁）；Wallet（恢复 `passd`、`financed`，不再被看门狗杀掉）；Files 与预览（恢复 Spotlight 的 `searchd`，"最近项目"能显示）；`fileindexerd` 启动即断言，保持禁用。
 - [x] 不修（需要 GPU，见 M5）：Apple Vision Pro、游戏、天气、测距仪；地图的地图区域。
-- [ ] 余项：缺的系统调用和 IOKit 接口；WebKit 类内容（`fwprep drawing` 应已覆盖一批）；需要硬件的功能（相机、定位、蓝牙）逐项决定模拟还是标为不支持。
+- [x] 余项（2026-12-15 分流）：WebKit 内容随 GPU 解决；相机（0.2 起用 Mac 的摄像头或影片，0.3.1 录像可用）、定位（Mac App 提供）已做；缺的系统调用和 IOKit 接口、运动、蓝牙等移到 0.6。
 - 验收：表里每个 App 有明确状态，"能用"的比例作为版本指标。
 
 ### 0.0.3 安装 IPA
 
 - [x] 打通最小路径（已验证：`guest/hello` 的示例 App 装上并能点）：`idroid-installd` 已在运行（M2），但还没装过任何 IPA；先装一个自己编译的示例 App。
 - [x] 入口：`mac-panel` 拖入、菜单 Install App…、Finder 的"打开方式"；网页面板上传（`POST /api/install`）；`scripts/install-ipa.sh --docker`。
-- [ ] 兼容性清单：从开源 App 和自己编译的 App 开始（0.1.0 后继续，不阻塞发布）。
+- [ ] 兼容性清单：从开源 App 和自己编译的 App 开始（0.1.0 后继续，不阻塞发布）。移到 0.4.x，写成文档。
 - 边界：App Store 的 IPA 带 FairPlay 加密，不解密无法运行；解密工具和绕过手段不进仓库（0.3 节与 `AGENTS.md`）。本版本只面向未加密的 IPA。
 
 ### 0.0.4 墙纸与视觉完整性
@@ -387,7 +387,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 毛玻璃：CPU 渲染器取不到背景，材质改画不透明底色，弹窗有底板（"降低透明度"试过，弹窗仍无底板且栏变红，弃用）。
 - [x] 控制中心：CPU 下背景画成半透明黑，模块底板画成深灰（`_Glass.controlCenter` 与 `CCUIOverlayBackgroundView` 的补丁）。
 - [x] 玻璃标签栏、Dock、搜索按钮：CPU 下 `_UIViewGlass` 等玻璃材质画成 `secondarySystemBackgroundColor`，标签栏的选中胶囊不再出现黑色噪点。
-- [ ] 天气小组件（需要 Metal）、动画流畅度：留给 GPU（M5）。
+- [x] 天气小组件（需要 Metal）、动画流畅度：0.2 起用 Mac 的 GPU 解决；天气预报要 FairPlay 签名，不做（见 0.2.x）。
 
 ### 0.1.0 第一个公开发布版
 
@@ -410,7 +410,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] OpenGL ES：固件自带的 OpenGL ES on Metal 渲染器（0.2.3）。
 - [x] 进程连 GPU 主机慢时重试，不再丢掉 GPU（ScriptWidget 编辑器发黑）（0.2.4）。
 - [x] 墙纸白条：IOSurface 的 bulk attachments 跨进程保留，非预乘图层不再被当成预乘混合（移植上游 [tiann/iDroid#1605](https://github.com/tiann/iDroid/pull/1605)）（0.2.5）。
-- [ ] 余项见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)：相机录制不稳、天气预报（FairPlay 签名，不做）、运动与定位等硬件。
+- [x] 余项（见 [KNOWN-ISSUES.md](KNOWN-ISSUES.md)）：相机录制 0.3.1 修好；定位由 Mac App 提供；天气预报要 FairPlay 签名，不做；运动等硬件移到 0.6。
 - [x] 数据盘安全：App 结束时虚拟机随之关机，同一块数据盘不会被两个虚拟机同时使用（0.2.7）；每次启动先检查并修复数据盘（0.2.8）。
 - [x] 用 GPU 把 49 个系统 App 重新逐个检查一遍：49 个都能打开、无崩溃；修了打开通讯录时 iOS 重启（两平面 XR10 屏幕混合）（0.2.9）。
 
@@ -461,13 +461,42 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 另修：ikernel 加 `kern.ngroups`（16，与 XNU 一致，新 ABI 测试 `tests/abi/ngroups.c`）。Darwin 的 `sysconf(_SC_NGROUPS_MAX)` 读它，apt 降权到 `_apt` 前用它分配组列表，之前 sysctl 失败让 apt 崩溃（`std::bad_alloc`）；Sileo 传 `APT::Sandbox::User=root` 所以没碰到，命令行 apt 会。fwprep 写 `/var/jb/etc/zshenv`（没有包拥有它，用户改过的不动）：App 继承的 PATH 没有 `/var/jb`，zsh 首次设置脚本先于 zprofile 运行，找不到 `rm`。
 - [x] DNS：`idroid-dns` 之前对 A 以外的问题一律答「没有记录」（存在的 SRV、TXT、MX 也查不到，不存在的名字也不报 NXDOMAIN）。现在 ikernel 加 `net.idroid.dnsquery`，把原样的查询发给 VM 的 DNS 服务器、原样带回回答；AAAA、SVCB、HTTPS 仍答空（guest 没有 IPv6 和 QUIC）。实测 jabber.org 的 SRV、google.com 的 TXT、gmail.com 的 MX 都能查到，不存在的名字回 NXDOMAIN，经 mDNSResponder 的 `DNSServiceQueryRecord` 也拿到真实 SRV。
 
-### 下一版本（待定）
+### 之后的版本（2026-12-15 定）
 
-0.4 之后的版本号与内容还没定。候选：
+0.4 之后按这个顺序。0.5 与 0.6 可以对调；先做 roothide，因为 0.4 刚发布，用插件的人正多。
 
-- **roothide 方式**（见下）：插件按 App 开启，没开启的 App 看到原厂系统。
-- **硬件补齐**：相机录制稳定、定位、运动传感器（0.0.2 与 0.2.x 的余项）。
-- **ARM Linux 窗口端**（见「之后的平台」）。
+#### 0.4.x 收尾（小版本，随时发）
+
+- [ ] 网站放上 0.4 的使用视频（视频 ID 加进 `site/src/data/videos.js`）。
+- [ ] IPA 兼容性清单写成文档：已验证的 17 个装的 App，加上 0.4 测过的 NewTerm。
+- [ ] 锁屏：Settings 加「启用锁屏」开关（`fwprep data -lockscreen`），默认保持现在的不锁屏（`SBDontLockEver`）。
+
+#### 0.5 roothide：按 App 开启插件
+
+详见下面「roothide 方式」。
+
+- [ ] 前提：确认 libkrun 里 arm64e 插件能加载（roothide 的包都是 arm64e），不通则 0.5 不成立。
+- [ ] jbroot 随机命名，只对开启插件的进程可见（ikernel 的路径解析）；没开启的 App 看到原厂系统。
+- [ ] Mac App 的 Packages 页加按 App 的插件开关；与 0.4 的 rootless 共存还是二选一，到时定。
+
+#### 0.6 硬件与系统接口
+
+- [ ] 运动：Mac 没有陀螺仪，Settings > Device 设倾斜角度，或给一个「摇一摇」。
+- [ ] 蓝牙、NFC、蜂窝：逐项明确标为不支持，App 不卡在等待上。
+- [ ] 缺的系统调用和 IOKit 接口：跑一遍 `--log missing` 统计，按出现频率补。
+
+#### 0.7 ARM Linux
+
+- [ ] `ikernel` 本来就在 arm64 Linux 上运行，补一个桌面窗口端（mac-panel 的 Linux 版）。见「之后的平台」。
+
+#### 以后，不阻塞版本
+
+- ARM Windows：有设备后开始。
+- GitHub 组织、商标检索（0.1.0 的余项）。
+
+#### 不做
+
+- 天气预报（FairPlay 签名）、Apple 账号登录、App Store 加密的 IPA、专门对付 App 越狱检测的功能。
 
 ### 之后（待定）：roothide 方式
 
