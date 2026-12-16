@@ -1,0 +1,26 @@
+connect: r=0
+accept: a socket
+NREAD with nothing sent: r=0 len=4 value=0
+NREAD after 5 bytes: r=0 len=4 value=5
+set NREAD: r=-1 errno=42
+NWRITE once sent: r=0 len=4 value=0
+set NWRITE: r=-1 errno=42
+set TCP_KEEPALIVE 30: r=0 errno=0
+TCP_KEEPALIVE: r=0 len=4 value=30
+set TCP_KEEPINTVL 7: r=0 errno=0
+TCP_KEEPINTVL: r=0 len=4 value=7
+set TCP_KEEPCNT 4: r=0 errno=0
+TCP_KEEPCNT: r=0 len=4 value=4
+set TCP_NOTSENT_LOWAT 16384: r=0 errno=0
+TCP_NOTSENT_LOWAT: r=0 len=4 value=16384
+set TCP_CONNECTIONTIMEOUT 10: r=0 errno=0
+set TCP_RXT_CONNDROPTIME 10: r=0 errno=0
+set TCP_ENABLE_ECN 1: r=0 errno=0
+NET_SERVICE_TYPE of a new connection: r=0 len=4 value=0
+CONNECTION_INFO: r=0 len=112 state=4 txbytes=5 rxbytes=0
+CONNECTION_INFO in 8 bytes: r=0 errno=0 len=8
+CONNECTION_INFO of a listener: r=0 len=112 state=1
+NREAD of an empty datagram socket: r=0 len=4 value=0
+NREAD of 7 then 3 bytes: r=0 len=4 value=7
+TCP_KEEPALIVE of a datagram socket: r=-1 errno=22
+end: reached

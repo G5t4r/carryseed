@@ -9,6 +9,7 @@
 #include <netinet/tcp.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -1230,6 +1231,78 @@ Sys connect_socket(int fd, Address& dst) {
   return result;
 }
 
+// Linux's struct tcp_info (include/uapi/linux/tcp.h), as far as TCP_CONNECTION_INFO reads it:
+// glibc's <netinet/tcp.h> stops short of the later fields, and <linux/tcp.h> cannot be
+// included beside it. A kernel older than a field leaves it zero.
+struct LinuxTcpInfo {
+  uint8_t state, ca_state, retransmits, probes, backoff, options, wscale, app_limited;
+  uint32_t rto, ato, snd_mss, rcv_mss, unacked, sacked, lost, retrans, fackets;
+  uint32_t last_data_sent, last_ack_sent, last_data_recv, last_ack_recv;
+  uint32_t pmtu, rcv_ssthresh, rtt, rttvar, snd_ssthresh, snd_cwnd, advmss, reordering;
+  uint32_t rcv_rtt, rcv_space, total_retrans;
+  uint64_t pacing_rate, max_pacing_rate, bytes_acked, bytes_received;
+  uint32_t segs_out, segs_in, notsent_bytes, min_rtt, data_segs_in, data_segs_out;
+  uint64_t delivery_rate, busy_time, rwnd_limited, sndbuf_limited;
+  uint32_t delivered, delivered_ce;
+  uint64_t bytes_sent, bytes_retrans;
+  uint32_t dsack_dups, reord_seen, rcv_ooopack, snd_wnd, rcv_wnd;
+};
+static_assert(offsetof(LinuxTcpInfo, bytes_sent) == 200 && sizeof(LinuxTcpInfo) == 240);
+
+// Darwin's struct tcp_connection_info (<netinet/tcp.h> of the iOS SDK), 112 bytes.
+struct DarwinTcpConnectionInfo {
+  uint8_t state, snd_wscale, rcv_wscale, pad;
+  uint32_t options, flags, rto, maxseg, snd_ssthresh, snd_cwnd, snd_wnd, snd_sbbytes, rcv_wnd;
+  uint32_t rttcur, srtt, rttvar, tfo;
+  uint64_t txpackets, txbytes, txretransmitbytes, rxpackets, rxbytes, rxoutoforderbytes;
+  uint64_t txretransmitpackets;
+};
+static_assert(sizeof(DarwinTcpConnectionInfo) == 112);
+
+// TCP_CONNECTION_INFO from Linux's TCP_INFO: the state as Darwin numbers it (TSI_S_*), sizes
+// in bytes where Linux counts segments, times in milliseconds where it has microseconds.
+Sys tcp_connection_info(int fd, uint64_t dst, uint64_t len_addr) {
+  if (!vm::range_in_guest(len_addr, sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
+  auto* len = gp<socklen_t>(len_addr);
+  LinuxTcpInfo t{};
+  socklen_t tlen = sizeof t;
+  if (getsockopt(fd, IPPROTO_TCP, TCP_INFO, &t, &tlen) < 0) return Sys::fail(d::err(errno));
+  // Linux: ESTABLISHED 1, SYN_SENT, SYN_RECV, FIN_WAIT1, FIN_WAIT2, TIME_WAIT, CLOSE,
+  // CLOSE_WAIT, LAST_ACK, LISTEN, CLOSING 11.
+  static constexpr uint8_t kState[] = {0, 4, 2, 3, 6, 9, 10, 0, 5, 8, 1, 7};
+  auto bytes = [&](uint64_t segments) {
+    return static_cast<uint32_t>(std::min<uint64_t>(segments * t.snd_mss, UINT32_MAX));
+  };
+  int queued = 0;
+  ioctl(fd, TIOCOUTQ, &queued);
+  DarwinTcpConnectionInfo c{};
+  c.state = t.state < sizeof kState ? kState[t.state] : 0;
+  c.snd_wscale = t.wscale & 0xf;
+  c.rcv_wscale = t.wscale >> 4;
+  c.options = t.options & 0xf;  // timestamps, SACK, window scaling, ECN: the same bits
+  c.rto = t.rto / 1000;
+  c.maxseg = t.snd_mss;
+  c.snd_ssthresh = bytes(t.snd_ssthresh);
+  c.snd_cwnd = bytes(t.snd_cwnd);
+  c.snd_wnd = t.snd_wnd;
+  c.snd_sbbytes = static_cast<uint32_t>(std::max(queued, 0));
+  c.rcv_wnd = t.rcv_wnd ? t.rcv_wnd : t.rcv_space;
+  c.rttcur = c.srtt = t.rtt / 1000;
+  c.rttvar = t.rttvar / 1000;
+  c.txpackets = t.segs_out;
+  c.txbytes = t.bytes_sent;
+  c.txretransmitbytes = t.bytes_retrans;
+  c.rxpackets = t.segs_in;
+  c.rxbytes = t.bytes_received;
+  c.txretransmitpackets = t.total_retrans;
+  // As much as fits, as XNU's sooptcopyout copies.
+  uint32_t n = std::min<uint32_t>(*len, sizeof c);
+  if (n && !vm::range_in_guest(dst, n)) return Sys::fail(d::EFAULT_);
+  memcpy(gp<void>(dst), &c, n);
+  *len = n;
+  return Sys::ok();
+}
+
 Sys socket_option(int fd, const uint64_t* a, bool get) {
   int level = a[1], opt = a[2];
   int domain;
@@ -1297,18 +1370,60 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       // that yields to others): Darwin's network policy, which the one interface here has
       // nothing to apply to. lockdownd closes its listener where SO_RESTRICTIONS fails.
       case 0x1081: case 0x1102:
+      // SO_RANDOMPORT, SO_NET_SERVICE_TYPE and SO_NETSVC_MARKING_LEVEL: how the traffic is
+      // classed, which this one interface does not mark (a new connection's is 0, best effort).
+      case 0x1082: case 0x1116: case 0x1119:
         if (!get) return Sys::ok();
         policy = true;
         break;
-      default: return Sys::fail(d::ENOPROTOOPT_);
+      // SO_NREAD (for a datagram socket, the first datagram's size, as Linux's FIONREAD
+      // gives it) and SO_NWRITE: read only.
+      case 0x1020: case 0x1024: {
+        if (!get) return Sys::fail(d::ENOPROTOOPT_);
+        int value = 0;
+        if (ioctl(fd, opt == 0x1020 ? FIONREAD : TIOCOUTQ, &value) < 0) return Sys::fail(d::err(errno));
+        if (!vm::range_in_guest(a[4], sizeof(socklen_t))) return Sys::fail(d::EFAULT_);
+        if (*gp<socklen_t>(a[4]) < sizeof value) return Sys::fail(d::EINVAL_);
+        if (!vm::range_in_guest(a[3], sizeof value)) return Sys::fail(d::EFAULT_);
+        *gp<int>(a[3]) = value;
+        *gp<socklen_t>(a[4]) = sizeof value;
+        return Sys::ok();
+      }
+      default:
+        ILOG(kMissing, "%ssockopt SOL_SOCKET 0x%x (%s)", get ? "get" : "set", opt, g_exe_path);
+        return Sys::fail(d::ENOPROTOOPT_);
     }
   } else if (level == IPPROTO_IP && opt == 3) {
     opt = IP_TOS;
-  } else if (level == IPPROTO_TCP && opt == 1) {
-    opt = TCP_NODELAY;
+  } else if (level == IPPROTO_TCP) {
+    // TCP's options are a TCP socket's alone.
+    int type = 0;
+    socklen_t type_len = sizeof type;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) < 0 || type != SOCK_STREAM)
+      return Sys::fail(d::EINVAL_);
+    switch (opt) {
+      case 1: opt = TCP_NODELAY; break;
+      case 0x10: opt = TCP_KEEPIDLE; break;  // TCP_KEEPALIVE, seconds
+      case 0x101: opt = TCP_KEEPINTVL; break;
+      case 0x102: opt = TCP_KEEPCNT; break;
+      case 0x201: opt = TCP_NOTSENT_LOWAT; break;
+      case 0x106:  // TCP_CONNECTION_INFO
+        if (!get) return Sys::fail(d::ENOPROTOOPT_);
+        return tcp_connection_info(fd, a[3], a[4]);
+      // TCP_CONNECTIONTIMEOUT, TCP_RXT_CONNDROPTIME, TCP_RXT_FINDROP, TCP_SENDMOREACKS,
+      // TCP_ENABLE_ECN, TCP_FASTOPEN: taken; Linux's own timers and defaults apply.
+      case 0x20: case 0x80: case 0x100: case 0x103: case 0x104: case 0x105:
+        if (!get) return Sys::ok();
+        policy = true;
+        break;
+      default:
+        ILOG(kMissing, "%ssockopt IPPROTO_TCP 0x%x (%s)", get ? "get" : "set", opt, g_exe_path);
+        return Sys::fail(d::ENOPROTOOPT_);
+    }
   } else if (level == IPPROTO_IPV6 && opt == 27) {
     opt = IPV6_V6ONLY;
   } else if (!out_if) {
+    ILOG(kMissing, "%ssockopt level %d 0x%x (%s)", get ? "get" : "set", level, opt, g_exe_path);
     return Sys::fail(d::ENOPROTOOPT_);
   }
   // Darwin arm64 struct timeval has 32-bit tv_usec + 4-byte padding; Linux uses 64-bit tv_usec.
