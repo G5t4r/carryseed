@@ -153,6 +153,7 @@ export default function Home() {
             <Link to="/docs/how-it-works/">How it works</Link> and the{" "}
             <Link to="/docs/mac-architecture/">architecture</Link> are in the docs.
           </p>
+          <a href="/diagrams/architecture.svg" title="Open the diagram at full size">
           <img
             className={styles.diagram}
             src="/diagrams/architecture.svg"
@@ -161,6 +162,7 @@ export default function Home() {
             loading="lazy"
             alt="Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. Their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac’s own Metal and shows the screen in the app’s window. Sileo, Procursus packages and ElleKit tweaks can run in iOS when turned on."
           />
+          </a>
         </section>
         <section className={styles.section} id="compare">
           <h2>How it compares</h2>
@@ -180,7 +182,9 @@ export default function Home() {
                   <tr key={row}>
                     <th scope="row">{row}</th>
                     {cells.map((c, i) => (
-                      <td key={i}>{c}</td>
+                      <td key={i} data-label={compare[0][i + 1]}>
+                        {c}
+                      </td>
                     ))}
                   </tr>
                 ))}
