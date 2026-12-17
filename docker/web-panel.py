@@ -946,6 +946,44 @@ def open_app(bundle, fifo=None):
     return _send_app_command(bundle.encode() + b"\n", fifo)
 
 
+def _ask_installd(command, answer, fifo=None, data=None, wait=3.0):
+    """Sends idroid-installd a command and returns what it then leaves in the file answer
+    (in the root's /private/var/idroid), or None when iOS is not up or does not answer."""
+    result = Path(data or DATA) / "root/private/var/idroid" / answer
+    try:
+        result.unlink()
+    except OSError:
+        pass
+    if not _send_app_command(command, fifo):
+        return None
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            return result.read_text(errors="replace").strip()
+        except OSError:
+            time.sleep(0.02)
+    return None
+
+
+def front_app(fifo=None, data=None, wait=2.0):
+    """The bundle identifier of the app in front; "" on the Home or Lock Screen, None where it
+    is not known (iOS not up yet)."""
+    return _ask_installd(b"-front\n", "front-app", fifo, data, wait)
+
+
+def paste_text(text, fifo=None, data=None, wait=3.0):
+    """Has idroid-installd put text on iOS's pasteboard (for the host to paste with Command-V).
+    Returns its answer: "ok", or why not."""
+    if not isinstance(text, str) or not text or len(text.encode()) > 65536:
+        raise ValueError("text must be 1 to 65536 bytes")
+    folder = Path(data or DATA) / "root/private/var/idroid"
+    fd = os.open(folder / "paste-text", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    answer = _ask_installd(b"-paste\n", "paste-result", fifo, data, wait)
+    return "iOS does not answer" if answer is None else answer
+
+
 def restart_springboard(fifo=None):
     """Ask idroid-installd to restart SpringBoard (Device > Restart SpringBoard), as Sileo's
     sbreload does. False when iOS is not up."""
@@ -1216,6 +1254,11 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self._json({"error": "Cannot read receipt"}, HTTPStatus.INTERNAL_SERVER_ERROR)
             elif self.path == "/api/apps":
                 self._json({"apps": installed_apps()})
+            elif self.path == "/api/ready":
+                # The Home Screen is up (idroid-installd's home-ready, gone before each boot).
+                self._json({"ready": (DATA / "root/private/var/idroid/home-ready").exists()})
+            elif self.path == "/api/front":
+                self._json({"bundle": front_app()})
             elif self.path == "/api/battery":
                 self._json(battery.snapshot())
             elif self.path == "/api/packages":
@@ -1376,6 +1419,14 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self._json({"opened": open_app(data.get("bundle"))})
                 except ValueError as e:
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                return
+            if self.path == "/api/paste":
+                try:
+                    self._json({"result": paste_text(data.get("text") if isinstance(data, dict) else None)})
+                except ValueError as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                except OSError:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not leave the text")
                 return
             if self.path == "/api/respring":
                 self._json({"restarted": restart_springboard()})

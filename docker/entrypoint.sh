@@ -114,6 +114,10 @@ if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-dns ]; then
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
 fi
 
+# What idroid-installd says of this boot (the Home Screen is up, the app in front, a paste's
+# result) starts unsaid: the last boot's would be taken for this one's.
+rm -f "$ROOT_DIR/private/var/idroid/home-ready" "$ROOT_DIR/private/var/idroid/front-app" \
+  "$ROOT_DIR/private/var/idroid/paste-text" "$ROOT_DIR/private/var/idroid/paste-result"
 if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-installd ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-installd "$ROOT_DIR/usr/libexec/idroid-installd"
