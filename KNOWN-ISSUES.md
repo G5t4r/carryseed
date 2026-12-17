@@ -85,7 +85,7 @@ Also known:
   From 0.6.6 to 0.8.1 its Home Screen's icons and pages, the Lock Screen's swipe and iOS's own
   questions ("Allow … to use your location?") took no touch, while apps and widgets did: with
   no hinge to read, iOS took neither screen for the one in use and kept a window of its own
-  over the outer one. Fixed after 0.8.1: iOS is told the phone is closed. A device set up
+  over the outer one. Fixed in 0.8.2: iOS is told the phone is closed. A device set up
   before gets the fix the next time it starts.
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
   Wi-Fi only. Sileo and tweaks are for the iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
