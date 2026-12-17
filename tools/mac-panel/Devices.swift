@@ -5,14 +5,31 @@ import AppKit
 // Adapted from upstream tiann/iDroid 73a2caa. Panel sizes match tools/fwprep/identity.go.
 enum DeviceModel: String {
     case phone = "iPhone14,7"
+    case duo = "iPhone19,4"
     case watch = "Watch7,1"
 
-    var name: String { self == .watch ? "Apple Watch" : "iPhone" }
+    var name: String {
+        switch self {
+        case .phone: return "iPhone"
+        case .duo: return "iPhone Duo"
+        case .watch: return "Apple Watch"
+        }
+    }
     var symbol: String { self == .watch ? "applewatch" : "iphone" }
     var os: String { self == .watch ? "watchOS" : "iOS" }
-    var subtitle: String { self == .watch ? "Apple Watch Series 9 · watchOS 27.2" : "iPhone 14 · iOS 27.2.1" }
+    var subtitle: String {
+        switch self {
+        case .phone: return "iPhone 14 · iOS 27.2.1"
+        case .duo: return "iPhone Duo · iOS 27.2.1"
+        case .watch: return "Apple Watch Series 9 · watchOS 27.2"
+        }
+    }
     var pixels: CGSize {
-        self == .watch ? CGSize(width: 352, height: 430) : CGSize(width: 1170, height: 2532)
+        switch self {
+        case .phone: return CGSize(width: 1170, height: 2532)
+        case .duo: return CGSize(width: 1398, height: 2034)
+        case .watch: return CGSize(width: 352, height: 430)
+        }
     }
     var scale: CGFloat { self == .watch ? 2 : 3 }
     @MainActor var defaultMemory: Int { self == .watch ? 4096 : GuestVM.defaultMemory }

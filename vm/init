@@ -72,7 +72,7 @@ trap shutdown EXIT TERM INT "$power_signal"
 mount -t proc proc /proc
 device=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^carryseed\.device=//p')
 case "$device" in
-    iPhone14,7|Watch7,1) export IDROID_DEVICE="$device" ;;
+    iPhone14,7|iPhone19,4|Watch7,1) export IDROID_DEVICE="$device" ;;
     *) export IDROID_DEVICE=iPhone14,7 ;;
 esac
 mount -t sysfs sysfs /sys

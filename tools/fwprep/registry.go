@@ -382,6 +382,13 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	if watch {
 		deviceFills, deviceAdded = watchFills, watchAdded
 	}
+	if cstr(m) == duoDevice {
+		// V68AP has zeroes without the placeholder flag in chosen. Hardware IDs
+		// from https://ipsw.me/iPhone19%2C4/info/ (T8160, board 14).
+		chosen := append([]kv{}, phoneAdded["chosen"]...)
+		deviceAdded = map[string][]kv{"chosen": append(chosen,
+			kv{"chip-id", vData(u32(0x8160))}, kv{"board-id", vData(u32(0x0e))})}
+	}
 	if strings.HasPrefix(cstr(m), "iPad") {
 		deviceFills, deviceAdded = padFills, padAdded()
 	}

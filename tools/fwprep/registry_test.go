@@ -262,8 +262,17 @@ func TestFuseStateIsThePhonesAlone(t *testing.T) {
 	if v, ok := get(pad, "display-scale"); !ok || !bytes.Equal([]byte(v.(vData)), u32(2)) {
 		t.Errorf("iPad: display-scale = %v, want 2", v)
 	}
+	duo := chosen(duoDevice)
+	for key, want := range map[string]uint32{"chip-id": 0x8160, "board-id": 14, "display-scale": 3} {
+		if v, ok := get(duo, key); !ok || !bytes.Equal([]byte(v.(vData)), u32(want)) {
+			t.Errorf("Duo: %s = %v, want %d", key, v, want)
+		}
+	}
+	if _, ok := get(chosen(phoneDevice), "chip-id"); ok {
+		t.Error("Duo chip ID leaked into the next phone registry")
+	}
 	if v, ok := get(chosen("iPhone14,7"), "display-scale"); !ok || !bytes.Equal([]byte(v.(vData)), u32(3)) {
-		t.Errorf("phone, after an iPad's registry: display-scale = %v, want 3", v)
+		t.Errorf("phone, after the Duo registry: display-scale = %v, want 3", v)
 	}
 }
 
