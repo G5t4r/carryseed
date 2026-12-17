@@ -693,6 +693,11 @@ private final class SetupView: NSView {
     /// Where the ready page's top lies, from this view's top: every later page puts its seed and
     /// name there too, so they stay put as Start iOS turns the page into the progress.
     private var headerTop: CGFloat?
+    /// The least room above the seed. Where the page is taller than the window (the ready
+    /// page's devices in a short window) centring would put the seed under the toolbar, and
+    /// the progress pages after it, which keep the ready page's top, would put it there too.
+    private let minimumTop: CGFloat = 20
+    private var compactReady = false
 
     private let vm: GuestVM
     private let seed = SeedView(size: 128)
@@ -719,13 +724,26 @@ private final class SetupView: NSView {
 
     override func layout() {
         super.layout()
-        if state == .ready, let content { headerTop = bounds.height - content.frame.maxY }
+        guard state == .ready, let content else { return }
+        // A window too short for the ready page gets its smaller device cards (once: the page
+        // keeps them until it is shown again).
+        if !compactReady, content.fittingSize.height > bounds.height - 2 * minimumTop {
+            compactReady = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.state == .ready else { return }
+                self.state = nil
+                self.render(.ready)
+            }
+            return
+        }
+        headerTop = max(minimumTop, bounds.height - content.frame.maxY)
     }
 
     // The page before iOS is started: the devices and a Start iOS button. Carryseed does not
     // start the VM by itself; pressing it turns the page into the setup's progress.
     func showReady(_ start: @escaping () -> Void) {
         self.start = start
+        compactReady = false
         polling?.cancel()
         polling = nil
         isHidden = false
@@ -814,9 +832,11 @@ private final class SetupView: NSView {
         let place = !watch && newState != .ready && headerTop != nil
             ? stack.topAnchor.constraint(equalTo: topAnchor, constant: headerTop!)
             : stack.centerYAnchor.constraint(equalTo: centerYAnchor)
+        place.priority = .defaultHigh
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: centerXAnchor),
             place,
+            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: minimumTop),
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
             stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
             preferred,
@@ -875,7 +895,7 @@ private final class SetupView: NSView {
 
         switch newState {
         case .ready:
-            let devices = deviceGrid(tall: true)
+            let devices = deviceGrid(tall: !compactReady)
             add(devices)
             stack.setCustomSpacing(28, after: devices)
             let button = NSButton(title: "Start iOS", target: self, action: #selector(pressedStart))
@@ -2673,6 +2693,19 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             if let other = NSApp.windows.first(where: { $0 is PanelWindow && $0.isVisible }) {
                 let point = NSPoint(x: other.frame.minX + 26, y: other.frame.maxY - 26)
                 window.cascadeTopLeft(from: point)
+            }
+        } else {
+            // A saved frame keeps neither the shape nor the minimum (one saved turned to
+            // landscape, or by an older build), and the setup page does not fit a short one:
+            // keep its width and top, take the device's shape.
+            let content = window.contentRect(forFrameRect: window.frame).size
+            let height = content.width * initialSize.height / initialSize.width
+            if abs(content.height - height) > 1 || content.width < window.contentMinSize.width {
+                let top = window.frame.maxY
+                resizeWindow(width: content.width)
+                window.setFrameTopLeftPoint(NSPoint(x: window.frame.minX, y: top))
+                window.setFrame(window.constrainFrameRect(window.frame, to: window.screen ?? NSScreen.main),
+                                display: false)
             }
         }
         window.setFrameAutosaveName(frame)
