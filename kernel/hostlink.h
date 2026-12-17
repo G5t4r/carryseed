@@ -88,7 +88,8 @@ extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 // The motion sensors, by their number in 'IDSR' and 'IDSN'.
 enum Sensor : int { kAccelerometer = 1, kGyro = 2, kMagnetometer = 3, kDeviceMotion = 4, kOrientation = 5,
-                    kHeading = 6, kNorthMotion = 7 };
+                    kHeading = 6, kNorthMotion = 7,
+                    kHinge = 8 };  // an iPhone Duo's hinge: x its angle in degrees (0 shut, 180 flat)
 inline constexpr int kSensors = 7;
 
 struct Input {

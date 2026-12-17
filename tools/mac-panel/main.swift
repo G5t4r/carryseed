@@ -2964,6 +2964,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         vm = GuestVM(device: device)
         let panel = PanelLink(heading: device.integer(forKey: MotionSensors.headingKey))
         self.panel = panel
+        // An iPhone Duo has a hinge: shut (CARRYSEED_HINGE, a test's, gives another angle).
+        if device.model.identifier == "iPhone19,4" {
+            panel.motion.setHinge(ProcessInfo.processInfo.environment["CARRYSEED_HINGE"].flatMap(Float.init) ?? 0)
+        }
         view = PanelView(link: panel, vm: vm)
         let pixels = device.model.pixels
         let initialSize = device.model.family == .watch ? pixels : CGSize(width: 320, height: 320 * pixels.height / pixels.width)

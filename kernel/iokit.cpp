@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -1560,6 +1561,9 @@ constexpr uint32_t kUsagePointer = 0x02, kUsageKeyboard = 0x06, kUsageConsumerCo
 constexpr uint32_t kUsagePageAppleVendor = 0xFF00, kUsagePageAppleVendorMotion = 0xFF0C, kUsagePageSensor = 0x20;
 constexpr uint32_t kUsageAccel = 0x03, kUsageGyro = 0x09, kUsageCompass = 0x0A;
 constexpr uint32_t kUsageNorthMotion = 0x04, kUsageDeviceMotion = 0x05, kUsageCompassHeading = 0x08, kUsageDeviceOrientation = 0x8A;
+// An iPhone Duo's hinge (ported from tiann/iDroid#2456, by tiiime): the sensor page's hinge
+// angle, its angle service, and the motion page's device state, its pose.
+constexpr uint32_t kUsageHingeAngle = 0xE4, kUsageDeviceState = 0x1D;
 // The ring/silent switch: a key of the telephony page (Ringer) on a telephony device, down
 // when the switch is at ring. backboardd reads its position at start with copyEvent and
 // takes a phone that gives none for one at silent.
@@ -2078,7 +2082,8 @@ constexpr MotionSensor kMotionSensors[] = {
     {hostlink::kDeviceMotion, kUsagePageAppleVendorMotion, kUsageDeviceMotion, 1},
     {hostlink::kOrientation, kUsagePageSensor, kUsageDeviceOrientation, 10},
     {hostlink::kHeading, kUsagePageAppleVendorMotion, kUsageCompassHeading, 1},
-    {hostlink::kNorthMotion, kUsagePageAppleVendorMotion, kUsageNorthMotion, 1}};
+    {hostlink::kNorthMotion, kUsagePageAppleVendorMotion, kUsageNorthMotion, 1},
+    {hostlink::kHinge, kUsagePageSensor, kUsageHingeAngle, 44}};
 
 const MotionSensor* motion_sensor_of(uint32_t page, uint32_t usage) {
   for (const auto& m : kMotionSensors)
@@ -2102,6 +2107,158 @@ const MotionSensor* motion_sensor_of(int node) {
   const Value* usage = g_nodes[node].props.get("PrimaryUsage");
   if (!page || !usage) return nullptr;
   return motion_sensor_of(static_cast<uint32_t>(page->num), static_cast<uint32_t>(usage->num));
+}
+
+// An iPhone Duo's hinge and pose. Ported from tiann/iDroid#2456 (by tiiime, GPL-3.0-or-later):
+// the events' layouts and what CoreMotion and SpringBoard take from them are that change's
+// findings. Here the hinge is shut until the host says otherwise (hostlink::kHinge).
+
+struct HidHingeAngleEventData {  // kIOHIDEventTypeHingeAngle's, 48 bytes (IOHIDEventCreateHingeAngleEvent)
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  double angle, mechanical_angle, velocity;  // degrees, degrees a second
+  uint8_t state, unused[7];
+};
+static_assert(sizeof(HidHingeAngleEventData) == 48);
+
+// The hinge's latest angle, for copyEvent of the angle service in any process (shared memory,
+// made before the first fork).
+struct LatestHinge {
+  shm::Lock lock;
+  bool have;
+  struct {
+    HidEventHeader h;
+    HidHingeAngleEventData e;
+    // The AOP's word on it, a child: a vendor-defined event of the motion page (usage 0x80)
+    // whose 21 bytes end in how far open the hinge is (0 shut, 1 flat) and a flag. CoreMotion
+    // takes the hinge's progress from it, and SpringBoard its pose's angle from the progress.
+    HidEventHeader child_h;
+    uint32_t size, type, options;
+    uint8_t depth, reserved[3];
+    uint16_t usage_page, usage;
+    uint32_t version, length;
+    uint8_t unknown[16];
+    float progress;
+    uint8_t flags;
+  } __attribute__((packed)) q;
+};
+LatestHinge* g_latest_hinge;
+
+// What the motion coprocessor works out of the hinge and gravity, as CoreMotion's device state
+// notifier copies it from the device state service (and SpringBoard's magic pose, which picks
+// the panel, is made of): a vendor-defined event of the motion page whose data is the report,
+// type 2 and seven bytes, CMDeviceStateEvent's properties A (the device orientation, 1
+// portrait), A0, A1 (the cover's and the inner panel's orientation), B (the hinge: 1 closed,
+// 2 partially open, 3 open flat), C (the tabletop pose: 0 none), D (stable: 1) and one unused.
+struct DeviceStateEvent {
+  HidEventHeader h;
+  uint32_t size, type, options;
+  uint8_t depth, reserved[3];
+  uint16_t usage_page, usage;
+  uint32_t version, length;
+  uint8_t report[8];
+} __attribute__((packed));
+
+struct LatestDeviceState {
+  shm::Lock lock;
+  bool have;
+  DeviceStateEvent q;
+};
+LatestDeviceState* g_latest_state;
+
+// What the device state says now: the hinge's state (0: not told yet) and the device's
+// orientation, the way up the phone is held (UIDeviceOrientation, 1 portrait to 4).
+uint8_t g_state_hinge, g_state_orientation = 1;
+
+// The service of a usage pair that is open in this process, or else its registry node's.
+HidService* hid_service_or_node(uint32_t page, uint32_t usage) {
+  if (HidService* d = hid_service_for(page, usage)) return d;
+  const int node = hid_node_of(page, usage);
+  return node >= 0 ? hid_service(node) : nullptr;
+}
+
+// Sends the device state: the device's orientation as all three of A, A0 and A1, and the
+// hinge's state.
+void send_device_state(uint64_t time_ns) {
+  HidService* d = hid_service_or_node(kUsagePageAppleVendorMotion, kUsageDeviceState);
+  if (!d) return;
+  DeviceStateEvent q{};
+  q.h.timestamp = mach_time_of(d->input_time, time_ns);
+  q.h.sender = g_nodes[d->node].id;
+  q.h.event_count = 1;
+  q.size = sizeof q - sizeof q.h;
+  q.type = 1;  // kIOHIDEventTypeVendorDefined
+  q.usage_page = kUsagePageAppleVendorMotion;
+  q.usage = kUsageDeviceState;
+  q.length = sizeof q.report;
+  const uint8_t o = g_state_orientation;
+  const uint8_t report[8] = {2, o, o, o, g_state_hinge, 0, 1, 0};
+  memcpy(q.report, report, sizeof report);
+  ILOG(kMissing, "device state: hinge %u, orientation %u", g_state_hinge, o);
+  if (g_latest_state) {
+    shm::Hold hold(g_latest_state->lock);
+    g_latest_state->q = q;
+    g_latest_state->have = true;
+  }
+  hid_enqueue(*d, &q, sizeof q);
+}
+
+// The hinge's state from its angle: shut below 30 degrees, flat from 150 on, as the panels
+// are used (the outer one shut, the inner one flat).
+void device_state_from_hinge(double degrees, uint64_t time_ns) {
+  g_state_hinge = degrees >= 150 ? 3 : degrees >= 30 ? 2 : 1;
+  // Each time, changed or not: the host says the angle again as iOS's readers come up.
+  send_device_state(time_ns);
+}
+
+// How far the hinge is open, in degrees (0 shut, 180 flat), as CoreMotion's angle notifier (in
+// SpringBoard) reads the angle service: a hinge angle event (type 44), the angle as both its
+// angle and its mechanical one, and how fast it moved since the last.
+void hinge_from_host(HidService& d, double degrees, uint64_t time_ns) {
+  static double last_degrees;
+  static uint64_t last_ns;
+  decltype(LatestHinge::q) q{};
+  q.h.timestamp = mach_time_of(d.input_time, time_ns);
+  q.h.sender = g_nodes[d.node].id;
+  q.h.event_count = 2;
+  q.e.size = sizeof q.e;
+  q.e.type = 44;  // kIOHIDEventTypeHingeAngle
+  // The phase, the options' top byte (IOHIDEventGetPhase): the notifier takes an event without
+  // one for invalid. Changed: the hinge moved (or is where it was told it is).
+  q.e.options = 2u << 24;
+  q.e.angle = q.e.mechanical_angle = degrees;
+  // Its state (the notifier takes none for no update of the pose's angle): 1, the angle known.
+  q.e.state = 1;
+  q.child_h = q.h;
+  q.child_h.event_count = 1;
+  q.size = sizeof q - offsetof(decltype(q), size);
+  q.type = 1;  // kIOHIDEventTypeVendorDefined
+  q.depth = 1;
+  q.usage_page = kUsagePageAppleVendorMotion;
+  q.usage = 0x80;
+  q.length = sizeof q.unknown + sizeof q.progress + sizeof q.flags;
+  q.progress = static_cast<float>(std::clamp(degrees / 180.0, 0.0, 1.0));
+  if (last_ns && time_ns > last_ns) q.e.velocity = (degrees - last_degrees) * 1e9 / (time_ns - last_ns);
+  ILOG(kMissing, "hinge: %.0f degrees", degrees);
+  last_degrees = degrees, last_ns = time_ns;
+  if (g_latest_hinge) {
+    shm::Hold hold(g_latest_hinge->lock);
+    g_latest_hinge->q = q;
+    g_latest_hinge->have = true;
+  }
+  hid_enqueue(d, &q, sizeof q);
+  device_state_from_hinge(degrees, time_ns);
+}
+
+// The hinge before the host has said where it is: shut. Called where the angle or the state
+// is first asked for.
+void hinge_default() {
+  if (!g_latest_hinge) return;
+  {
+    shm::Hold hold(g_latest_hinge->lock);
+    if (g_latest_hinge->have) return;
+  }
+  if (HidService* d = hid_service_or_node(kUsagePageSensor, kUsageHingeAngle)) hinge_from_host(*d, 0, now_ns());
 }
 
 // Properties the HID event system sets on a service (io_registry_entry_set_properties or
@@ -2340,6 +2497,12 @@ void input_from_host(const hostlink::Input& in) {
         const uint32_t orient = static_cast<uint32_t>(in.x);
         if (orient >= 1 && orient <= 6 && g_buttons) g_buttons->orientation.store(orient, std::memory_order_release);
         if (HidService* d = hid_service_for(m.page, m.usage)) orientation_from_host(*d, orient, in.time_ns);
+        return;
+      }
+      if (m.sensor == hostlink::kHinge) {
+        // Maybe before the event system opens the service: kept as the latest angle all the
+        // same, for the first copy of it.
+        if (HidService* d = hid_service_or_node(m.page, m.usage)) hinge_from_host(*d, in.x, in.time_ns);
         return;
       }
       HidService* d = hid_service_for(m.page, m.usage);
@@ -3048,7 +3211,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       g_conns.push_back({node, type});
       if (conforms(g_nodes[node], "IOHIDEventService") && type == kHidFastPathClientType) {
         const MotionSensor* m = motion_sensor_of(node);
-        if (!m || (m->sensor != hostlink::kDeviceMotion && m->sensor != hostlink::kNorthMotion)) {
+        if (!m || (m->sensor != hostlink::kDeviceMotion && m->sensor != hostlink::kNorthMotion &&
+                   m->sensor != hostlink::kHinge)) {
           out.ret = kIOReturnUnsupported;
           return true;
         }
@@ -3183,7 +3347,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // 0 opens, 1 closes, 2 copies the service's latest event into the mapping (u32 size,
         // the event), none when the host's sensor is not on (a quarter of a second old).
         if (selector > 2) { out.ret = kIOReturnUnsupported; return true; }
-        if (selector == 2 && cn.fast_path) {
+        if (const MotionSensor* fm = motion_sensor_of(cn.node);
+            selector == 2 && cn.fast_path && fm && fm->sensor == hostlink::kHinge) {
+          // The hinge's (CoreMotion's angle notifier): its latest angle, however old (it is
+          // sent as it changes).
+          hinge_default();
+          shm::Hold hold(g_latest_hinge->lock);
+          if (g_latest_hinge->have) {
+            memcpy(cn.fast_path + 1, &g_latest_hinge->q, sizeof g_latest_hinge->q);
+            __atomic_store_n(cn.fast_path, static_cast<uint32_t>(sizeof g_latest_hinge->q), __ATOMIC_RELEASE);
+          } else {
+            __atomic_store_n(cn.fast_path, 0u, __ATOMIC_RELEASE);
+          }
+        } else if (selector == 2 && cn.fast_path) {
           const MotionSensor* m = motion_sensor_of(cn.node);
           const bool north = m && m->sensor == hostlink::kNorthMotion;
           shm::Hold hold(g_latest_motion->lock);
@@ -3398,7 +3574,33 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // tiann/iDroid f2adafd, by tqmane.)
         const Value* cpage = g_nodes[cn.node].props.get("PrimaryUsagePage");
         const Value* cusage = g_nodes[cn.node].props.get("PrimaryUsage");
-        if (selector == 2 && cpage && cpage->num == kUsagePageSensor && cusage &&
+        const bool angle = cpage && cpage->num == kUsagePageSensor && cusage && cusage->num == kUsageHingeAngle;
+        const bool state = cpage && cpage->num == kUsagePageAppleVendorMotion && cusage && cusage->num == kUsageDeviceState;
+        if (selector == 2 && (angle || state)) {
+          // The angle service's copyEvent: the hinge's latest angle; the device state's, its
+          // latest state.
+          hinge_default();
+          uint8_t q[std::max(sizeof(LatestHinge::q), sizeof(DeviceStateEvent))];
+          size_t qsize = 0;
+          if (angle && g_latest_hinge) {
+            shm::Hold hold(g_latest_hinge->lock);
+            if (g_latest_hinge->have) memcpy(q, &g_latest_hinge->q, qsize = sizeof g_latest_hinge->q);
+          } else if (state && g_latest_state) {
+            shm::Hold hold(g_latest_state->lock);
+            if (g_latest_state->have) memcpy(q, &g_latest_state->q, qsize = sizeof g_latest_state->q);
+          }
+          if (!qsize) { out.ret = kIOReturnNotFound; return true; }
+          if (ool_addr && ool_out) {
+            if (ool_out < qsize || !vm::range_in_guest(ool_addr, qsize)) { out.ret = kIOReturnBadArgument; return true; }
+            memcpy(reinterpret_cast<void*>(ool_addr), q, qsize);
+            ool_written = qsize;
+            inband_out = 0;
+          } else {
+            if (inband_out < qsize) { out.ret = kIOReturnBadArgument; return true; }
+            inband_out = static_cast<uint32_t>(qsize);
+            memcpy(obytes.data(), q, qsize);
+          }
+        } else if (selector == 2 && cpage && cpage->num == kUsagePageSensor && cusage &&
             cusage->num == kUsageDeviceOrientation && !scalars.empty() && scalars[0] == 10) {
           struct {
             HidEventHeader h;
@@ -3485,6 +3687,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
   (void)kIOReturnNoDevice;
 }
 
-void init() { g_latest_motion = shm::make<LatestMotion>(); }
+void init() {
+  g_latest_motion = shm::make<LatestMotion>();
+  g_latest_hinge = shm::make<LatestHinge>();
+  g_latest_state = shm::make<LatestDeviceState>();
+}
 
 }  // namespace idroid::iokit

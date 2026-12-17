@@ -521,6 +521,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
 	if !watch {
 		services = append(services, motionServices(id)...)
+		if cstr(m) == duoDevice {
+			services = append(services, hingeServices(id)...)
+		}
 		if !pad {
 			services = append(services, ringerService(id))
 		}
@@ -744,6 +747,19 @@ func motionServices(id *ids) []*regNode {
 		hidService(id, "orientation", "Device Orientation", 0x20, 0x8A, nil)}
 }
 
+// An iPhone Duo's hinge (ported from tiann/iDroid#2456, by tiiime): the angle service, the
+// sensor page's hinge angle (0xE4), whose hinge angle events CoreMotion's angle notifier (in
+// SpringBoard) copies and is sent, opened by IOHIDLib's plug-in as device motion's is; and
+// what the coprocessor works out of it and gravity, the device state (the motion page's
+// 0x1D), from which SpringBoard's pose, and with it the panel in use, comes. The kernel has
+// the hinge shut until the host says otherwise.
+func hingeServices(id *ids) []*regNode {
+	return []*regNode{
+		hidService(id, "angle", "Angle", 0x20, 0xE4, vDict{
+			{"IOCFPlugInTypes", vDict{{"0B842ADD-C395-4352-95F6-6585EB515623", vStr("IOHIDFamily.kext/PlugIns/IOHIDLib.plugin")}}}}),
+		hidService(id, "devicestate", "Device State", 0xFF0C, 0x1D, nil)}
+}
+
 // The ring/silent switch: a telephony device whose Ringer key (0x2E) is down at ring. At start
 // backboardd asks the built-in telephony device for the key, and without one it takes the
 // switch for at silent: the ringer's HUD showed silent mode, on every boot. The kernel
@@ -855,7 +871,7 @@ const registryVersion = "7\n"
 
 // The same for the x1 generation's trees (the iPhone Duo's, which was the first: its roots
 // carry this stamp, and the phones of its year).
-const x1RegistryVersion = "duo-1\n"
+const x1RegistryVersion = "duo-2\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
