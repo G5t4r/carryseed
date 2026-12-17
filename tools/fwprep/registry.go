@@ -470,7 +470,8 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// with firmware and calibration that are not here; a touch screen that reports
 	// finished digitizer events is what the host's touches amount to. Buttons: the side
 	// and volume buttons, keys of the consumer page.
-	services = append(services, hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}}))
+	touch := hidService(id, "touchscreen", "Touchscreen", 0x0D, 0x04, vDict{{"DisplayIntegrated", vBool(true)}})
+	services = append(services, touch)
 	services = append(services, hidService(id, "buttons", "Buttons", 0x0C, 0x01, nil))
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
 	if !watch {
@@ -522,6 +523,12 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
 	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
 	if disp0 := find(tree, "disp0"); disp0 != nil {
+		// V68AP has separate sensors for disp0 and dispsec. Only expose the
+		// one wired to our framebuffer. The primary ALS identifies its HID
+		// LocationID (CoreBrightness CBALSNode and CBDigitizerNode).
+		if find(tree, "multi-touch2") != nil {
+			bindMainTouch(touch, disp0, find(tree, "multi-touch"), find(tree, "als"))
+		}
 		disp0.children = append(disp0.children, &regNode{name: "disp0", class: "IOMobileFramebufferShim",
 			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
 			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
@@ -617,6 +624,29 @@ func batteryService(id *ids) *regNode {
 				{"Voltage", vNum(0)}, {"CycleCount", vNum(0)}}},
 			// Stable synthetic serial: Android's gauge does not report a battery serial.
 			{"Serial", vStr("IDROIDBATTERY001")}}, id)
+}
+
+func bindMainTouch(touch, display, sensor, als *regNode) {
+	if sensor == nil {
+		return
+	}
+	data := func(n *regNode, key string) vData {
+		v, _ := n.props.get(key)
+		b, _ := v.(vData)
+		return b
+	}
+	link := data(sensor, "service-display")
+	if len(link) != 4 || le.Uint32(link) == 0 || !bytes.Equal(link, data(display, "AAPL,phandle")) {
+		return
+	}
+	// BKIOHIDService reads displayUUID. BKHIDDirectTouchEventProcessor
+	// maps BKSDisplayUUIDMainKey to BKSHIDEventDisplay.builtinDisplay.
+	touch.props.set("displayUUID", vStr("<main>"))
+	if als != nil {
+		if loc := data(als, "digitizer-location-id"); len(loc) == 4 {
+			touch.props.set("LocationID", vNum(le.Uint32(loc)))
+		}
+	}
 }
 
 // ---- OSSerializeBinary ----
@@ -770,6 +800,8 @@ func makeRegistry(devicetree, out string, camera bool) error {
 // next boot (refreshRegistry).
 const registryVersion = "7\n"
 
+const duoRegistryVersion = "duo-1\n"
+
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
 // where an older fwprep installed them).
@@ -783,7 +815,9 @@ const padRegistryVersion = "1\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
-	if m, _ := dt.prop("model"); strings.HasPrefix(cstr(m), "Watch") {
+	if m, _ := dt.prop("model"); cstr(m) == duoDevice {
+		return duoRegistryVersion
+	} else if strings.HasPrefix(cstr(m), "Watch") {
 		return watchRegistryVersion
 	} else if strings.HasPrefix(cstr(m), "Mac") {
 		return macRegistryVersion

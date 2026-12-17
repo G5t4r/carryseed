@@ -276,6 +276,50 @@ func TestFuseStateIsThePhonesAlone(t *testing.T) {
 	}
 }
 
+func TestMainTouchBinding(t *testing.T) {
+	node := func(name, key string, num uint32) *dtNode {
+		return &dtNode{props: []dtProp{{name: "name", value: []byte(name)}, {name: key, value: u32(num)}}}
+	}
+	for _, tc := range []struct {
+		model string
+		link  uint32
+		bound bool
+	}{
+		{duoDevice, 17, true},
+		{duoDevice, 23, false},
+		{phoneDevice, 17, false},
+	} {
+		dt := &dtNode{props: []dtProp{{name: "model", value: []byte(tc.model)}},
+			children: []*dtNode{node("disp0", "AAPL,phandle", 17), node("multi-touch", "service-display", tc.link)}}
+		if tc.model == duoDevice {
+			dt.children = append(dt.children, node("dispsec", "AAPL,phandle", 23),
+				node("multi-touch2", "service-display", 23), node("als2a", "digitizer-location-id", 75),
+				node("als", "digitizer-location-id", 74))
+		}
+		if (stampFor(dt) == registryVersion) != (tc.model == phoneDevice) {
+			t.Errorf("%s: unexpected registry stamp %q", tc.model, stampFor(dt))
+		}
+		var touches []vDict
+		for _, service := range buildRegistry(dt, false).children[0].children {
+			if service.name == "touchscreen" {
+				touches = append(touches, service.props)
+			}
+		}
+		if len(touches) != 1 {
+			t.Fatalf("%s: got %d touchscreens", tc.model, len(touches))
+		}
+		uuid, _ := touches[0].get("displayUUID")
+		loc, _ := touches[0].get("LocationID")
+		if tc.bound {
+			if uuid != vStr("<main>") || loc != vNum(74) {
+				t.Errorf("main touchscreen: displayUUID=%v LocationID=%v", uuid, loc)
+			}
+		} else if uuid != nil || loc != vNum(0) {
+			t.Errorf("%s: unexpected binding displayUUID=%v LocationID=%v", tc.model, uuid, loc)
+		}
+	}
+}
+
 // The motion sensors' services are the phone's: nothing feeds a watch's.
 func TestMotionServicesAreThePhonesAlone(t *testing.T) {
 	tree := func(model string) *dtNode {

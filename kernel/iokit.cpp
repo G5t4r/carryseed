@@ -1657,8 +1657,8 @@ void touches_note(uint64_t arrived, uint64_t stamped) {
 // IOSharedDataQueue::enqueue. Lock held. Nothing before the client has given its port: the
 // reader is only told when the queue goes from empty to not, so an event queued before then
 // would leave every later one unread.
-void hid_enqueue(HidService& d, const void* data, uint32_t size) {
-  if (!d.queue || !d.notify_port) return;
+bool hid_enqueue(HidService& d, const void* data, uint32_t size) {
+  if (!d.queue || !d.notify_port) return false;
   uint32_t head = __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE);
   uint32_t tail = __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE);
   uint8_t* entries = reinterpret_cast<uint8_t*>(d.queue + 3);
@@ -1674,14 +1674,14 @@ void hid_enqueue(HidService& d, const void* data, uint32_t size) {
       memcpy(entries + 4, data, size);
       new_tail = entry;
     } else {
-      return;  // full: the event is lost
+      return false;  // full: the event is lost
     }
   } else if (head - tail > entry) {
     memcpy(entries + tail, &size, 4);
     memcpy(entries + tail + 4, data, size);
     new_tail = tail + entry;
   } else {
-    return;
+    return false;
   }
   __atomic_store_n(&d.queue[2], new_tail, __ATOMIC_RELEASE);
   if (tail == __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE)) {
@@ -1689,6 +1689,7 @@ void hid_enqueue(HidService& d, const void* data, uint32_t size) {
     uint32_t msg[6] = {20 /*MAKE_SEND*/, 24, d.notify_port, 0, 0, 0};
     ipc::kernel_send(d.notify_port, 20, reinterpret_cast<const uint8_t*>(msg), sizeof msg);
   }
+  return true;
 }
 
 struct HidEventHeader {
@@ -1808,7 +1809,13 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   q[0].h = head;
   q[0].e = hand;
   for (uint32_t k = 0; k < n; ++k) q[k].h.event_count = n;
-  hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
+  bool queued = hid_enqueue(d, q, n * static_cast<uint32_t>(sizeof(Element)));
+  if (phase != 1 && log_on(Log::kTrap)) {
+    logf("HID touch sender=%#llx finger=%u phase=%u queued=%d port=%#x head=%u tail=%u",
+         static_cast<unsigned long long>(head.sender), finger, phase, queued, d.notify_port,
+         d.queue ? __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE) : 0,
+         d.queue ? __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE) : 0);
+  }
 }
 
 // A button is a key of the consumer page (0x30 power: the side button, 0xE9 and 0xEA
@@ -2296,6 +2303,8 @@ void input_from_host(const hostlink::Input& in) {
           g_trackpad.two_finger = false;
         }
       }
+    } else if (in.kind == hostlink::Input::kTouch && in.b != 1) {
+      ILOG(kTrap, "HID touch finger=%u phase=%u no open digitizer", in.a, in.b);
     }
   } else if (in.kind == hostlink::Input::kKey && in.a == (kUsagePageTelephony << 16 | kUsageRinger)) {
     // Only emit a HID transition when the switch actually moves: PanelLink sends the
