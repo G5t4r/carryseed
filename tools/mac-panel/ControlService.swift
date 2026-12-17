@@ -1,0 +1,986 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The device control service: what an agent (a program the user runs, through the `carryseed`
+// command beside this app and its MCP server, tools/mac-panel/cli) sees of a running device and
+// does to it. It is off until the user turns it on in Settings > Agents, seeing and acting each
+// with a switch of its own.
+//
+// It listens on a Unix socket only this user can open. A request is one line of JSON, an object
+// with "op" and the operation's values; the answer is one line of JSON with "ok", and "error"
+// where it is false.
+//
+// A device's screen comes over a panel connection of the service's own (kernel/hostlink.h), so
+// nothing changes for the window: pictures are asked for only while an agent works. Each
+// distinct picture has a number, its frame. An action may name the frame it was decided on:
+// where the screen around the target is no longer that frame's, the action is refused, so a
+// tap does not land on a page that has since turned. After an action the service waits until
+// the screen stands still and says which frame is there then.
+//
+// Coordinates are pixels of the picture `screen` returns: the device's screen as the window
+// shows it (turned as the device is), scaled so its longer side is at most `longSide`.
+
+import AppKit
+import Vision
+
+/// What the service needs to know of a device, read on the main thread.
+struct ControlDevice {
+    let id: String
+    let name: String
+    let model: String
+    let system: String
+    let family: String
+    let state: String
+    let panelPort: UInt16?  // while iOS runs
+    let web: URL?
+    let turn: Int
+    let front: Bool
+}
+
+@MainActor
+protocol ControlHost: AnyObject {
+    func controlDevices() -> [ControlDevice]
+    /// Turns a device: 0 portrait, 1 a quarter left, -1 a quarter right. false: it does not turn.
+    func controlTurn(_ id: String, to turn: Int) -> Bool
+}
+
+private let frameWord: UInt32 = 0x42464449     // IDFB
+private let powerWord: UInt32 = 0x57504449     // IDPW
+private let touchWord: UInt32 = 0x43544449     // IDTC
+private let keyWord: UInt32 = 0x594b4449       // IDKY
+private let picturesWord: UInt32 = 0x504E4449  // IDNP
+
+private struct ControlError: Error { let message: String }
+
+/// The service's own panel connection to one device.
+private final class ControlLink: @unchecked Sendable {
+    struct Frame {
+        let id: Int
+        let image: CGImage
+        let thumb: [UInt8]  // gray, thumbSide wide, for telling whether a part of the screen changed
+        let thumbHeight: Int
+    }
+    static let thumbWidth = 96
+
+    let port: UInt16
+    private let cond = NSCondition()
+    private var fd: Int32 = -1
+    private var closed = false
+    private var pictures = false  // the link was asked for every picture
+    private var awaiting = false  // a picture asked for has not come yet
+    private var frame: Frame?
+    private var arrivals = 0      // pictures received, the same again included
+    private var lastArrival = 0.0
+    private var lastUse = 0.0
+    private var powered = true
+    private var counter = 0
+    private var bytes: Data?      // the current frame's pixels, to tell a repeat
+    private var thumbs: [Int: Frame] = [:]
+
+    init(port: UInt16) {
+        self.port = port
+        Thread.detachNewThread { [self] in
+            Thread.current.name = "mac-panel.control"
+            run()
+        }
+    }
+
+    func close() {
+        cond.lock()
+        closed = true
+        if fd >= 0 { shutdown(fd, SHUT_RDWR) }
+        cond.broadcast()
+        cond.unlock()
+    }
+
+    private func now() -> Double { ProcessInfo.processInfo.systemUptime }
+
+    private func run() {
+        while true {
+            cond.lock()
+            let done = closed
+            cond.unlock()
+            if done { return }
+            guard let socket = connectLoopback(port) else {
+                Thread.sleep(forTimeInterval: 0.5)
+                continue
+            }
+            cond.lock()
+            fd = socket
+            pictures = false
+            // A new connection takes every picture until told otherwise; say so at once.
+            _ = sendLocked(inputRecord(picturesWord, 1, 0, 0, 0))
+            cond.broadcast()
+            cond.unlock()
+            read(socket)
+            cond.lock()
+            fd = -1
+            pictures = false
+            awaiting = false
+            cond.broadcast()
+            cond.unlock()
+            Darwin.close(socket)
+        }
+    }
+
+    private func read(_ socket: Int32) {
+        var words = [UInt32](repeating: 0, count: 4)
+        while words.withUnsafeMutableBytes({ readExactly(socket, into: $0.baseAddress!, count: 16) }) {
+            switch UInt32(littleEndian: words[0]) {
+            case frameWord:
+                let width = Int(UInt32(littleEndian: words[1])), height = Int(UInt32(littleEndian: words[2]))
+                guard (1...16_384).contains(width), (1...16_384).contains(height),
+                      width * height <= 32 * 1024 * 1024 else { return }
+                var data = Data(count: width * height * 4)
+                guard data.withUnsafeMutableBytes({ readExactly(socket, into: $0.baseAddress!, count: $0.count) })
+                else { return }
+                take(data, width: width, height: height)
+            case powerWord:
+                cond.lock()
+                powered = UInt32(littleEndian: words[1]) != 0
+                cond.unlock()
+            default:
+                break  // every other record from the panel is its 16 bytes
+            }
+        }
+    }
+
+    private func take(_ data: Data, width: Int, height: Int) {
+        cond.lock()
+        let same = bytes == data && frame?.image.width == width
+        let wanted = pictures
+        cond.unlock()
+        var made: Frame?
+        if !same, wanted, let image = Self.image(data, width: width, height: height) {
+            let (thumb, thumbHeight) = Self.thumb(image)
+            cond.lock()
+            counter += 1
+            made = Frame(id: counter, image: image, thumb: thumb, thumbHeight: thumbHeight)
+            cond.unlock()
+        }
+        cond.lock()
+        if let made {
+            frame = made
+            bytes = data
+            thumbs[made.id] = made
+            thumbs = thumbs.filter { $0.key > made.id - 40 }
+        }
+        if wanted {
+            arrivals += 1
+            lastArrival = now()
+            awaiting = false
+        }
+        cond.broadcast()
+        cond.unlock()
+    }
+
+    private static func image(_ data: Data, width: Int, height: Int) -> CGImage? {
+        guard let provider = CGDataProvider(data: data as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let bitmap = CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue))
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                       space: space, bitmapInfo: bitmap, provider: provider, decode: nil,
+                       shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    private static func thumb(_ image: CGImage) -> ([UInt8], Int) {
+        let w = thumbWidth, h = max(1, image.height * w / image.width)
+        var pixels = [UInt8](repeating: 0, count: w * h)
+        pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                          bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+            context.interpolationQuality = .low
+            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        return (pixels, h)
+    }
+
+    // With the lock held.
+    private func sendLocked(_ packet: Data) -> Bool {
+        guard fd >= 0 else { return false }
+        return packet.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let sent = Darwin.send(fd, bytes.baseAddress! + offset, bytes.count - offset, 0)
+                if sent < 0 && errno == EINTR { continue }
+                guard sent > 0 else { return false }
+                offset += sent
+            }
+            return true
+        }
+    }
+
+    func send(_ packet: Data) -> Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        return sendLocked(packet)
+    }
+
+    // With the GPU drawing the screen, the panel reports a picture only once the screen has stood
+    // still a moment (kernel/iokit.cpp, show_swaps), or when a client asks for the one there now.
+
+    /// Pictures come while an agent works, and stop a few seconds after it last asked. This asks
+    /// for the picture on the screen now, which comes even where it is the one sent last.
+    private func askLocked() -> Bool {
+        lastUse = now()
+        let deadline = Date().addingTimeInterval(3)
+        while fd < 0 && !closed { if !cond.wait(until: deadline) { return false } }
+        guard fd >= 0 else { return false }
+        awaiting = true
+        guard sendLocked(inputRecord(picturesWord, 0, 0, 0, 0)) else { return false }
+        if !pictures {
+            pictures = true
+            scheduleSleep()
+        }
+        return true
+    }
+
+    private func scheduleSleep() {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
+            cond.lock()
+            if pictures, now() - lastUse > 6 {
+                pictures = false
+                awaiting = false
+                _ = sendLocked(inputRecord(picturesWord, 1, 0, 0, 0))
+                cond.unlock()
+            } else if pictures {
+                cond.unlock()
+                scheduleSleep()
+            } else {
+                cond.unlock()
+            }
+        }
+    }
+
+    // With the lock held: the picture asked for, once it has come.
+    private func awaitLocked() -> Frame? {
+        let deadline = Date().addingTimeInterval(3)
+        while awaiting && fd >= 0 && !closed { if !cond.wait(until: deadline) { break } }
+        return frame
+    }
+
+    /// The picture on the screen now. nil: no connection, or no picture yet.
+    func current() -> Frame? {
+        cond.lock()
+        defer { cond.unlock() }
+        guard askLocked() else { return nil }
+        return awaitLocked()
+    }
+
+    /// Pictures an action's effects will be told by: call before acting.
+    func watch() -> Int {
+        cond.lock()
+        defer { cond.unlock() }
+        lastUse = now()
+        return arrivals
+    }
+
+    var dark: Bool {
+        cond.lock()
+        defer { cond.unlock() }
+        return !powered
+    }
+
+    /// After an action (`since`: watch() from before it): waits for the screen to change and
+    /// stand still, then gives the picture there. A first picture is given `first` seconds to
+    /// come (nothing changed otherwise), each one after it `quiet` more for another, `limit` in
+    /// all. false: the screen was still changing at the limit.
+    func settle(since: Int, first: Double = 1.2, quiet: Double = 0.5, limit: Double = 6) -> (Frame?, Bool) {
+        cond.lock()
+        defer { cond.unlock() }
+        let start = now()
+        var still = true
+        while fd >= 0 && !closed {
+            lastUse = now()
+            let t = now()
+            if arrivals == since {
+                if t - start >= first { break }
+            } else if t - lastArrival >= quiet {
+                break
+            }
+            if t - start >= limit { still = false; break }
+            _ = cond.wait(until: Date().addingTimeInterval(0.05))
+        }
+        // What is there now, whether or not a picture was reported: a screen that never stands
+        // still (a video) reports none.
+        guard askLocked() else { return (frame, false) }
+        return (awaitLocked(), still)
+    }
+
+    func remembered(_ id: Int) -> Frame? {
+        cond.lock()
+        defer { cond.unlock() }
+        return thumbs[id]
+    }
+}
+
+/// How far the screen around a point (0...1 of the panel) differs between two frames: the mean
+/// difference of gray levels, 0...255.
+private func difference(_ a: ControlLink.Frame, _ b: ControlLink.Frame, x: Double, y: Double) -> Double {
+    guard a.thumbHeight == b.thumbHeight else { return 255 }
+    let w = ControlLink.thumbWidth, h = a.thumbHeight
+    let reach = 7  // about 7% of the width each way
+    let cx = Int(x * Double(w - 1)), cy = Int(y * Double(h - 1))
+    var sum = 0, count = 0
+    for py in max(0, cy - reach)...min(h - 1, cy + reach) {
+        for px in max(0, cx - reach)...min(w - 1, cx + reach) {
+            sum += abs(Int(a.thumb[py * w + px]) - Int(b.thumb[py * w + px]))
+            count += 1
+        }
+    }
+    return count == 0 ? 0 : Double(sum) / Double(count)
+}
+
+/// Whether two frames differ in more than a detail (a clock's second hand, a blinking cursor):
+/// some cell of the screen, a sixteenth of its width across, differs by a visible amount.
+private func differ(_ a: ControlLink.Frame, _ b: ControlLink.Frame) -> Bool {
+    guard a.id != b.id else { return false }
+    guard a.thumbHeight == b.thumbHeight else { return true }
+    let w = ControlLink.thumbWidth, h = a.thumbHeight, cell = 6
+    for top in stride(from: 0, to: h, by: cell) {
+        for left in stride(from: 0, to: w, by: cell) {
+            var sum = 0, count = 0
+            for y in top..<min(h, top + cell) {
+                for x in left..<min(w, left + cell) {
+                    sum += abs(Int(a.thumb[y * w + x]) - Int(b.thumb[y * w + x]))
+                    count += 1
+                }
+            }
+            if sum > 10 * count { return true }
+        }
+    }
+    return false
+}
+
+final class ControlService: @unchecked Sendable {
+    static let enabledKey = "AgentAccess"   // agents may see devices' screens
+    static let actionsKey = "AgentControl"  // and act on them
+    static let longSide = 1568.0
+    static let shared = ControlService()
+
+    /// Where the socket is: CARRYSEED_CONTROL_SOCKET, else in Application Support. The `carryseed`
+    /// command looks in the same places.
+    static var socketPath: String {
+        if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
+        return URL.applicationSupportDirectory.appendingPathComponent("Carryseed/control.sock").path
+    }
+
+    // CARRYSEED_AGENT=see or =control turns the service on for one run (scripts and tests).
+    private static let forced = ProcessInfo.processInfo.environment["CARRYSEED_AGENT"]
+    static var enabled: Bool { forced == "see" || forced == "control" || UserDefaults.standard.bool(forKey: enabledKey) }
+    static var actions: Bool {
+        forced == "control" || (forced == nil && enabled && UserDefaults.standard.bool(forKey: actionsKey))
+    }
+
+    private weak var host: ControlHost?
+    private let lock = NSLock()
+    private var listener: Int32 = -1
+    private var links: [String: ControlLink] = [:]
+    private var texts: [String: (frame: Int, turn: Int, items: [TextItem])] = [:]
+    private let acting = NSLock()  // one action at a time, across agents
+    private var failure: String?
+
+    struct TextItem {
+        let text: String
+        let box: CGRect  // 0...1 of the turned picture, origin top left
+    }
+
+    /// nil while the service is on and listening; otherwise why not.
+    var status: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return listener >= 0 ? nil : (failure ?? "Off")
+    }
+
+    @MainActor
+    func attach(_ host: ControlHost) {
+        self.host = host
+        refresh()
+    }
+
+    /// Starts or stops listening, as the setting says.
+    func refresh() {
+        lock.lock()
+        let listening = listener >= 0
+        lock.unlock()
+        if Self.enabled && !listening { start() }
+        if !Self.enabled && listening { stop() }
+    }
+
+    private func start() {
+        let path = Self.socketPath
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            fail("The socket's path is too long: \(path)")
+            return
+        }
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
+                                                 withIntermediateDirectories: true)
+        // Another copy of the app may be serving it: leave that one alone.
+        if let other = connectUnix(path) {
+            close(other)
+            fail("Another copy of Carryseed is serving agents.")
+            return
+        }
+        unlink(path)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { fail("socket: \(String(cString: strerror(errno)))"); return }
+        let old = umask(0o177)  // the socket is the user's alone from the moment it exists
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
+            }
+        }
+        umask(old)
+        guard bound, listen(fd, 8) == 0 else {
+            fail("Cannot listen at \(path): \(String(cString: strerror(errno)))")
+            close(fd)
+            return
+        }
+        lock.lock()
+        listener = fd
+        failure = nil
+        lock.unlock()
+        prewarm()
+        Thread.detachNewThread { [self] in
+            Thread.current.name = "mac-panel.control.accept"
+            while true {
+                let client = accept(fd, nil, nil)
+                if client < 0 {
+                    if errno == EINTR { continue }
+                    return
+                }
+                // Only this user's programs (the socket's mode says so already).
+                var uid: uid_t = 0, gid: gid_t = 0
+                guard getpeereid(client, &uid, &gid) == 0, uid == getuid() else { close(client); continue }
+                var on: Int32 = 1
+                setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+                Thread.detachNewThread { [self] in serve(client) }
+            }
+        }
+    }
+
+    private func fail(_ message: String) {
+        lock.lock()
+        failure = message
+        lock.unlock()
+        fputs("Agents: \(message)\n", stderr)
+    }
+
+    private func stop() {
+        lock.lock()
+        let fd = listener
+        listener = -1
+        failure = nil
+        let old = links
+        links = [:]
+        texts = [:]
+        lock.unlock()
+        if fd >= 0 {
+            unlink(Self.socketPath)
+            shutdown(fd, SHUT_RDWR)
+            close(fd)
+        }
+        for link in old.values { link.close() }
+    }
+
+    /// At quit.
+    func shutdownService() { stop() }
+
+    // Vision loads its models at the first request, which takes tens of seconds: do that before
+    // an agent waits for it.
+    private func prewarm() {
+        DispatchQueue.global(qos: .utility).async {
+            // With text of two scripts in the picture, so the recognizers load and not only the detector.
+            let image = NSImage(size: NSSize(width: 600, height: 200), flipped: false) { rect in
+                NSColor.white.setFill()
+                rect.fill()
+                ("Settings General 12:30\n设置 通用 日本語" as NSString).draw(
+                    at: NSPoint(x: 20, y: 60), withAttributes: [.font: NSFont.systemFont(ofSize: 40), .foregroundColor: NSColor.black])
+                return true
+            }
+            guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+            _ = Self.recognize(picture)
+        }
+    }
+
+    private func serve(_ client: Int32) {
+        defer { close(client) }
+        var pending = Data()
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = recv(client, &buffer, buffer.count, 0)
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0 else { return }
+            pending.append(buffer, count: n)
+            guard pending.count < 1 << 20 else { return }
+            while let end = pending.firstIndex(of: 10) {
+                let line = pending.subdata(in: pending.startIndex..<end)
+                pending.removeSubrange(pending.startIndex...end)
+                var answer: [String: Any]
+                if let request = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] {
+                    do {
+                        answer = try handle(request)
+                        answer["ok"] = true
+                    } catch let error as ControlError {
+                        answer = ["ok": false, "error": error.message]
+                    } catch {
+                        answer = ["ok": false, "error": "\(error)"]
+                    }
+                } else {
+                    answer = ["ok": false, "error": "A request is one line of JSON, an object."]
+                }
+                guard var out = try? JSONSerialization.data(withJSONObject: answer) else { return }
+                out.append(10)
+                let sent = out.withUnsafeBytes { bytes -> Bool in
+                    var offset = 0
+                    while offset < bytes.count {
+                        let s = Darwin.send(client, bytes.baseAddress! + offset, bytes.count - offset, 0)
+                        if s < 0 && errno == EINTR { continue }
+                        guard s > 0 else { return false }
+                        offset += s
+                    }
+                    return true
+                }
+                if !sent { return }
+            }
+        }
+    }
+
+    private func devices() -> [ControlDevice] {
+        DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlDevices() ?? [] } }
+    }
+
+    /// The device a request means: by "device" (its id, or its name), else the one whose window
+    /// is in front, else the only one running.
+    private func device(_ request: [String: Any]) throws -> ControlDevice {
+        let all = devices()
+        if let wanted = request["device"] as? String, !wanted.isEmpty {
+            let named = all.filter { $0.id == wanted }
+            let matches = named.isEmpty ? all.filter { $0.name.caseInsensitiveCompare(wanted) == .orderedSame } : named
+            guard let found = matches.first else { throw ControlError(message: "No device \"\(wanted)\". `devices` lists them.") }
+            guard matches.count == 1 else { throw ControlError(message: "Several devices are named \"\(wanted)\": give the id.") }
+            return found
+        }
+        let running = all.filter { $0.panelPort != nil }
+        if let front = running.first(where: { $0.front }) { return front }
+        guard let only = running.first else {
+            throw ControlError(message: "No device is running. Start one in Carryseed; `devices` lists them.")
+        }
+        guard running.count == 1 else {
+            throw ControlError(message: "Several devices are running: say which with \"device\" (`devices` lists them).")
+        }
+        return only
+    }
+
+    private func link(_ device: ControlDevice) throws -> ControlLink {
+        guard let port = device.panelPort else {
+            throw ControlError(message: "\(device.name) is not running (\(device.state)). Start it in Carryseed.")
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if let link = links[device.id], link.port == port { return link }
+        links[device.id]?.close()
+        let link = ControlLink(port: port)
+        links[device.id] = link
+        return link
+    }
+
+    private func frame(_ device: ControlDevice) throws -> ControlLink.Frame {
+        let link = try link(device)
+        guard let frame = link.current() else {
+            throw ControlError(message: "\(device.name) shows no picture yet: iOS may still be starting.")
+        }
+        return frame
+    }
+
+    private func handle(_ request: [String: Any]) throws -> [String: Any] {
+        guard Self.enabled else { throw ControlError(message: "Agents are off in Carryseed's Settings > Agents.") }
+        guard let op = request["op"] as? String else { throw ControlError(message: "No \"op\".") }
+        switch op {
+        case "devices":
+            return ["devices": devices().map { d -> [String: Any] in
+                ["id": d.id, "name": d.name, "model": d.model, "system": d.system, "family": d.family,
+                 "state": d.state, "running": d.panelPort != nil, "front": d.front]
+            }, "actions": Self.actions]
+        case "screen": return try screen(request)
+        case "apps": return try apps(request)
+        case "wait": return try wait(request)
+        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate":
+            guard Self.actions else {
+                throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
+            }
+            acting.lock()
+            defer { acting.unlock() }
+            let answer = try act(op, request)
+            log(op, request, answer)
+            return answer
+        default:
+            throw ControlError(message: "Unknown op \"\(op)\".")
+        }
+    }
+
+    // MARK: Seeing
+
+    private static func turned(_ image: CGImage, turn: Int, scale: Double) -> CGImage? {
+        let sideways = turn != 0
+        let w = Int((Double(sideways ? image.height : image.width) * scale).rounded())
+        let h = Int((Double(sideways ? image.width : image.height) * scale).rounded())
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        // Turned left, the picture's top goes to the left: counterclockwise (as the window shows it).
+        context.translateBy(x: CGFloat(w) / 2, y: CGFloat(h) / 2)
+        context.rotate(by: CGFloat(turn) * .pi / 2)
+        let dw = CGFloat(image.width) * scale, dh = CGFloat(image.height) * scale
+        context.draw(image, in: CGRect(x: -dw / 2, y: -dh / 2, width: dw, height: dh))
+        return context.makeImage()
+    }
+
+    /// The size of the picture `screen` gives for a frame, which coordinates are in.
+    private static func shown(_ frame: ControlLink.Frame, turn: Int) -> (width: Int, height: Int, scale: Double) {
+        let scale = min(1, longSide / Double(max(frame.image.width, frame.image.height)))
+        let w = Int((Double(frame.image.width) * scale).rounded()), h = Int((Double(frame.image.height) * scale).rounded())
+        return turn == 0 ? (w, h, scale) : (h, w, scale)
+    }
+
+    private static func recognize(_ image: CGImage) -> [TextItem] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.automaticallyDetectsLanguage = true
+        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return [] }
+        return (request.results ?? []).compactMap { observation in
+            guard let best = observation.topCandidates(1).first else { return nil }
+            let b = observation.boundingBox
+            return TextItem(text: best.string, box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
+        }.sorted { ($0.box.minY, $0.box.minX) < ($1.box.minY, $1.box.minX) }
+    }
+
+    /// The text on a frame, read once a frame.
+    private func text(_ device: ControlDevice, _ frame: ControlLink.Frame) -> [TextItem] {
+        lock.lock()
+        if let known = texts[device.id], known.frame == frame.id, known.turn == device.turn {
+            lock.unlock()
+            return known.items
+        }
+        lock.unlock()
+        let upright = Self.turned(frame.image, turn: device.turn, scale: 1) ?? frame.image
+        let items = Self.recognize(upright)
+        lock.lock()
+        texts[device.id] = (frame.id, device.turn, items)
+        lock.unlock()
+        return items
+    }
+
+    private func describe(_ items: [TextItem], _ size: (width: Int, height: Int, scale: Double)) -> [[String: Any]] {
+        items.map { item in
+            ["text": item.text,
+             "x": Int((item.box.midX * Double(size.width)).rounded()),
+             "y": Int((item.box.midY * Double(size.height)).rounded()),
+             "w": Int((item.box.width * Double(size.width)).rounded()),
+             "h": Int((item.box.height * Double(size.height)).rounded())]
+        }
+    }
+
+    private func screen(_ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        let frame = try frame(device)
+        let size = Self.shown(frame, turn: device.turn)
+        var answer: [String: Any] = ["device": device.id, "name": device.name, "frame": frame.id,
+                                     "width": size.width, "height": size.height]
+        if try link(device).dark { answer["dark"] = true }
+        if request["text"] as? Bool ?? true { answer["texts"] = describe(text(device, frame), size) }
+        if request["image"] as? Bool ?? true {
+            guard let picture = Self.turned(frame.image, turn: device.turn, scale: size.scale),
+                  let data = NSBitmapImageRep(cgImage: picture)
+                      .representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else {
+                throw ControlError(message: "Cannot make the picture.")
+            }
+            answer["image"] = data.base64EncodedString()
+            answer["mime"] = "image/jpeg"
+        }
+        return answer
+    }
+
+    private func fetch(_ device: ControlDevice, _ path: String, post: [String: Any]? = nil) throws -> [String: Any] {
+        guard let base = device.web else { throw ControlError(message: "\(device.name) is not running.") }
+        var request = URLRequest(url: base.appendingPathComponent(path))
+        request.timeoutInterval = 15
+        if let post {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: post)
+        }
+        let done = DispatchSemaphore(value: 0)
+        final class Box: @unchecked Sendable { var data: Data?; var status = 0 }
+        let box = Box()
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            box.data = data
+            box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            done.signal()
+        }.resume()
+        done.wait()
+        guard (200..<300).contains(box.status) else {
+            let said = box.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            throw ControlError(message: box.status == 0 ? "\(device.name) does not answer." : "Refused (\(box.status)). \(said.prefix(200))")
+        }
+        return (box.data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
+    }
+
+    private func apps(_ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        let listed = try fetch(device, "api/tweak-apps")["apps"] as? [[String: Any]] ?? []
+        let apps = listed.compactMap { app -> [String: Any]? in
+            guard let bundle = app["bundle"] as? String, bundle != "com.apple.springboard" else { return nil }
+            return ["bundle": bundle, "name": app["name"] as? String ?? bundle, "kind": app["kind"] as? String ?? ""]
+        }
+        return ["device": device.id, "apps": apps]
+    }
+
+    private func matches(_ items: [TextItem], _ wanted: String) -> [TextItem] {
+        func plain(_ s: String) -> String {
+            s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let w = plain(wanted)
+        guard !w.isEmpty else { return [] }
+        let exact = items.filter { plain($0.text) == w }
+        return exact.isEmpty ? items.filter { plain($0.text).contains(w) } : exact
+    }
+
+    private func wait(_ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        guard let wanted = request["text"] as? String, !wanted.isEmpty else { throw ControlError(message: "`wait` needs \"text\".") }
+        let gone = request["gone"] as? Bool ?? false
+        let limit = min(60, max(0.5, (request["timeout"] as? NSNumber)?.doubleValue ?? 10))
+        let start = ProcessInfo.processInfo.systemUptime
+        var seen = -1
+        while true {
+            let frame = try frame(device)
+            if frame.id != seen {
+                seen = frame.id
+                let found = matches(text(device, frame), wanted)
+                if found.isEmpty == gone {
+                    let size = Self.shown(frame, turn: device.turn)
+                    return ["device": device.id, "frame": frame.id, "found": !gone, "texts": describe(found, size)]
+                }
+            }
+            if ProcessInfo.processInfo.systemUptime - start > limit {
+                throw ControlError(message: gone ? "\"\(wanted)\" is still on the screen after \(Int(limit)) s."
+                                                 : "\"\(wanted)\" did not appear within \(Int(limit)) s.")
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+    }
+
+    // MARK: Acting
+
+    /// A point of the shown picture (pixels) on the panel (0...1).
+    private func panelPoint(_ x: Double, _ y: Double, _ size: (width: Int, height: Int, scale: Double), turn: Int) throws -> CGPoint {
+        guard x >= 0, y >= 0, x <= Double(size.width), y <= Double(size.height) else {
+            throw ControlError(message: "(\(Int(x)), \(Int(y))) is outside the screen, which is \(size.width) by \(size.height).")
+        }
+        let p = CGPoint(x: x / Double(size.width), y: y / Double(size.height))
+        switch turn {
+        case 1: return CGPoint(x: 1 - p.y, y: p.x)
+        case -1: return CGPoint(x: p.y, y: 1 - p.x)
+        default: return p
+        }
+    }
+
+    private func number(_ request: [String: Any], _ key: String) -> Double? {
+        (request[key] as? NSNumber)?.doubleValue ?? (request[key] as? String).flatMap(Double.init)
+    }
+
+    private func touch(_ link: ControlLink, _ phase: UInt32, _ p: CGPoint) throws {
+        guard link.send(inputRecord(touchWord, 1, phase, Float(p.x).bitPattern, Float(p.y).bitPattern)) else {
+            throw ControlError(message: "The device's panel is not connected.")
+        }
+    }
+
+    private func key(_ link: ControlLink, page: UInt32, usage: UInt32, down: Bool) throws {
+        guard link.send(inputRecord(keyWord, page, usage, down ? 1 : 0, 0)) else {
+            throw ControlError(message: "The device's panel is not connected.")
+        }
+    }
+
+    // The device's buttons (HID consumer page) and the keys of a keyboard connected to it.
+    private static let keys: [String: (UInt32, UInt32)] = [
+        "home": (0x0C, 0x40), "lock": (0x0C, 0x30), "volume_up": (0x0C, 0xE9), "volume_down": (0x0C, 0xEA),
+        "return": (7, 0x28), "escape": (7, 0x29), "delete": (7, 0x2A), "tab": (7, 0x2B), "space": (7, 0x2C),
+        "right": (7, 0x4F), "left": (7, 0x50), "down": (7, 0x51), "up": (7, 0x52),
+        "next_keyboard": (7, 0x2C),
+    ]
+
+    // A US keyboard: the key (HID keyboard page) of each character, and whether with Shift.
+    private static let characters: [Character: (UInt32, Bool)] = {
+        var map: [Character: (UInt32, Bool)] = [:]
+        for (i, c) in "abcdefghijklmnopqrstuvwxyz".enumerated() {
+            map[c] = (UInt32(4 + i), false)
+            map[Character(c.uppercased())] = (UInt32(4 + i), true)
+        }
+        for (i, c) in "1234567890".enumerated() { map[c] = (UInt32(0x1E + i), false) }
+        for (i, c) in "!@#$%^&*()".enumerated() { map[c] = (UInt32(0x1E + i), true) }
+        let plain: [(Character, Character, UInt32)] = [
+            ("-", "_", 0x2D), ("=", "+", 0x2E), ("[", "{", 0x2F), ("]", "}", 0x30), ("\\", "|", 0x31),
+            (";", ":", 0x33), ("'", "\"", 0x34), ("`", "~", 0x35), (",", "<", 0x36), (".", ">", 0x37), ("/", "?", 0x38),
+        ]
+        for (low, high, usage) in plain {
+            map[low] = (usage, false)
+            map[high] = (usage, true)
+        }
+        map[" "] = (0x2C, false)
+        map["\n"] = (0x28, false)
+        map["\t"] = (0x2B, false)
+        return map
+    }()
+
+    private func act(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        let link = try link(device)
+        let before = try frame(device)
+        let size = Self.shown(before, turn: device.turn)
+        var answer: [String: Any] = ["device": device.id]
+
+        // Where an action that points at the screen points, and that the screen there is still
+        // what the agent decided on.
+        func target() throws -> CGPoint {
+            var x = number(request, "x"), y = number(request, "y")
+            if let wanted = request["text"] as? String, !wanted.isEmpty, op != "type" {
+                let found = matches(text(device, before), wanted)
+                guard !found.isEmpty else {
+                    throw ControlError(message: "No text \"\(wanted)\" on the screen (frame \(before.id)). Look again with `screen`.")
+                }
+                let index = Int(number(request, "index") ?? 0)
+                guard found.count == 1 || request["index"] != nil else {
+                    let places = describe(found, size).map { "\"\($0["text"]!)\" at (\($0["x"]!), \($0["y"]!))" }
+                    throw ControlError(message: "\"\(wanted)\" is on the screen \(found.count) times: \(places.joined(separator: ", ")). Give x and y, or \"index\" from 0.")
+                }
+                guard found.indices.contains(index) else { throw ControlError(message: "No match \(index) for \"\(wanted)\".") }
+                x = found[index].box.midX * Double(size.width)
+                y = found[index].box.midY * Double(size.height)
+                answer["x"] = Int(x!.rounded())
+                answer["y"] = Int(y!.rounded())
+            }
+            guard let x, let y else { throw ControlError(message: "`\(op)` needs x and y, or \"text\".") }
+            let p = try panelPoint(x, y, size, turn: device.turn)
+            if let basis = number(request, "frame").map({ Int($0) }), basis != before.id {
+                guard let old = link.remembered(basis) else {
+                    throw ControlError(message: "Frame \(basis) is too old; the screen is now frame \(before.id). Look again with `screen`.")
+                }
+                guard difference(old, before, x: p.x, y: p.y) < 6 else {
+                    throw ControlError(message: "The screen changed there since frame \(basis) (now frame \(before.id)): nothing was done. Look again with `screen`.")
+                }
+            }
+            return p
+        }
+
+        let watching = link.watch()
+        switch op {
+        case "tap":
+            let p = try target()
+            try touch(link, 0, p)
+            Thread.sleep(forTimeInterval: 0.07)
+            try touch(link, 2, p)
+        case "press":
+            let p = try target()
+            let held = min(10, max(0.3, number(request, "duration") ?? 0.8))
+            try touch(link, 0, p)
+            Thread.sleep(forTimeInterval: held)
+            try touch(link, 2, p)
+        case "swipe", "drag":
+            let from = try target()
+            guard let x1 = number(request, "x1"), let y1 = number(request, "y1") else {
+                throw ControlError(message: "`\(op)` needs x1 and y1, where it ends.")
+            }
+            let to = try panelPoint(x1, y1, size, turn: device.turn)
+            let duration = min(10, max(0.05, number(request, "duration") ?? (op == "drag" ? 0.8 : 0.3)))
+            let steps = max(4, Int(duration * 60))
+            try touch(link, 0, from)
+            // A drag picks the thing up first (a long press), and holds before letting go so it
+            // is dropped, not flung.
+            if op == "drag" { Thread.sleep(forTimeInterval: 0.7) }
+            for step in 1...steps {
+                Thread.sleep(forTimeInterval: duration / Double(steps))
+                let t = Double(step) / Double(steps)
+                try touch(link, 1, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+            }
+            if op == "drag" { Thread.sleep(forTimeInterval: 0.3) }
+            try touch(link, 2, to)
+        case "key":
+            guard let name = request["name"] as? String, let (page, usage) = Self.keys[name] else {
+                throw ControlError(message: "`key` needs \"name\": one of \(Self.keys.keys.sorted().joined(separator: ", ")).")
+            }
+            // next_keyboard: Control-Space, which on iOS turns a connected keyboard to the next
+            // of the device's keyboard languages.
+            let control = name == "next_keyboard"
+            if control { try key(link, page: 7, usage: 0xE0, down: true); Thread.sleep(forTimeInterval: 0.03) }
+            try key(link, page: page, usage: usage, down: true)
+            Thread.sleep(forTimeInterval: 0.06)
+            try key(link, page: page, usage: usage, down: false)
+            if control { Thread.sleep(forTimeInterval: 0.03); try key(link, page: 7, usage: 0xE0, down: false) }
+        case "type":
+            guard let string = request["text"] as? String, !string.isEmpty else { throw ControlError(message: "`type` needs \"text\".") }
+            let unknown = Set(string.filter { Self.characters[$0] == nil })
+            guard unknown.isEmpty else {
+                throw ControlError(message: "`type` sends the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed. For other characters tap the on-screen keyboard.")
+            }
+            for character in string {
+                let (usage, shift) = Self.characters[character]!
+                if shift { try key(link, page: 7, usage: 0xE1, down: true); Thread.sleep(forTimeInterval: 0.012) }
+                try key(link, page: 7, usage: usage, down: true)
+                Thread.sleep(forTimeInterval: 0.02)
+                try key(link, page: 7, usage: usage, down: false)
+                Thread.sleep(forTimeInterval: 0.012)
+                if shift { try key(link, page: 7, usage: 0xE1, down: false); Thread.sleep(forTimeInterval: 0.012) }
+            }
+        case "rotate":
+            let turns = ["portrait": 0, "left": 1, "right": -1]
+            guard let to = request["to"] as? String, let turn = turns[to] else {
+                throw ControlError(message: "`rotate` needs \"to\": portrait, left or right.")
+            }
+            let turned = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlTurn(device.id, to: turn) ?? false } }
+            guard turned else { throw ControlError(message: "\(device.name) does not turn.") }
+        case "open":
+            guard let bundle = request["bundle"] as? String, !bundle.isEmpty else { throw ControlError(message: "`open` needs \"bundle\" (`apps` lists them).") }
+            _ = try fetch(device, "api/open", post: ["bundle": bundle])
+        default:
+            throw ControlError(message: "Unknown op \"\(op)\".")
+        }
+
+        let (after, still) = link.settle(since: watching, first: op == "open" ? 3 : 1.2)
+        if op == "rotate", let after {
+            // The picture has another shape now, and so have its coordinates.
+            let turn = devices().first { $0.id == device.id }?.turn ?? device.turn
+            let size = Self.shown(after, turn: turn)
+            answer["width"] = size.width
+            answer["height"] = size.height
+        }
+        answer["frame"] = after?.id ?? before.id
+        answer["changed"] = after.map { differ(before, $0) } ?? false
+        answer["settled"] = still
+        return answer
+    }
+
+    // Every action an agent takes, in ~/Library/Logs/Carryseed/agent.log (typed text as its length).
+    private func log(_ op: String, _ request: [String: Any], _ answer: [String: Any]) {
+        var said = request
+        said["op"] = nil
+        if op == "type", let text = said["text"] as? String { said["text"] = "(\(text.count) characters)" }
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(op) \(said) -> frame \(answer["frame"] ?? "?")\n"
+        let file = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed/agent.log")
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: file) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+            try? handle.close()
+        } else {
+            try? Data(line.utf8).write(to: file)
+        }
+    }
+}

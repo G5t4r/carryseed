@@ -1621,6 +1621,55 @@ private final class SettingsTabs: NSTabViewController {
         addTabViewItem(item)
     }
 
+    // Agents: programs the user runs (through the `carryseed` command and its MCP server) that
+    // look at a device's screen and act on it (ControlService.swift). For every device; off
+    // until turned on here.
+    func addAgents() {
+        let see = NSButton(checkboxWithTitle: "Let agents see devices' screens", target: self, action: #selector(toggleAgents(_:)))
+        let act = NSButton(checkboxWithTitle: "Let agents control devices", target: self, action: #selector(toggleAgents(_:)))
+        see.identifier = NSUserInterfaceItemIdentifier(ControlService.enabledKey)
+        act.identifier = NSUserInterfaceItemIdentifier(ControlService.actionsKey)
+        see.toolTip = "Programs you run on this Mac can take pictures of a running device's screen and read its text"
+        act.toolTip = "They can also tap, swipe, type, press buttons and open apps"
+        let command = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("carryseed").path ?? "carryseed"
+        let how = NSTextField(wrappingLabelWithString: "An agent connects through this command (its MCP server: add \"mcp\"):")
+        let path = NSTextField(wrappingLabelWithString: command)
+        path.isSelectable = true
+        path.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        let note = NSTextField(wrappingLabelWithString: "What is on the screen goes to the agent you run, and to the model it uses. Actions are logged in ~/Library/Logs/Carryseed/agent.log.")
+        let status = NSTextField(wrappingLabelWithString: "")
+        status.identifier = NSUserInterfaceItemIdentifier("AgentStatus")
+        for label in [how, note, status] {
+            label.textColor = .secondaryLabelColor
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        for view in [how, path, note, status] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
+        let content = column([see, act, how, path, note, status], spacing: 8)
+        content.alignment = .leading
+        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 250)
+        agentControls = (see, act, status)
+        refreshAgents()
+    }
+
+    private var agentControls: (see: NSButton, act: NSButton, status: NSTextField)?
+
+    func refreshAgents() {
+        guard let agentControls else { return }
+        let defaults = UserDefaults.standard
+        let on = defaults.bool(forKey: ControlService.enabledKey)
+        agentControls.see.state = on ? .on : .off
+        agentControls.act.state = on && defaults.bool(forKey: ControlService.actionsKey) ? .on : .off
+        agentControls.act.isEnabled = on
+        agentControls.status.stringValue = on ? (ControlService.shared.status.map { "Not serving agents: \($0)" } ?? "") : ""
+    }
+
+    @objc private func toggleAgents(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue else { return }
+        UserDefaults.standard.set(sender.state == .on, forKey: key)
+        ControlService.shared.refresh()
+        refreshAgents()
+    }
+
     func addAbout() {
         let name = NSTextField(labelWithString: "Carryseed")
         name.font = .systemFont(ofSize: 22, weight: .bold)
@@ -1648,6 +1697,7 @@ private final class SettingsTabs: NSTabViewController {
 
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         super.tabView(tabView, didSelect: tabViewItem)
+        refreshAgents()
         guard let size = tabViewItem?.viewController?.preferredContentSize else { return }
         preferredContentSize = size
         if isViewLoaded { view.window?.setContentSize(size) }
@@ -1805,6 +1855,7 @@ private final class Settings: NSObject {
         refreshLocation()
 
         if vm.device.model.capabilities.packages { addPackagesTab() }
+        tabs.addAgents()
         tabs.addAbout()
         tabs.selectedTabViewItemIndex = 0
         tabs.preferredContentSize = tabs.tabViewItems[0].viewController?.preferredContentSize ?? .zero
@@ -2701,6 +2752,16 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         view.showStart { [weak self] in self?.startVM() }
     }
 
+    /// What the control service knows of this device (ControlService.swift).
+    var controlDevice: ControlDevice {
+        let model = vm.device.model
+        let on = vm.running && vm.ports.count == 5 && !closing
+        return ControlDevice(id: vm.device.id, name: vm.device.name, model: model.name, system: model.os,
+                             family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
+                             panelPort: on ? vm.ports[0] : nil, web: on ? vm.webPanelURL : nil,
+                             turn: view.turn, front: window.isMainWindow)
+    }
+
     func open(start: Bool) {
         guard !closing else { return }
         window.makeKeyAndOrderFront(nil)
@@ -2991,15 +3052,23 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
     // iOS turns the app if it has a landscape layout; the window turns the picture either way.
     @objc func rotateDevice(_ sender: NSMenuItem) {
-        guard vm.device.model.supportsRotation else { return }
-        let turn = max(-1, min(1, view.turn + sender.tag))
-        guard turn != view.turn else { return }
+        turnDevice(to: view.turn + sender.tag)
+    }
+
+    /// The device turned to portrait (0), or a quarter left (1) or right (-1). false: this model
+    /// does not turn.
+    @discardableResult
+    func turnDevice(to wanted: Int) -> Bool {
+        guard vm.device.model.supportsRotation else { return false }
+        let turn = max(-1, min(1, wanted))
+        guard turn != view.turn else { return true }
         // The picture keeps its scale: points of the window a pixel of the panel.
         let before = view.displaySize
         let scale = before.width > 0 ? view.bounds.width / before.width : 1.0 / vm.device.model.scale
         view.turn = turn
         panel.motion.setTurn(turn)
         fitWindowToPicture(width: view.displaySize.width * scale)
+        return true
     }
 
     // A picture as it is seen in the window, turned as the phone is.
@@ -3459,7 +3528,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDelegate, ControlHost {
     private let updates = UpdateChecker()
     private var store: DeviceStore?
     private var home: HomeWindow?
@@ -3483,6 +3552,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             tabs.addTab(title, symbol: symbol, content: NSTextField(labelWithString: "Open a device to edit its settings."),
                         height: 100)
         }
+        tabs.addAgents()
         tabs.addAbout()
         tabs.selectedTabViewItemIndex = 0
         let window = NSWindow(contentViewController: tabs)
@@ -3525,6 +3595,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             return
         }
         installMenus()
+        ControlService.shared.attach(self)
         NotificationCenter.default.addObserver(self, selector: #selector(zoneChanged(_:)),
                                                name: .NSSystemTimeZoneDidChange, object: nil)
         NSApp.activate()
@@ -3535,6 +3606,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         launched = true
         if !pendingFiles.isEmpty { application(NSApp, open: pendingFiles); pendingFiles = [] }
         updates.checkAtLaunch()
+    }
+
+    // Every device, for the control service: the ones with a window as they are, the rest stopped.
+    func controlDevices() -> [ControlDevice] {
+        let open = controllers.values.filter { !$0.closing }.map(\.controlDevice)
+        let rest = (store?.devices ?? []).filter { device in !open.contains { $0.id == device.id } }.map {
+            ControlDevice(id: $0.id, name: $0.name, model: $0.model.name, system: $0.model.os,
+                          family: $0.model.family.rawValue, state: "Stopped", panelPort: nil, web: nil,
+                          turn: 0, front: false)
+        }
+        return (open + rest).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func controlTurn(_ id: String, to turn: Int) -> Bool {
+        guard let controller = controllers[id], !controller.closing else { return false }
+        return controller.turnDevice(to: turn)
     }
 
     private func open(_ device: Device, start: Bool) {

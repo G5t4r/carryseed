@@ -11,13 +11,16 @@ trap 'rm -rf "$module_cache"' EXIT
 swiftc -O -target arm64-apple-macos27 -framework AVFoundation -module-cache-path "$module_cache" \
     "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/HomeWindow.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
-    "$source_dir/CameraLink.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"
+    "$source_dir/CameraLink.swift" "$source_dir/ControlService.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"
 
 # The same binary as an application bundle, so that macOS gives it a name, a Dock icon
 # and an identity that accessibility tools can address: open build/mac-panel/Carryseed.app
 app="$output_dir/Carryseed.app/Contents"
 mkdir -p "$app/MacOS"
 cp "$output_dir/mac-panel" "$app/MacOS/mac-panel"
+# The `carryseed` command, through which agents reach the app's device control service.
+swiftc -O -target arm64-apple-macos27 -module-cache-path "$module_cache" \
+    "$source_dir/cli/main.swift" -o "$app/MacOS/carryseed"
 cp "$source_dir/Info.plist" "$app/Info.plist"
 # The model table (tools/fwprep/devices.json: fwprep embeds it and the VM's image has it too),
 # which the binary just built must be able to read (Models.swift).
