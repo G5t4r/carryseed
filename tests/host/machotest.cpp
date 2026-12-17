@@ -9,6 +9,7 @@
 //   scripts/test-host.sh
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "../../kernel/macho.h"
 
@@ -28,6 +29,16 @@ static void expect(bool got, bool want, const char* what) {
 static void put32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
 
 int main() {
+  constexpr auto arm = macho::kCpuTypeArm64;
+  for (int native : {2, 12}) {
+    expect(macho::cpu_grade(arm, 0, native) == 9, true, "generic arm64 grade");
+    expect(macho::cpu_grade(arm, 1, native) == 10, true, "arm64v8 grade");
+    expect(macho::cpu_grade(arm, 0x80000002, native) == 12, true, "arm64e grade");
+    expect(macho::cpu_grade(arm, 0x8000000c, native) == (native == 12 ? 14 : 0),
+           true, "arm64e.x1 requires x1 cache");
+    expect(macho::cpu_grade(arm, 13, native) == 0, true, "unknown subtype");
+    expect(macho::cpu_grade(12, 12, native) == 0, true, "non-arm64 type");
+  }
   // The header's fields, in Mach-O order.
   uint8_t hdr[macho::kHeaderSize] = {};
   put32(hdr + 0, macho::kMagic64);

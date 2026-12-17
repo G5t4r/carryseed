@@ -13,6 +13,20 @@ namespace idroid::macho {
 inline constexpr uint32_t kMagic64 = 0xFEEDFACF;       // MH_MAGIC_64
 inline constexpr uint32_t kCpuTypeArm64 = 0x0100000C;  // CPU_TYPE_ARM64
 
+// kern.grade_cputype scores measured on Apple Silicon XNU. The cache selects
+// the guest's native arm64e variant, independently of the host CPU. Mach-O
+// capability bits (including the ptrauth ABI) aren't part of the base subtype.
+inline constexpr int32_t cpu_grade(uint32_t type, uint32_t subtype, int32_t native_subtype) {
+  if (type != kCpuTypeArm64) return 0;
+  switch (subtype & 0x00ffffff) {
+    case 0: return 9;   // arm64
+    case 1: return 10;  // arm64v8
+    case 2: return 12;  // arm64e
+    case 12: return native_subtype == 12 ? 14 : 0;  // arm64e.x1
+    default: return 0;
+  }
+}
+
 // sizeof(mach_header_64) and sizeof(load_command).
 inline constexpr uint32_t kHeaderSize = 32;
 inline constexpr uint32_t kCommandHeaderSize = 8;
