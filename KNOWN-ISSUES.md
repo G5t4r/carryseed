@@ -59,8 +59,16 @@ Also known:
 - Wi-Fi shows as off in Settings, and apps that ask the Wi-Fi service itself (Remote) say to
   turn it on: no Wi-Fi chip is emulated, so its daemon does not run. The network works (it is
   the Mac's), and apps that ask which kind of network they are on are told Wi-Fi.
-- The small map in the "Allow … to use your location?" prompt stays black. (0.6.1 fixed one
-  cause, map tiles of a 4:4:4 RGB kind the Mac's GPU refused; the map still does not draw.)
+- The small map in the "Allow … to use your location?" prompt stays black, with only the blue
+  location dot on it. The map itself is drawn (on the GPU, correctly); the prompt then copies
+  that picture on the CPU (VTPixelTransferSession) and shows the copy, and the copy comes out
+  black. (0.6.1 fixed one cause, map tiles of a 4:4:4 RGB kind the Mac's GPU refused.)
+- Maps' Satellite view is dark, with only the labels: its imagery tiles are HEVC pictures of
+  kinds (monochrome, and Main Still Picture) the Mac's hardware decoder is not asked to decode,
+  and iOS has no software HEVC decoder to fall back on.
+- Before 0.6.2, when iOS restarted its location service (it does under memory pressure), iOS
+  lost the position the Mac app gives it until the next start of iOS; the location prompt's
+  map then had no dot. Since 0.6.2 the position is given again to each new location service.
 - Before 0.6.1 Fitness stayed black at launch: it waited on Health's store and its own
   content service, which Carryseed had turned off. Health uses the same store.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
