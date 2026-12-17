@@ -67,6 +67,7 @@ emulation:
 | `gpu/` | Hardware rendering: `gpu-host`, patches to `reims-vgpu`/`metal2vulkan`, iOS Metal bundle compat stubs, device records, GPU tests & perf scripts |
 | `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio and haptics plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`) |
 | `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for both Android and host |
+| `tools/mac-panel/` | The Mac app (Swift, `build.sh`): windows, VM, devices, and the device control service for agents (`ControlService.swift`) with its `carryseed` command and MCP server (`cli/`) |
 | `tools/` | `panel.py` (panel/audio client), `display-relay.c`, `gen_logo.py`, `gen_*_names.py` |
 | `fw/` | Firmware analysis (`isa_census.py`) |
 | `scripts/` | Build, deploy, boot, test, and symbolication scripts (`device.sh` defines `IDROID_TARGET`) |

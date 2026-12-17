@@ -84,6 +84,10 @@ Also known:
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
   Wi-Fi only. Sileo and tweaks are for the iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
+- An agent (since 0.7, [docs/agents.md](docs/agents.md)) types as a US keyboard: no Chinese, emoji
+  or accented letters, and with several keyboard languages on the device the text can come out
+  in another script. Carryseed does not yet ask you to confirm an agent's actions that pay, send
+  or delete, and shows no mark of what an agent is doing other than the device's own screen.
 - The iPads have no camera (since 0.6.11): Camera opens with a black preview, and its capture
   service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
   iPad mini sent it back to the Lock Screen: one of iPadOS's camera shaders crashes the Mac's

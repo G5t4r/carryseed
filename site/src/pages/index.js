@@ -74,6 +74,10 @@ const features = [
     text: 'Off until you turn it on: the Sileo package manager with Procursus packages, rootless or (new in 0.5) RootHide, and tweaks loaded with ElleKit, with RootHide only into the apps you pick.',
   },
   {
+    title: 'An AI can operate it',
+    text: 'New in 0.7, off until you turn it on: an agent such as Claude Code connects over MCP, sees a device’s screen, reads its text, and taps, swipes and types to do what you ask.',
+  },
+  {
     title: 'An ordinary app',
     text: 'Signed and notarized. No SIP changes, no kernel extensions, no administrator password: iOS runs in a small VM on Apple’s Hypervisor framework.',
   },
@@ -93,9 +97,9 @@ const roadmap = [
   ['0.3.x', 'Metal straight to Metal: apps open about a quarter sooner and use less CPU; Safari videos play, camera recordings save.'],
   ['0.4', 'Packages and tweaks, the rootless way, off until you turn them on: Sileo with Procursus packages, tweaks in SpringBoard and apps, and a safe mode.'],
   ['0.5', 'RootHide packages, as a choice beside rootless, one at a time with a remove: tweaks go only into the apps you pick.'],
-  ['0.6', 'Hardware and system interfaces (current): turn the phone to landscape, background apps closed when memory runs low, the network calls apps still missed, several iPhones side by side (0.6.3), an Apple Watch (0.6.4), the iPhone Duo, folded (0.6.6) and an iPad (0.6.7), with a faster boot and 120 Hz, a home window that lists them all (0.6.8), fixes from upstream iDroid (0.6.9), and a model list with the iPhone 14 Plus, iPhone 18 Pro and Pro Max (0.6.10), and an iPad Air (0.6.11).', true],
-  ['0.7', 'An AI that works your iPhone for you: through a local MCP server, any agent sees the iOS screen and taps, swipes, types and opens apps.'],
-  ['0.8', 'Accurate and safe: the AI reads the screen’s text, you see what it does and can stop it anytime, and it asks before paying, sending or deleting.'],
+  ['0.6', 'Hardware and system interfaces: turn the phone to landscape, background apps closed when memory runs low, the network calls apps still missed, several iPhones side by side (0.6.3), an Apple Watch (0.6.4), the iPhone Duo, folded (0.6.6) and an iPad (0.6.7), with a faster boot and 120 Hz, a home window that lists them all (0.6.8), fixes from upstream iDroid (0.6.9), and a model list with the iPhone 14 Plus, iPhone 18 Pro and Pro Max (0.6.10), and an iPad Air (0.6.11).'],
+  ['0.7', 'An AI that works your iPhone for you (current): through a local MCP server, off until you turn it on, an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes, types and opens apps.', true],
+  ['0.8', 'Visible and safe: you see what the AI does and can stop it anytime, it asks before paying, sending or deleting, and it types in any language.'],
   ['0.9', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
   ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];

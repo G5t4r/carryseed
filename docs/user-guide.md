@@ -180,6 +180,12 @@ install into SpringBoard and every app; **RootHide** installs RootHide's, with t
 apps you pick with **Choose Apps…**. One kind at a time: to change, remove the packages first. Each
 asks before it turns on, and a change applies when iOS restarts. How to set them up and use them is in [Packages and tweaks](packages.md).
 
+## Let an AI operate it
+
+A program you run on the Mac, such as Claude Code, can look at a device's screen and operate
+it for you. Turn it on in **Settings > Agents** and connect the agent to
+`carryseed mcp`: see [Agents](agents.md).
+
 ## Stop, restart, start over
 
 Quit Carryseed to shut down Linux. Open it again to resume using your iOS data.

@@ -67,6 +67,22 @@ and the checkbox in **Settings > Device** control the same gesture mode.
 shows the app version and the same links as **Help**, including the website, issue tracker,
 Telegram, Discord and upstream iDroid.
 
+## Agents
+
+**Settings > Agents** turns on the device control service (`ControlService.swift`), through
+which a program the user runs sees a device's screen and acts on it; the user's side of it is
+[docs/agents.md](../../docs/agents.md). The service listens on a Unix socket,
+`~/Library/Application Support/Carryseed/control.sock` (mode 0600; `CARRYSEED_CONTROL_SOCKET`
+names another path for both the app and the command), and takes one JSON object a line:
+`{"op": "screen"}`, `{"op": "tap", "x": 100, "y": 200, "frame": 7}`. It has a panel connection
+of its own to each device (`kernel/hostlink.h`) and asks for pictures only while an agent works.
+
+`cli/main.swift` is the `carryseed` command in `Contents/MacOS`: `carryseed mcp` is an MCP
+server on stdin and stdout that passes tool calls to the socket, and `carryseed OP KEY=VALUE…`
+sends one request. `cli/test_mcp.py` checks the server against a stand-in for the app.
+`CARRYSEED_AGENT=see` or `=control` turns the service on for one run, whatever Settings says
+(scripts and tests).
+
 ## Time zone
 
 At launch, and when the Mac's time zone changes, mac-panel sends it to the web panel
