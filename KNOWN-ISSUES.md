@@ -88,6 +88,9 @@ Also known:
   or accented letters, and with several keyboard languages on the device the text can come out
   in another script. Carryseed does not yet ask you to confirm an agent's actions that pay, send
   or delete, and shows no mark of what an agent is doing other than the device's own screen.
+  Text on the screen is read by macOS's text recognition: Chinese, Japanese and English read
+  well, also mixed in one line (since 0.7.1); a line that mixes Korean with another script, and
+  single letters such as keyboard keys, are often misread.
 - The iPads have no camera (since 0.6.11): Camera opens with a black preview, and its capture
   service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
   iPad mini sent it back to the Lock Screen: one of iPadOS's camera shaders crashes the Mac's

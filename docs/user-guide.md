@@ -183,8 +183,9 @@ asks before it turns on, and a change applies when iOS restarts. How to set them
 ## Let an AI operate it
 
 A program you run on the Mac, such as Claude Code, can look at a device's screen and operate
-it for you. Turn it on in **Settings > Agents** and connect the agent to
-`carryseed mcp`: see [Agents](agents.md).
+it for you. Turn it on in **Settings > Agents**, run `carryseed skill install` to teach your
+agent the `carryseed` command (or connect it to `carryseed mcp`), and ask: see
+[Agents](agents.md).
 
 ## Stop, restart, start over
 

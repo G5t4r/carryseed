@@ -20,11 +20,12 @@ screen, decide, act, look again.
    - "Carryseed is not serving agents": ask the user to open Carryseed and turn on **Settings >
      Agents > Let agents see devices' screens**, and **Let agents control devices** if you are
      to act. You cannot turn these on yourself; do not try.
-   - No device has `"running": true`: ask the user to start one in Carryseed. A first start
-     downloads firmware and takes several minutes.
+   - No device has `"running": true`: start one with `carryseed start device=NAME` (it answers
+     when iOS is up, in about a minute). A device that is "not set up yet" has to be set up
+     by the user in Carryseed first: that downloads firmware and takes several minutes.
    - `"actions": false`: you may look but not act, until the user turns on **Let agents
      control devices**.
-3. If neither command exists, Carryseed 0.7 or later is not installed: tell the user
+3. If neither command exists, Carryseed 0.7.1 or later is not installed: tell the user
    (`brew install --cask everettjf/tap/carryseed`, or https://carryseed.com). Do not install it
    yourself unless they ask.
 
@@ -35,8 +36,9 @@ carryseed screen out=FILE.jpg
 ```
 
 This saves a picture of the screen in FILE.jpg (use a temporary file of yours) and prints JSON: `frame` (a number for this picture),
-`width` and `height`, and `texts`, every piece of text on the screen with its center `x`, `y`
-and size `w`, `h`.
+`width` and `height`, `app` (the bundle identifier of the app in front; empty on the Home and
+Lock Screen), and `texts`, every piece of text on the screen with its center `x`, `y` and
+size `w`, `h`.
 
 - Read the JSON first; it is often enough. Open the picture (read the image file) when you
   need to see icons, layout or anything the text does not tell you. Icons without a label are
@@ -63,6 +65,14 @@ carryseed open bundle=com.apple.Preferences   # an app by its bundle identifier
 carryseed apps                        # the apps on the device, with bundle identifiers
 carryseed rotate to=left              # portrait, left or right; then look again: width and height change
 carryseed wait text="Sign In" timeout=20      # until the text is on the screen (gone=true: until it is not)
+```
+
+Devices and their apps:
+
+```sh
+carryseed start device=NAME           # start a stopped device; answers when iOS is up
+carryseed stop                        # shut it down (what is on it is kept)
+carryseed install file=/path/App.ipa  # install an app; answers with its bundle identifier
 ```
 
 Where several devices are running, add `device=NAME` (or the id) to every command.
@@ -100,8 +110,9 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   the on-screen keyboard's keys for those. If what you typed appears in another script, the
   device's keyboard is set to another language: `key name=next_keyboard`, delete the text, and
   type again.
-- On the Home Screen, tapping the name under an icon does nothing. Tap the icon above it, or
-  use `open`.
+- `install` takes an .ipa file that is not encrypted: an app built for a device or one
+  decrypted elsewhere. Apps downloaded from the App Store do not run. Simulator builds do not
+  either.
 - A screen that keeps moving (video, a game) makes actions answer after a few seconds with
   `"settled": false`. That is not an error.
 - The devices have no Apple Account, no App Store and no cellular service. Do not try to sign

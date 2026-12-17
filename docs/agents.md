@@ -32,19 +32,21 @@ with the `carryseed` command. Paste this into Claude Code, Codex, Cursor or anot
 can run commands:
 
 ```text
-Install the Carryseed skill so you can operate iOS devices running in Carryseed on this Mac.
-
-1. Download https://carryseed.com/skills/carryseed/SKILL.md and save it as
-   carryseed/SKILL.md in your skills folder (Claude Code: ~/.claude/skills/carryseed/SKILL.md).
-   If you have no skills folder, read the file and follow it for this conversation.
-2. Read it, then run its "Before you start" checks and tell me what, if anything, I need to
-   turn on in Carryseed.
-3. When that works, show me what is on the device's screen.
+Run `carryseed skill install` (if the command is not found:
+/Applications/Carryseed.app/Contents/MacOS/carryseed skill install), read the SKILL.md file it
+names, and follow it: run its "Before you start" checks, tell me what I need to turn on in
+Carryseed if anything, and then show me what is on the device's screen.
 ```
 
-The agent will ask your permission to save the file and to run `carryseed`; some agents need
-the skills folder made by hand first. After that, just ask: "in Carryseed, open Settings and turn on Dark Mode". The skill is also in
-the repository, [skills/carryseed/SKILL.md](../skills/carryseed/SKILL.md). It needs no MCP
+`carryseed skill install` saves the skill where your agents look for skills: `~/.claude/skills`,
+`~/.codex/skills`, `~/.cursor/skills`, `~/.gemini/skills` and `~/.agents/skills`, for each of
+those agents this Mac has (`for=claude` picks one, `dir=FOLDER` another place). The skill comes
+with the app, so it always matches its `carryseed` command; run the command again after an
+update. `carryseed skill` alone prints it, for an agent that has no skills folder to read.
+
+After that, just ask: "in Carryseed, open Settings and turn on Dark Mode". The skill is also on
+this site, [carryseed.com/skills/carryseed/SKILL.md](https://carryseed.com/skills/carryseed/SKILL.md),
+and in the repository, [skills/carryseed/SKILL.md](../skills/carryseed/SKILL.md). It needs no MCP
 setup; an agent without a shell can use MCP instead:
 
 ## Connect an agent (MCP)
@@ -73,7 +75,9 @@ earlier) and without it (2026-07-28).
 | Tool | What it does |
 | --- | --- |
 | `devices` | Lists your devices and which are running |
-| `screen` | A picture of the screen, a frame number, and the text on it with where each piece is |
+| `start`, `stop` | Start a stopped device and wait until iOS is up; shut one down |
+| `install` | Install an .ipa file of this Mac on a running iPhone or iPad |
+| `screen` | A picture of the screen, a frame number, which app is in front, and the text on it with where each piece is |
 | `tap`, `press` | Tap, or touch and hold, a point or a piece of text |
 | `swipe`, `drag` | Move a finger across the screen; a drag picks something up first |
 | `type` | Types into the field with the cursor, as a connected keyboard would |
@@ -103,6 +107,8 @@ The same operations work from a shell, each answering in JSON:
 
 ```sh
 carryseed devices
+carryseed start device="iPhone 14"
+carryseed install file=~/Downloads/MyApp.ipa
 carryseed screen out=/tmp/screen.jpg
 carryseed tap text=General
 carryseed type text="hello"
@@ -123,8 +129,8 @@ carryseed help
 - **`type` types as a US keyboard.** It cannot type Chinese, emoji or accented letters; an
   agent taps the on-screen keyboard for those. If the device has several keyboard languages,
   typed text can come out in another script: the key `next_keyboard` switches.
-- **On the Home Screen** tapping the name under an icon does nothing in iOS; an agent taps the
-  icon or uses `open`.
+- **On the Home Screen** the name under an icon does not take a tap in iOS. When an agent taps
+  one, Carryseed taps the icon above it instead and says so.
 - **Icons without a label** are not in the text `screen` lists. The agent finds them in the
   picture.
 - **While the screen keeps moving** (a video, a game) an action answers after a few seconds
