@@ -399,7 +399,9 @@ class LocationTests(unittest.TestCase):
         self.ready = d / "home-ready"
         self.fifo = d / "open-app.fifo"
         os.mkfifo(self.fifo)
-        self.location = panel.Location(d / "location", self.fifo, self.ready)
+        self.proc = d / "proc"
+        self.proc.mkdir()
+        self.location = panel.Location(d / "location", self.fifo, self.ready, self.proc)
 
     def tearDown(self):
         self.dir.cleanup()
@@ -440,6 +442,39 @@ class LocationTests(unittest.TestCase):
                 with self.assertRaises(StopIteration):
                     self.location.watch()
             self.assertEqual(os.read(fd, 100), b"-location 10.0000000 20.0000000 5.0\n")
+        finally:
+            os.close(fd)
+
+    def locationd(self, pid):
+        """Make locationd's process pid (its comm), and only it."""
+        for entry in self.proc.iterdir():
+            (entry / "comm").unlink()
+            entry.rmdir()
+        (self.proc / str(pid)).mkdir()
+        (self.proc / str(pid) / "comm").write_bytes(b"locationd\n")
+
+    def test_given_again_to_a_new_locationd(self):
+        fd = self.reader()
+        try:
+            (self.proc / "7").mkdir()
+            (self.proc / "7" / "comm").write_bytes(b"SpringBoard\n")
+            self.locationd(40)
+            self.ready.write_text("1")
+            self.assertTrue(self.location.set({"latitude": 10, "longitude": 20, "accuracy": 5})["delivered"])
+            self.assertEqual(os.read(fd, 100), b"-location 10.0000000 20.0000000 5.0\n")
+            self.assertEqual(self.location.given[2], 40)
+            # The same locationd: nothing again.
+            with patch.object(panel.time, "sleep", side_effect=StopIteration):
+                with self.assertRaises(StopIteration):
+                    self.location.watch()
+            self.assertEqual(os.read(fd, 100), b"")
+            # locationd restarted (a new pid): the watcher gives the saved position again.
+            self.locationd(55)
+            with patch.object(panel.time, "sleep", side_effect=StopIteration):
+                with self.assertRaises(StopIteration):
+                    self.location.watch()
+            self.assertEqual(os.read(fd, 100), b"-location 10.0000000 20.0000000 5.0\n")
+            self.assertEqual(self.location.given[2], 55)
         finally:
             os.close(fd)
 

@@ -883,16 +883,18 @@ def announce_time_zone(fifo=None):
 class Location:
     """The phone's position, from the Mac app (POST /api/location): saved in /data/location and
     given to the guest's idroid-installd, which hands it to locationd as a simulated location
-    (guest/installer). locationd forgets it when iOS restarts, so it goes again after every
-    boot: each new Home Screen (SpringBoard's home-ready file, made anew at each boot) gets it
-    once."""
+    (guest/installer). locationd forgets it when it restarts, so it goes again after every boot
+    (each new Home Screen: SpringBoard's home-ready file, made anew at each boot) and whenever
+    locationd is a new process (iOS restarts it when it ends, and it ends under memory pressure):
+    each pair of the two gets it once."""
 
-    def __init__(self, saved=None, fifo=None, ready=None):
+    def __init__(self, saved=None, fifo=None, ready=None, proc=None):
         self.saved = saved or DATA / "location"
         self.fifo = fifo or DATA / "open-app.fifo"
         self.ready = ready or DATA / "root/private/var/idroid/home-ready"
+        self.proc = proc or Path("/proc")
         self.lock = threading.Lock()
-        self.given = None  # the boot (home-ready's inode and time) that has the saved state
+        self.given = None  # the boot and locationd (_boot) that have the saved state
 
     @staticmethod
     def parse(data):
@@ -918,11 +920,29 @@ class Location:
                                                   state["accuracy"])).encode()
 
     def _boot(self):
+        """The boot (home-ready's inode and time) and locationd's process (its pid, None while it
+        is not running); None before the Home Screen."""
         try:
             st = self.ready.stat()
         except OSError:
             return None
-        return (st.st_ino, st.st_mtime_ns)
+        return (st.st_ino, st.st_mtime_ns, self._locationd())
+
+    def _locationd(self):
+        """locationd's pid, or None: iOS's processes are this system's (ikernel), named so."""
+        try:
+            entries = os.listdir(self.proc)
+        except OSError:
+            return None
+        for entry in entries:
+            if not entry.isdigit():
+                continue
+            try:
+                if (self.proc / entry / "comm").read_bytes() == b"locationd\n":
+                    return int(entry)
+            except OSError:
+                continue
+        return None
 
     def _load(self):
         try:
