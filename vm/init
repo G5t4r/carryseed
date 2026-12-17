@@ -4,7 +4,7 @@ set -eu
 [ "$$" = 1 ] || { echo "Run only as guest PID 1" >&2; exit 1; }
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME=/root PYTHONDONTWRITEBYTECODE=1
-export IDROID_DATA=/data IDROID_DEVICE=iPhone14,7 IDROID_PANEL_BIND=0.0.0.0
+export IDROID_DATA=/data IDROID_PANEL_BIND=0.0.0.0
 export IDROID_CAMERA_BIND=127.0.0.1
 export IDROID_PANEL_PORT=27042 IDROID_WEB_PORT=8080 IDROID_REFRESH=60
 
@@ -70,6 +70,11 @@ shutdown() {
 # EXIT also covers failures during early boot.
 trap shutdown EXIT TERM INT "$power_signal"
 mount -t proc proc /proc
+device=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^carryseed\.device=//p')
+case "$device" in
+    iPhone14,7|Watch7,1) export IDROID_DEVICE="$device" ;;
+    *) export IDROID_DEVICE=iPhone14,7 ;;
+esac
 mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
 # libkrun's console is virtio's hvc0. carryseed.gpu= names the Mac's GPU host (vsock:2:PORT).

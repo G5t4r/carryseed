@@ -2,19 +2,37 @@
 
 import AppKit
 
+// Adapted from upstream tiann/iDroid 73a2caa. Panel sizes match tools/fwprep/identity.go.
+enum DeviceModel: String {
+    case phone = "iPhone14,7"
+    case watch = "Watch7,1"
+
+    var name: String { self == .watch ? "Apple Watch" : "iPhone" }
+    var symbol: String { self == .watch ? "applewatch" : "iphone" }
+    var os: String { self == .watch ? "watchOS" : "iOS" }
+    var subtitle: String { self == .watch ? "Apple Watch Series 9 · watchOS 27.2" : "iPhone 14 · iOS 27.2.1" }
+    var pixels: CGSize {
+        self == .watch ? CGSize(width: 352, height: 430) : CGSize(width: 1170, height: 2532)
+    }
+    var scale: CGFloat { self == .watch ? 2 : 3 }
+    @MainActor var defaultMemory: Int { self == .watch ? 4096 : GuestVM.defaultMemory }
+}
+
 @MainActor
 final class Device {
     let folder: URL
+    let model: DeviceModel
     let legacy: Bool
     var id: String { folder.lastPathComponent }
     var disk: URL { folder.appendingPathComponent("data.img") }
-    var name: String { values["name"] as? String ?? "iPhone" }
+    var name: String { values["name"] as? String ?? model.name }
     var created: Date { values["created"] as? Date ?? .distantPast }
     fileprivate var values: [String: Any]
     private var plist: URL { folder.appendingPathComponent("device.plist") }
 
-    init(folder: URL, values: [String: Any] = [:], legacy: Bool = false) {
+    init(folder: URL, model: DeviceModel = .phone, values: [String: Any] = [:], legacy: Bool = false) {
         self.folder = folder
+        self.model = model
         self.legacy = legacy
         self.values = values
     }
@@ -40,6 +58,7 @@ final class Device {
         (value(key) as? NSNumber)?.boolValue ?? (value(key) as? NSString)?.boolValue ?? false
     }
     func set(_ value: Any?, forKey key: String) {
+        guard key != "model" else { return }
         if legacy { UserDefaults.standard.set(value, forKey: key); return }
         var updated = values
         updated[key] = value
@@ -53,7 +72,7 @@ final class Device {
     }
 
     var cpu: Int { setting("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange) }
-    var memory: Int { (setting("vmMemory", GuestVM.defaultMemory, GuestVM.memoryRange) + 1023) / 1024 * 1024 }
+    var memory: Int { (setting("vmMemory", model.defaultMemory, GuestVM.memoryRange) + 1023) / 1024 * 1024 }
 
     static func lock(_ folder: URL) throws -> FileHandle {
         let fd = open(folder.appendingPathComponent("vm.lock").path,
@@ -72,7 +91,7 @@ final class Device {
         if fd < 0 && errno == ENOENT { return nil }
         if fd < 0 && errno == EWOULDBLOCK {
             throw NSError(domain: "Carryseed", code: 4, userInfo: [
-                NSLocalizedDescriptionKey: "This iPhone is still shutting down. Try again in a few seconds."])
+                NSLocalizedDescriptionKey: "This device is still shutting down. Try again in a few seconds."])
         }
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -97,9 +116,10 @@ final class DeviceStore {
             do {
                 let data = try Data(contentsOf: folder.appendingPathComponent("device.plist"))
                 guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                      values["name"] is String, values["created"] is Date, values["model"] as? String == "iPhone14,7"
+                      values["name"] is String, values["created"] is Date,
+                      let id = values["model"] as? String, let model = DeviceModel(rawValue: id)
                 else { throw CocoaError(.fileReadCorruptFile) }
-                devices.append(Device(folder: folder, values: values))
+                devices.append(Device(folder: folder, model: model, values: values))
             } catch {
                 fputs("Skipping device \(folder.lastPathComponent): \(error.localizedDescription)\n", stderr)
             }
@@ -150,14 +170,14 @@ final class DeviceStore {
         try files.removeItem(at: root.appendingPathComponent("vm.lock"))
     }
 
-    func create() throws -> Device {
-        var name = "iPhone"
+    func create(model: DeviceModel = .phone) throws -> Device {
+        var name = model.name
         var index = 1
         while devices.contains(where: { $0.name == name }) {
             index += 1
-            name = "iPhone \(index)"
+            name = "\(model.name) \(index)"
         }
-        return try add(name: name, source: nil)
+        return try add(name: name, model: model, source: nil)
     }
 
     func duplicate(_ source: Device) throws -> Device {
@@ -165,18 +185,18 @@ final class DeviceStore {
         defer { try? lock.close() }
         let diskLock = try Device.lockDisk(source.folder)
         defer { try? diskLock?.close() }
-        return try add(name: source.name + " copy", source: source)
+        return try add(name: source.name + " copy", model: source.model, source: source)
     }
 
-    private func add(name: String, source: Device?) throws -> Device {
+    private func add(name: String, model: DeviceModel, source: Device?) throws -> Device {
         let folder = directory.appendingPathComponent(UUID().uuidString)
         let stage = directory.appendingPathComponent("." + folder.lastPathComponent)
         try files.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: stage) }
-        var values = source?.values ?? ["model": "iPhone14,7"]
+        var values = source?.values ?? ["model": model.rawValue]
         values["name"] = name
         values["created"] = Date()
-        try Device(folder: stage).save(values)
+        try Device(folder: stage, model: model).save(values)
         if let source, files.fileExists(atPath: source.disk.path),
            clonefile(source.disk.path, stage.appendingPathComponent("data.img").path, 0) != 0 {
             let reason = NSError(domain: NSPOSIXErrorDomain, code: Int(errno)).localizedDescription
@@ -184,7 +204,7 @@ final class DeviceStore {
                 NSLocalizedDescriptionKey: "Could not clone the disk for \(source.name). \(reason)"])
         }
         try files.moveItem(at: stage, to: folder)
-        let device = Device(folder: folder, values: values)
+        let device = Device(folder: folder, model: model, values: values)
         devices.append(device)
         return device
     }

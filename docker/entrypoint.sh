@@ -17,6 +17,24 @@ setup_stage() {
   python3 /opt/idroid/docker/setup_status.py "$1" "$DEVICE" "$FIRST_RUN"
 }
 
+WATCH=false
+if [[ "$DEVICE" == Watch* ]]; then
+  WATCH=true
+  # Adapted from upstream tiann/iDroid 8122616. Avoid Nightstand until plugged in.
+  export IDROID_BATTERY_CHARGING="${IDROID_BATTERY_CHARGING:-false}"
+fi
+
+# fwprep writes an identity only for non-phone roots.
+if [ -f "$ROOT_DIR/.system-volume" ]; then
+  identity="$ROOT_DIR/System/Library/Caches/idroid/identity"
+  installed=iPhone14,7
+  if [ -f "$identity" ]; then installed="$(sed -n 's/^machine=//p' "$identity")"; fi
+  if [ "$installed" != "$DEVICE" ]; then
+    echo "Disk contains $installed, expected $DEVICE" >&2
+    exit 1
+  fi
+fi
+
 FIRST_RUN=false
 
 if [ ! -f "$ROOT_DIR/.system-volume" ] || [ ! -f "$ROOT_DIR/private/var/.data-volume" ]; then
@@ -48,7 +66,7 @@ if [ "$FIRST_RUN" = true ]; then
     fwprep install -local-ipsw -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}" < "$LOCAL_IPSW"
   else
     python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR"
-    echo "[idroid] preparing iOS rootfs with fwprep install..."
+    echo "[idroid] preparing $DEVICE rootfs with fwprep install..."
     setup_stage prepare
     fwprep install -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}"
   fi
@@ -56,7 +74,7 @@ fi
 
 # Refresh existing iOS cryptexes too. Already applied code patches are skipped.
 CACHE_DIR="$ROOT_DIR/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
-if [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ]; then
+if ! "$WATCH" && [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ]; then
   fwprep cache -patch-only "$CACHE_DIR"
 fi
 
@@ -67,33 +85,33 @@ fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with 
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
-# Install optional guest components if mounted under /opt/idroid/guest
-if [ -f /opt/idroid/guest/idroid-dns ]; then
+# These helpers and the HAL driver target iPhoneOS. fwprep skips their jobs on watchOS.
+if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-dns ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-dns "$ROOT_DIR/usr/libexec/idroid-dns"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
 fi
 
-if [ -f /opt/idroid/guest/idroid-installd ]; then
+if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-installd ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-installd "$ROOT_DIR/usr/libexec/idroid-installd"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
 fi
 
-if [ -f /opt/idroid/guest/idroid-pkgclient ]; then
+if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-pkgclient ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-pkgclient "$ROOT_DIR/usr/libexec/idroid-pkgclient"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-pkgclient"
 fi
 
 # Before fwprep jb, so a rootless boot can copy it into /var/jb/usr/lib.
-if [ -f /opt/idroid/guest/libroot.dylib ]; then
+if ! "$WATCH" && [ -f /opt/idroid/guest/libroot.dylib ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/libroot.dylib "$ROOT_DIR/usr/libexec/libroot.dylib"
   chmod 755 "$ROOT_DIR/usr/libexec/libroot.dylib"
 fi
 
-if [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/guest/iDroidAudio.driver/Info.plist ]; then
+if ! "$WATCH" && [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/guest/iDroidAudio.driver/Info.plist ]; then
   HAL_DIR="$ROOT_DIR/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"
   mkdir -p "$HAL_DIR"
   cp -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio "$HAL_DIR/iDroidAudio"
@@ -103,7 +121,7 @@ if [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/g
 fi
 
 PROVIDER=/opt/idroid/guest/ISP.mediacapture
-if [ -f "$PROVIDER" ]; then
+if ! "$WATCH" && [ -f "$PROVIDER" ]; then
   cat > "$DATA/camera-capabilities.json" <<'JSON'
 {
   "Back Camera": {"Width": 1280, "Height": 720, "PixelSize": 1.4, "FocalLength": 5.1, "LensFNumber": 1.6,
@@ -120,6 +138,8 @@ fi
 # VM's RAM. Every program gets the device, with Core Animation's options as on Android. There is no
 # boot without it.
 GPU_DIR=/opt/idroid/guest/gpu
+# Adapted from upstream tiann/iDroid 4d6d72d.
+if "$WATCH"; then GPU_DIR="$GPU_DIR/watch"; fi
 BUNDLE="$ROOT_DIR/System/Library/Extensions/reims-graphics.bundle"
 if [ -z "${IDROID_GPU_HOST:-}" ] || [ ! -d "$GPU_DIR/reims-graphics.bundle" ]; then
   echo "No GPU host (IDROID_GPU_HOST) or Metal bundle ($GPU_DIR); Carryseed needs the Mac's GPU" >&2
@@ -157,7 +177,7 @@ m.enable_location_services(pathlib.Path(sys.argv[1]))' "$ROOT_DIR" || echo "Loca
 # locks and turns the screen off, and Auto-Lock does after a while. iDroid leaves none
 # (fwprep data: SpringBoard's SBDontLockEver as a managed preference); IDROID_LOCKSCREEN=0
 # keeps it that way. Removed at every boot, for a Data volume made before.
-if [ "${IDROID_LOCKSCREEN:-1}" != 0 ]; then
+if ! "$WATCH" && [ "${IDROID_LOCKSCREEN:-1}" != 0 ]; then
   rm -f "$ROOT_DIR/private/var/Managed Preferences/mobile/com.apple.springboard.plist"
 fi
 
@@ -176,51 +196,53 @@ python3 -I /opt/idroid/docker/volume-relay.py "$DATA/volume.sock" 27045 &
 # and which kind is installed, goes to $DATA/packages.json for the Mac app (GET /api/packages).
 # Safe mode (ikernel, after SpringBoard crashed twice with tweaks) ends with this boot, so its
 # notice of the boot before goes too.
-rm -f "$ROOT_DIR/private/var/idroid/safe-mode.txt"
 PACKAGE_ARGS=()
-packages_status() {  # sileo tweaks roothide error
-  local installed
-  installed="$(fwprep jb -status -root "$ROOT_DIR" 2>/dev/null | cut -d' ' -f1)"
-  python3 -c 'import json, sys; json.dump(dict(sileo=sys.argv[1] == "1", tweaks=sys.argv[2] == "1", roothide=sys.argv[3] == "1", error=sys.argv[4] or None, installed=bool(sys.argv[5]), scheme=sys.argv[5] or None), open(sys.argv[6] + ".new", "w"))' \
-    "$1" "$2" "$3" "$4" "$installed" "$DATA/packages.json" &&
-    mv "$DATA/packages.json.new" "$DATA/packages.json"
-}
-case ",${IDROID_PACKAGES:-}," in
-*,roothide,*)
-  setup_stage packages
-  if JB_ERROR="$(fwprep jb -roothide -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
-    JBROOT="$(fwprep jb -status -root "$ROOT_DIR" | sed -n 's/^roothide //p')"
-    PACKAGE_ARGS=(--roothide "$JBROOT")
-    packages_status 0 0 1 ""
-  else
-    echo "fwprep jb -roothide failed; booting without packages: $JB_ERROR" >&2
-    packages_status 0 0 0 "$JB_ERROR"
-  fi
-  ;;
-*,sileo,*)
-  setup_stage packages
-  if JB_ERROR="$(fwprep jb -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
-    PACKAGE_ARGS=(--sileo)
-    case ",$IDROID_PACKAGES," in *,tweaks,*) PACKAGE_ARGS+=(--tweaks) ;; esac
-    packages_status 1 "$([ "${#PACKAGE_ARGS[@]}" = 2 ] && echo 1 || echo 0)" 0 ""
-  else
-    echo "fwprep jb failed; booting without packages: $JB_ERROR" >&2
-    packages_status 0 0 0 "$JB_ERROR"
-  fi
-  ;;
-*,remove,*)
-  setup_stage packages
-  if JB_ERROR="$(fwprep jb -remove -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
+if ! "$WATCH"; then
+  rm -f "$ROOT_DIR/private/var/idroid/safe-mode.txt"
+  packages_status() {  # sileo tweaks roothide error
+    local installed
+    installed="$(fwprep jb -status -root "$ROOT_DIR" 2>/dev/null | cut -d' ' -f1)"
+    python3 -c 'import json, sys; json.dump(dict(sileo=sys.argv[1] == "1", tweaks=sys.argv[2] == "1", roothide=sys.argv[3] == "1", error=sys.argv[4] or None, installed=bool(sys.argv[5]), scheme=sys.argv[5] or None), open(sys.argv[6] + ".new", "w"))' \
+      "$1" "$2" "$3" "$4" "$installed" "$DATA/packages.json" &&
+      mv "$DATA/packages.json.new" "$DATA/packages.json"
+  }
+  case ",${IDROID_PACKAGES:-}," in
+  *,roothide,*)
+    setup_stage packages
+    if JB_ERROR="$(fwprep jb -roothide -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
+      JBROOT="$(fwprep jb -status -root "$ROOT_DIR" | sed -n 's/^roothide //p')"
+      PACKAGE_ARGS=(--roothide "$JBROOT")
+      packages_status 0 0 1 ""
+    else
+      echo "fwprep jb -roothide failed; booting without packages: $JB_ERROR" >&2
+      packages_status 0 0 0 "$JB_ERROR"
+    fi
+    ;;
+  *,sileo,*)
+    setup_stage packages
+    if JB_ERROR="$(fwprep jb -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
+      PACKAGE_ARGS=(--sileo)
+      case ",$IDROID_PACKAGES," in *,tweaks,*) PACKAGE_ARGS+=(--tweaks) ;; esac
+      packages_status 1 "$([ "${#PACKAGE_ARGS[@]}" = 2 ] && echo 1 || echo 0)" 0 ""
+    else
+      echo "fwprep jb failed; booting without packages: $JB_ERROR" >&2
+      packages_status 0 0 0 "$JB_ERROR"
+    fi
+    ;;
+  *,remove,*)
+    setup_stage packages
+    if JB_ERROR="$(fwprep jb -remove -root "$ROOT_DIR" -cache "$DATA/cache/packages" 2>&1 >/dev/null)"; then
+      packages_status 0 0 0 ""
+    else
+      echo "fwprep jb -remove failed: $JB_ERROR" >&2
+      packages_status 0 0 0 "$JB_ERROR"
+    fi
+    ;;
+  *)
     packages_status 0 0 0 ""
-  else
-    echo "fwprep jb -remove failed: $JB_ERROR" >&2
-    packages_status 0 0 0 "$JB_ERROR"
-  fi
-  ;;
-*)
-  packages_status 0 0 0 ""
-  ;;
-esac
+    ;;
+  esac
+fi
 
 KERNEL_ARGS=(--root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH")
 # Core Animation's asynchronous layer path races the CPU renderer and SpringBoard

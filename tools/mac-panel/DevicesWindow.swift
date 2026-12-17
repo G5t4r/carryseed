@@ -69,8 +69,8 @@ final class DevicesWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTa
         table.autoresizingMask = [.width]
 
         let add = button("", #selector(create))
-        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New iPhone")
-        add.toolTip = "New iPhone"
+        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Device")
+        add.toolTip = "New Device"
         let actions = NSStackView(views: [add, open, stop, rename, duplicate, delete, reveal])
         for (stepper, range, step) in [(cpu, GuestVM.cpuRange, 1), (memory, GuestVM.memoryRange, 1024)] {
             stepper.minValue = Double(range.lowerBound)
@@ -138,13 +138,14 @@ final class DevicesWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTa
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let device = store.devices[row]
-        let icon = NSImageView(image: NSImage(systemSymbolName: "iphone", accessibilityDescription: "iPhone")!)
+        let icon = NSImageView(image: NSImage(systemSymbolName: device.model.symbol,
+                                                   accessibilityDescription: device.model.name)!)
         icon.symbolConfiguration = .init(pointSize: 28, weight: .regular)
         let name = NSTextField(labelWithString: device.name)
         name.font = .systemFont(ofSize: 14, weight: .semibold)
         name.lineBreakMode = .byTruncatingTail
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let model = NSTextField(labelWithString: "iPhone 13 mini · iOS 27.2.1")
+        let model = NSTextField(labelWithString: device.model.subtitle)
         model.textColor = .secondaryLabelColor
         let labels = NSStackView(views: [name, model])
         labels.orientation = .vertical
@@ -200,7 +201,18 @@ final class DevicesWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTa
         } catch { NSApp.presentError(error) }
     }
 
-    @objc private func create() { add { try store.create() } }
+    @objc private func create() {
+        let alert = NSAlert()
+        alert.messageText = "New Device"
+        alert.addButton(withTitle: DeviceModel.phone.name)
+        alert.addButton(withTitle: DeviceModel.watch.name)
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: add { try store.create(model: .phone) }
+        case .alertSecondButtonReturn: add { try store.create(model: .watch) }
+        default: break
+        }
+    }
 
     @objc private func duplicateSelected() {
         guard let selected, delegate.state(of: selected) == "Stopped" else { return }

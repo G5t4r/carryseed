@@ -805,12 +805,13 @@ private final class SetupView: NSView {
         state = newState
         if newState != .ready { seed.plant() }  // Start iOS: the seed sprouts
         content?.removeFromSuperview()
-        let stack = column([seed], spacing: 16)
+        let watch = vm.device.model == .watch
+        let stack = column(watch ? [] : [seed], spacing: watch ? 10 : 16)
         content = stack
         addSubview(stack)
         let preferred = stack.widthAnchor.constraint(equalTo: widthAnchor, constant: -40)
         preferred.priority = .defaultHigh
-        let place = newState != .ready && headerTop != nil
+        let place = !watch && newState != .ready && headerTop != nil
             ? stack.topAnchor.constraint(equalTo: topAnchor, constant: headerTop!)
             : stack.centerYAnchor.constraint(equalTo: centerYAnchor)
         NSLayoutConstraint.activate([
@@ -832,6 +833,35 @@ private final class SetupView: NSView {
             label.textColor = color
             label.alignment = .center
             return label
+        }
+
+        if watch {
+            switch newState {
+            case .ready:
+                add(label(vm.device.model.subtitle, size: 14, weight: .semibold))
+                let button = NSButton(title: "Start watchOS", target: self, action: #selector(pressedStart))
+                button.keyEquivalent = "\r"
+                stack.addArrangedSubview(button)
+                add(label("The first start downloads about 5 GB from Apple.", size: 12, color: .secondaryLabelColor))
+            case .starting, .stopping:
+                stack.addArrangedSubview(spinner())
+                add(label(newState == .starting ? "Starting watchOS…" : "Stopping watchOS…", size: 14))
+            case .setup(let step):
+                if let error = vm.failure {
+                    add(label(error, size: 12))
+                    stack.addArrangedSubview(NSButton(title: "Restart", target: vm, action: #selector(GuestVM.restart)))
+                } else if step == 0 {
+                    add(label("Downloading watchOS…", size: 14))
+                    add(progress)
+                    add(amount)
+                } else {
+                    stack.addArrangedSubview(spinner())
+                    add(label(step < 0 ? "Starting Linux…" : step == 1 ? "Preparing watchOS…" : "Starting watchOS…", size: 14))
+                }
+            case .unresponsive:
+                add(label("Waiting for Linux to respond…", size: 14))
+            }
+            return
         }
 
         let name = label("Carryseed", size: 30, weight: .bold)
@@ -964,13 +994,13 @@ private final class SetupView: NSView {
         box.borderColor = selected ? .controlAccentColor : .separatorColor
         box.fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
         box.toolTip = device.subtitle.map { "Selected device · \($0)" }
-            ?? "\(device.name) support is coming soon."
+            ?? (device.symbol == "applewatch" ? "Create an Apple Watch in Devices." : "\(device.name) support is coming soon.")
         let image = symbol(device.symbol, size: tall ? 28 : 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
         image.heightAnchor.constraint(equalToConstant: tall ? 36 : 28).isActive = true
         let name = NSTextField(labelWithString: device.name)
         name.font = .systemFont(ofSize: tall ? 14 : 12, weight: .semibold)
         name.textColor = selected ? .labelColor : .secondaryLabelColor
-        let detail = NSTextField(labelWithString: device.subtitle ?? "  Coming soon  ")
+        let detail = NSTextField(labelWithString: device.subtitle ?? (device.symbol == "applewatch" ? "In Devices" : "  Coming soon  "))
         detail.font = .systemFont(ofSize: tall ? 11 : 10, weight: .medium)
         detail.textColor = .secondaryLabelColor
         if !selected {
@@ -1040,6 +1070,7 @@ private final class PanelView: NSView {
     let hud = Banner()
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
+    private let watch: Bool
     private let setup: SetupView
     var dropIPAs: (([URL]) -> Bool)?
 
@@ -1070,17 +1101,18 @@ private final class PanelView: NSView {
     }
 
     init(link: PanelLink, vm: GuestVM) {
+        watch = vm.device.model == .watch
         setup = SetupView(vm: vm)
         self.link = link
         super.init(frame: .zero)
-        setAccessibilityLabel("iOS display")
+        setAccessibilityLabel("\(vm.device.model.os) display")
         wantsLayer = true
         layer?.backgroundColor = NSColor(white: 0.055, alpha: 1).cgColor
         layer?.addSublayer(screenLayer)
         screenLayer.contentsGravity = .resizeAspect
         screenLayer.cornerCurve = .continuous
         screenLayer.masksToBounds = true
-        registerForDraggedTypes([.fileURL])
+        if !watch { registerForDraggedTypes([.fileURL]) }
         addSubview(setup)
         hud.label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         dropTarget.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.74).cgColor
@@ -1357,6 +1389,11 @@ private final class PanelView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         guard let session else { return }
+        // Adapted from upstream tiann/iDroid 4d6d72d. The Crown has one axis.
+        if watch {
+            _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern, 0, 0, 0), session: session)
+            return
+        }
         if !event.hasPreciseScrollingDeltas || (event.phase.isEmpty && event.momentumPhase.isEmpty) {
             _ = link.send(inputRecord(wheelMagic, Float(event.scrollingDeltaY).bitPattern,
                                       Float(event.scrollingDeltaX).bitPattern, 0, 0), session: session)
@@ -1699,6 +1736,10 @@ private final class Settings: NSObject {
         let path = NSTextField(wrappingLabelWithString: (vm.disk.path as NSString).abbreviatingWithTildeInPath)
         path.isSelectable = true
         path.widthAnchor.constraint(equalToConstant: 295).isActive = true
+        if vm.device.model == .watch {
+            reset.title = "Reset watchOS…"
+            charging.title = "On Charger"
+        }
         reset.target = self
         reset.action = #selector(resetIOS)
         let reveal = NSButton(title: "Show in Finder", target: self, action: #selector(showDisk))
@@ -1707,7 +1748,7 @@ private final class Settings: NSObject {
             [NSTextField(labelWithString: "Panel host:"), host],
             [NSTextField(labelWithString: "Linux:"), vmStatus],
             [NSTextField(labelWithString: "CPUs:"), resource("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange)],
-            [NSTextField(labelWithString: "Memory (MiB):"), resource("vmMemory", GuestVM.defaultMemory, GuestVM.memoryRange)],
+            [NSTextField(labelWithString: "Memory (MiB):"), resource("vmMemory", vm.device.model.defaultMemory, GuestVM.memoryRange)],
             [NSGridCell.emptyContentView, NSTextField(labelWithString: "Changes apply on the next start.")],
             [NSTextField(labelWithString: "Data disk:"), path],
             [NSGridCell.emptyContentView, diskSize],
@@ -1718,12 +1759,12 @@ private final class Settings: NSObject {
         slider.isContinuous = false
         slider.target = self
         slider.action = #selector(changeLevel)
-        slider.toolTip = "Set the iOS battery level"
+        slider.toolTip = "Set the \(vm.device.model.os) battery level"
         slider.setAccessibilityLabel("Battery level")
         slider.widthAnchor.constraint(equalToConstant: 210).isActive = true
         charging.target = self
         charging.action = #selector(changeCharging)
-        charging.toolTip = "Connect iOS to external power"
+        charging.toolTip = "Connect \(vm.device.model.os) to external power"
         pinch.toolTip = "Mirror every drag around the center of the screen"
         level.alignment = .right
         level.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
@@ -1761,7 +1802,8 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, mapButton],
             [NSGridCell.emptyContentView, placeStatus],
         ])
-        tabs.addTab("Device", symbol: "iphone", content: device, height: 446)
+        if vm.device.model == .watch { device.cell(for: camera)?.row?.isHidden = true }
+        tabs.addTab("Device", symbol: vm.device.model.symbol, content: device, height: 446)
         mapButton.target = self
         mapButton.action = #selector(openMap)
         mapButton.image = NSImage(systemSymbolName: "map", accessibilityDescription: nil)
@@ -1771,7 +1813,7 @@ private final class Settings: NSObject {
         place.addItems(withTitles: ["None", "This Mac's Location", "Custom"])
         place.target = self
         place.action = #selector(changePlace)
-        place.toolTip = "Where iOS's apps find themselves"
+        place.toolTip = "Where \(vm.device.model.os)'s apps find themselves"
         for (field, name) in [(latitude, "Latitude"), (longitude, "Longitude")] {
             field.placeholderString = name
             field.setAccessibilityLabel(name)
@@ -1785,6 +1827,18 @@ private final class Settings: NSObject {
         placeStatus.widthAnchor.constraint(equalToConstant: 270).isActive = true
         refreshLocation()
 
+        if vm.device.model == .phone { addPackagesTab() }
+        tabs.addAbout()
+        tabs.selectedTabViewItemIndex = 0
+        tabs.preferredContentSize = tabs.tabViewItems[0].viewController?.preferredContentSize ?? .zero
+        window.styleMask = [.titled, .closable]
+        window.setContentSize(tabs.preferredContentSize)
+        window.title = "Settings for " + vm.device.name
+        window.isReleasedWhenClosed = false
+        window.center()
+    }
+
+    private func addPackagesTab() {
         packagesKind.addItems(withTitles: ["Off", "Rootless", "RootHide"])
         packagesKind.autoenablesItems = false
         packagesKind.target = self
@@ -1829,15 +1883,6 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, restartForPackages],
         ]), height: 450)
         refreshPackages()
-
-        tabs.addAbout()
-        tabs.selectedTabViewItemIndex = 0
-        tabs.preferredContentSize = tabs.tabViewItems[0].viewController?.preferredContentSize ?? .zero
-        window.styleMask = [.titled, .closable]
-        window.setContentSize(tabs.preferredContentSize)
-        window.title = "Settings for " + vm.device.name
-        window.isReleasedWhenClosed = false
-        window.center()
     }
 
     private func grid(_ rows: [[NSView]]) -> NSGridView {
@@ -1865,7 +1910,7 @@ private final class Settings: NSObject {
         guard let key = sender.identifier?.rawValue else { return }
         let cpu = key == "vmCPU"
         vm.device.set(sender.integerValue, forKey: key)
-        let value = vm.device.setting(key, cpu ? GuestVM.defaultCPU : GuestVM.defaultMemory,
+        let value = vm.device.setting(key, cpu ? GuestVM.defaultCPU : vm.device.model.defaultMemory,
                                     cpu ? GuestVM.cpuRange : GuestVM.memoryRange)
         sender.integerValue = value
     }
@@ -1877,10 +1922,10 @@ private final class Settings: NSObject {
     @objc private func resetIOS() {
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "Permanently delete all iOS data?"
-        alert.informativeText = "Carryseed will stop Linux, delete data.img including all apps, files and settings, then restart and download iOS again. This cannot be undone."
+        alert.messageText = "Permanently delete all \(vm.device.model.os) data?"
+        alert.informativeText = "Carryseed will stop Linux, delete data.img including all apps, files and settings, then restart and download \(vm.device.model.os) again. This cannot be undone."
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Delete All iOS Data").hasDestructiveAction = true
+        alert.addButton(withTitle: "Delete All \(vm.device.model.os) Data").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         vm.stop { [vm] stopped in if stopped { vm.start(reset: true) } }
     }
@@ -1974,6 +2019,7 @@ private final class Settings: NSObject {
 
     // What the switches say, and what iOS was started with (GET /api/packages).
     func refreshPackages() {
+        guard vm.device.model == .phone else { return }
         let defaults = vm.device
         let kind = chosenKind
         packagesKind.selectItem(at: kind)
@@ -2163,8 +2209,8 @@ private final class Settings: NSObject {
 
     func refresh() {
         resources["vmCPU"]?.integerValue = vm.device.cpu
-        resources["vmMemory"]?.integerValue = vm.device.setting("vmMemory", GuestVM.defaultMemory, GuestVM.memoryRange)
-        refreshCamera()
+        resources["vmMemory"]?.integerValue = vm.device.setting("vmMemory", vm.device.model.defaultMemory, GuestVM.memoryRange)
+        if vm.device.model == .phone { refreshCamera() }
         refreshVM()
         refreshPackages()
         request()
@@ -2509,17 +2555,17 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
     var summary: String {
         switch mode {
         case .none:
-            return "iOS gets no position."
+            return "\(vm.device.model.os) gets no position."
         case .custom:
             guard let c = picked else {
-                return "iOS is at Waikiki, Honolulu. Choose This Mac's Location to use where you are."
+                return "\(vm.device.model.os) is at Waikiki, Honolulu. Choose This Mac's Location to use where you are."
             }
-            return String(format: "iOS is at %.5f, %.5f.", c.latitude, c.longitude)
+            return String(format: "\(vm.device.model.os) is at %.5f, %.5f.", c.latitude, c.longitude)
         case .mac:
             if denied { return "Not allowed: turn on Carryseed in System Settings > Privacy & Security > Location Services." }
             if !CLLocationManager.locationServicesEnabled() { return "Location Services are off on this Mac." }
             guard let l = latest else { return "Waiting for this Mac's location…" }
-            return String(format: "iOS is at %.5f, %.5f (±%.0f m), this Mac's location.",
+            return String(format: "\(vm.device.model.os) is at %.5f, %.5f (±%.0f m), this Mac's location.",
                           l.coordinate.latitude, l.coordinate.longitude, l.horizontalAccuracy)
         }
     }
@@ -2595,7 +2641,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             view?.showHost(context: context, size: size, live: live)
         }
         hostDisplay.start(display: vm.displaySocket)
-        let initialSize = CGSize(width: 320, height: 320 * 2532.0 / 1170)
+        let pixels = device.model.pixels
+        let initialSize = device.model == .watch ? pixels : CGSize(width: 320, height: 320 * pixels.height / pixels.width)
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
@@ -2618,10 +2665,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         toolbar.sizeMode = .small
         window.toolbar = toolbar
         window.contentAspectRatio = initialSize
-        window.contentMinSize = CGSize(width: 300, height: 300 * initialSize.height / initialSize.width)
+        window.contentMinSize = minimumSize(for: initialSize)
         let frame = device.legacy ? "CarryseedMain" : "CarryseedDevice-" + device.id
         if !window.setFrameUsingName(frame) {
-            resizeWindow(width: 390)
+            resizeWindow(width: device.model == .watch ? pixels.width : pixels.width / device.model.scale)
             window.center()
             if let other = NSApp.windows.first(where: { $0 is PanelWindow && $0.isVisible }) {
                 let point = NSPoint(x: other.frame.minX + 26, y: other.frame.maxY - 26)
@@ -2669,7 +2716,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                 DispatchQueue.main.async { self?.view.volume.show(level) }
             }
             audio?.start()
-            cameraLink.start(port: cameraPort)
+            if vm.device.model == .phone { cameraLink.start(port: cameraPort) }
             app.syncZone(vm)
             location.start()
         } else {
@@ -2866,9 +2913,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             presented = 0
             fpsStart = now
         }
-        let state = !started ? "Not started" : vm.state == "Stopping" ? "Stopping iOS…"
+        let state = !started ? "Not started" : vm.state == "Stopping" ? "Stopping \(vm.device.model.os)…"
             : !visible ? "Paused" : snapshot.session == nil ? "Waiting for the Carryseed service…"
-            : latestImage == nil ? "Starting iOS…" : "Connected"
+            : latestImage == nil ? "Starting \(vm.device.model.os)…" : "Connected"
         if connection != state {
             connection = state
             settings?.connection.stringValue = state
@@ -2897,7 +2944,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     @objc func zoomDisplay(_ sender: NSMenuItem) {
-        let actual = view.panelSize == .zero ? 390 : view.displaySize.width / 3
+        let actual = (view.panelSize == .zero ? vm.device.model.pixels : view.displaySize).width / vm.device.model.scale
         resizeWindow(width: sender.tag == 0 ? actual : view.bounds.width * (sender.tag > 0 ? 1.1 : 1/1.1))
     }
 
@@ -2916,18 +2963,24 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
     }
 
+    private func minimumSize(for size: CGSize) -> CGSize {
+        let width = vm.device.model == .watch ? size.width / vm.device.model.scale : 300
+        return CGSize(width: width, height: width * size.height / size.width)
+    }
+
     // The window's shape is the picture's, upright or turned.
     private func fitWindowToPicture(width: CGFloat) {
         let size = view.displaySize
         guard size.width > 0, size.height > 0 else { return }
         window.contentAspectRatio = size
-        window.contentMinSize = CGSize(width: 300, height: 300 * size.height / size.width)
+        window.contentMinSize = minimumSize(for: size)
         resizeWindow(width: width)
     }
 
     // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
     // iOS turns the app if it has a landscape layout; the window turns the picture either way.
     @objc func rotateDevice(_ sender: NSMenuItem) {
+        guard vm.device.model == .phone else { return }
         let turn = max(-1, min(1, view.turn + sender.tag))
         guard turn != view.turn else { return }
         // The picture keeps its scale: points of the window a pixel of the panel.
@@ -3014,7 +3067,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     // Files join a queue and install one at a time, in order; a failure does not stop the rest.
     func install(_ files: [URL]) {
-        guard !closing else { return }
+        guard vm.device.model == .phone, !closing else { return }
         let new = files.filter { file in !installQueue.contains(file) }
         guard !new.isEmpty else { return }
         installQueue += new
@@ -3238,7 +3291,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             if item.representedObject as? String == LocationSync.Mode.custom.rawValue, let c = location.custom {
                 item.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
             }
-        case #selector(restartSpringBoard): return vm.webPanelURL != nil
+        case #selector(rotateDevice(_:)), #selector(chooseApp): return vm.device.model == .phone
+        case #selector(restartSpringBoard): return vm.device.model == .phone && vm.webPanelURL != nil
         default: break
         }
         return true
@@ -3263,20 +3317,29 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         var id: NSToolbarItem.Identifier { .init(symbol) }
     }
 
+    static let home = Command(title: "Home", symbol: "house", key: "H", action: #selector(pressButton(_:)), tag: 0x40)
+    static let lock = Command(title: "Lock", symbol: "lock", key: "l", action: #selector(pressButton(_:)), tag: 0x30)
     static let commands = [
-        Command(title: "Home", symbol: "house", key: "H", action: #selector(pressButton(_:)), tag: 0x40),
-        Command(title: "Lock", symbol: "lock", key: "l", action: #selector(pressButton(_:)), tag: 0x30),
+        home, lock,
         Command(title: "Volume Down", symbol: "speaker.minus", key: "\u{f701}", action: #selector(pressButton(_:)), tag: 0xea),
         Command(title: "Volume Up", symbol: "speaker.plus", key: "\u{f700}", action: #selector(pressButton(_:)), tag: 0xe9),
         Command(title: "Screenshot", symbol: "camera", key: "s", action: #selector(screenshot), tag: 0),
         Command(title: "Install App…", symbol: "square.and.arrow.down", key: "o", action: #selector(chooseApp), tag: 0),
     ]
 
+    static let sideButton = Command(title: "Side Button", symbol: "power", key: "l",
+                                    action: #selector(pressButton(_:)), tag: 0x30)
+
+    private var toolbarCommands: [Command] {
+        guard vm.device.model == .watch else { return Self.commands }
+        return [Self.home, Self.sideButton]
+    }
+
     // The app's own Settings, at the far right after the device buttons, apart from them.
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + Self.commands.map(\.id) + [.space, Self.settingsItem]
+        [.flexibleSpace] + toolbarCommands.map(\.id) + [.space, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -3297,7 +3360,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.visibilityPriority = .high
             return item
         }
-        guard let command = Self.commands.first(where: { $0.id == id }) else { return nil }
+        guard let command = toolbarCommands.first(where: { $0.id == id }) else { return nil }
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = command.title
         item.paletteLabel = command.title
@@ -3340,7 +3403,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func press(_ tag: Int) {
-        if tag == 0x40 {
+        if tag == 0x40 && vm.device.model == .phone {
             view.homeSwipe()
             return
         }
@@ -3531,9 +3594,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     }
 
     func focus(_ controller: DeviceController?) {
-        for item in deviceActions { item.target = controller }
-        appsItem.submenu = controller?.appsMenu ?? emptyApps
-        appsItem.isEnabled = controller != nil
+        let watch = controller?.vm.device.model == .watch
+        for item in deviceActions {
+            item.target = controller
+            if item.tag == 0x30 {
+                let command = watch ? DeviceController.sideButton : DeviceController.lock
+                item.title = command.title
+                item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
+            }
+            if item.tag == 0xea || item.tag == 0xe9 { item.isHidden = watch }
+        }
+        appsItem.submenu = watch ? emptyApps : controller?.appsMenu ?? emptyApps
+        appsItem.isEnabled = controller != nil && !watch
         if let controller { followSettings(controller) }
     }
 
@@ -3561,8 +3633,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         }
         let window = settings?.window ?? placeholder ?? makePlaceholder()
         if let previous, window !== previous {
-            let index = (previous.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex ?? 0
-            (window.contentViewController as? SettingsTabs)?.selectedTabViewItemIndex = index
+            if let old = previous.contentViewController as? SettingsTabs,
+               let tabs = window.contentViewController as? SettingsTabs,
+               old.tabViewItems.indices.contains(old.selectedTabViewItemIndex) {
+                let title = old.tabViewItems[old.selectedTabViewItemIndex].label
+                tabs.selectedTabViewItemIndex = tabs.tabViewItems.firstIndex { $0.label == title } ?? 0
+            }
             window.setFrameTopLeftPoint(NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
         }
         settings?.refresh()
@@ -3575,10 +3651,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" }
         guard !files.isEmpty else { return }
         guard launched else { pendingFiles += files; return }
-        if let target = keyDevice ?? (controllers.count == 1 ? controllers.values.first : nil), !target.closing {
+        if let target = keyDevice ?? (controllers.count == 1 ? controllers.values.first : nil), !target.closing, target.vm.device.model == .phone {
             target.install(files)
         } else if let store {
-            let devices = store.devices.filter { controllers[$0.id]?.closing != true }
+            let devices = store.devices.filter { $0.model == .phone && controllers[$0.id]?.closing != true }
             guard !devices.isEmpty else { return }
             let alert = NSAlert()
             alert.messageText = "Choose a device to install the apps on"

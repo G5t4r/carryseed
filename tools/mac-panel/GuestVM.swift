@@ -211,6 +211,7 @@ final class GuestVM: NSObject {
     // Settings holds the other back while iOS is not running to say.
     nonisolated static let installedKey = "packagesInstalled"
     var packages: String? {
+        guard device.model == .phone else { return nil }
         if device.bool(forKey: Self.roothideKey) { return "roothide" }
         guard device.bool(forKey: Self.sileoKey) else { return device.bool(forKey: Self.removeKey) ? "remove" : nil }
         return device.bool(forKey: Self.tweaksKey) ? "sileo,tweaks" : "sileo"
@@ -274,7 +275,7 @@ final class GuestVM: NSObject {
             report("Starting")
             Task {
                 let reason = await boot.run(bin: gpuBin, resources: resources, disk: disk, log: log,
-                                            cpu: cpu, memory: memory, bridges: bridges,
+                                            cpu: cpu, memory: memory, model: device.model, bridges: bridges,
                                             display: displaySocket, packages: packages) { report("Running") }
                 gpu = nil
                 diskLock = nil
@@ -319,7 +320,7 @@ private final class GPUBoot {
     // krun-vm (spikes/mac-gpu/krun-vm.c): the guest's RAM in shared memory, gpu-host over it, and
     // libkrun's VM with every port a socket in `sockets`. gpu-host's output goes to its log.
     func run(bin: URL, resources: URL, disk: URL, log: URL, cpu: Int, memory: Int,
-             bridges: [PortBridge], display: HostDisplaySocket, packages: String?, ready: () -> Void) async -> String? {
+             model: DeviceModel, bridges: [PortBridge], display: HostDisplaySocket, packages: String?, ready: () -> Void) async -> String? {
         guard !stopRequested else { return nil }
         let home = disk.deletingLastPathComponent().appendingPathComponent("gpu")
         let hostLog = log.deletingLastPathComponent().appendingPathComponent("gpu-host.log")
@@ -338,7 +339,8 @@ private final class GPUBoot {
             env["CARRYSEED_GVPROXY"] = bin.appendingPathComponent("gvproxy").path
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
-            env["CARRYSEED_MODE"] = "1170x2532"
+            env["CARRYSEED_DEVICE"] = model.rawValue
+            env["CARRYSEED_MODE"] = "\(Int(model.pixels.width))x\(Int(model.pixels.height))"
             // (Set already: a test's choice, which leaves Settings' as they are.)
             if env["CARRYSEED_PACKAGES"] == nil { env["CARRYSEED_PACKAGES"] = packages }
             vm.environment = env

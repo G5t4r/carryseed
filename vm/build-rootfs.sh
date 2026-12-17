@@ -17,10 +17,12 @@ require_helper installer idroid-pkgclient
 require_helper installer libroot.dylib
 require_helper camera ISP.mediacapture camera
 require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle
-# The Metal driver for iOS (scripts/build-gpu.sh bundle) and its projects' licenses.
+require_helper gpu reims-graphics.bundle/reims-graphics gpu/bundle-watch
+# The Metal drivers for iOS and watchOS (scripts/build-gpu.sh bundle) and their projects' licenses.
 mkdir -p build/vm
 rm -rf build/vm/gpu
-mkdir build/vm/gpu
+mkdir -p build/vm/gpu/watch
+cp -R build/gpu/bundle-watch/reims-graphics.bundle build/vm/gpu/watch/
 cp -R build/gpu/bundle/reims-graphics.bundle build/vm/gpu/
 for p in reims-vgpu metal2vulkan; do
     echo "== $p"; cat "work/src/$p/LICENSE"; echo
