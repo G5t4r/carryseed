@@ -174,7 +174,7 @@
    "panel": {"width": 1488, "height": 2266, "ppi": 326, "scale": 2},
    "firstStart": {"downloadGB": 10, "diskGB": 35},
    "memoryMB": 8192,
-   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": true}
+   "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": true}
   },
   {
    "identifier": "iPad16,8",
@@ -198,7 +198,7 @@
    "panel": {"width": 1640, "height": 2360, "ppi": 264, "scale": 2},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
    "memoryMB": 8192,
-   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": true}
+   "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": true}
   },
   {
    "identifier": "Watch7,1",
