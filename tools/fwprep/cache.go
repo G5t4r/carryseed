@@ -64,191 +64,204 @@ func cbz64(from uint64, n uint32, to uint64) uint32 {
 // what must be there otherwise, and so is what sum is of: the way to check the firmware's
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
 // a prepared cache.
-var codePatches = append([]codePatch{
-	// 24B156 CADisplayMode.colorGamut feeds FrontBoard's display mode and UIKit's
-	// asset selection. CAEnableDeepFramebuffer=false (data.go) also clears
-	// supportsExtendedColors. Keep that rendering constraint, but report the
-	// sole built-in panel's gamut from the same Gestalt capability QuartzCore
-	// checks before applying the preference. Revisit for external displays.
-	// adrp/add x0, HasExtendedColorDisplay (0x1e227feb0); bl MGGetBoolAnswer.
-	{addr: 0x18439D638, sum: "176efaad24fd40815b4520174cafca1e1f635d93d757b1de5f0760f5fb718bd4",
-		words: []uint32{0xD02EF700, 0x913AC000, 0x80000000 | branch(0x18439D640, 0x1881507C0)}},
-	// QuartzCore: no Metal device exists, so the window server composites in software.
-	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
-	// (the CPU renderer every server carries); render_update/render_surface take whatever
-	// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
-	// kernel/loader.cpp.)
-	{addr: 0x184301BB4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x184301BB4, 0x1846713D8)}},
-	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
-	{addr: 0x1846BA540, words: []uint32{0xD2800000, 0xD65F03C0}},
-	// 24B156 PosterBoard, PBFInitialPosterHelper's provider/descriptor choice.
-	// Mercury cannot create its wallpaper coordinator without Metal. Use the
-	// existing CollectionsPoster path at 0x222D74B34, which gets the device's
-	// wallpaper ID from WKDefaultWallpaperManager. Leave saved posters alone.
-	// Test the renderer above at runtime (adrp/ldr w9, tbz w9,31): the CPU
-	// branch has bit 31 clear, the entry restored by restore_metal_compositor
-	// has it set. On GPU, index the adjacent space.dynamic and celosia.timeOfDay
-	// CFStrings by PUIFeatureEnabled's boolean (x20 = 0x26B408DB0 + x0*32),
-	// then continue into the original product-type checks.
-	{addr: 0x222D74AF8, sum: "d36fa96ef9ede171b9c3218e969583c166f11687fb90f9a8e857766d2bdaf722",
-		words: []uint32{0xB0B0AC69, 0xB94BB529, 0x36F801A9, 0x902434B4, 0x8B001694, 0x9136C294}},
-	// 24B156 CoreMaterial: the software compositor cannot sample the backdrop.
-	// After isBackdropRequiredEver, send only software backdrops down the existing
-	// no-backdrop path (including the captureOnly check, filter reset and disable).
-	// Use the zero padding after CoreMaterial __TEXT. The method saves x22 and
-	// otherwise leaves it unused. Set w22 only when overriding a requested backdrop.
-	{addr: 0x1BBD139EC, sum: "2b7115b526bf1275a0cf5b4ae0e383c7b54451eb686212224d2f46cb7da14f1a",
-		words: []uint32{branch(0x1BBD139EC, 0x1BBD22E28)}},
-	{addr: 0x1BBD13AB4, sum: "1cf1e663d70d51c0f775f79069c0155873d80e3f0ee054755cb5e23a3d0e53b4",
-		words: []uint32{branchLink(0x1BBD13AB4, 0x1BBD22E48)}},
-	{addr: 0x1BBD22E28, sum: "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb",
-		words: []uint32{
-			0x52800016, 0x360000A0, // mov w22,0; tbz w0,0, ...e40
-			0xF0E42EE9, 0xB94BB529, 0x37F80069, // renderer as above; tbnz w9,31, ...e44
-			0x52800036, branch(0x1BBD22E40, 0x1BBD13A8C), branch(0x1BBD22E44, 0x1BBD139F0),
-			// tintColor interpolates recipe tintAlpha, which can be transparent.
-			// Keep its RGB but ask MTColor for alpha 1 before the original claim
-			// and CGColor conversion. Leave naturally translucent layers alone.
-			0x35000056, branch(0x1BBD22E4C, 0x1C007A5D0), // cbnz w22, ...e50; b tintColor
-			branchLink(0x1BBD22E50, 0x1C007A5D0), 0x1E6E1000, // tintColor; fmov d0,1
-			branchLink(0x1BBD22E58, 0x1C0046FF0), branch(0x1BBD22E5C, 0x1BBD13AB8),
-		}},
-	// 24B156 ControlCenterUIKit: CCUIOverlayBackgroundView.configureBackdrop,
-	// just after addSubview: (x19 is the retained container). On CPU give it
-	// a black fill and skip both the "overlayBackground" MTMaterialView and
-	// the advanced CABackdropLayer setup. GPU resumes after the original release.
-	{addr: 0x227963EE8, sum: "8d610c227789109d63a6d59825dc9f6b9784f053e2a20effcb4eff44bfcb7301",
-		words: []uint32{branch(0x227963EE8, 0x227977580)}},
-	// setPresentationProgress: use the container alpha path on CPU (the
-	// optional extra dimming view is nil). Keep the scene capability test on GPU.
-	{addr: 0x227964F58, sum: "aba66cc0ead1b888daa4d97bc5b540ca6eecdfbd0e4bc84740dc177070d3a874",
-		words: []uint32{branchLink(0x227964F58, 0x2279775C8)}},
-	// ControlCenterUIKit __TEXT padding. Start hidden and let the gesture
-	// fade in the dim. Use 7/8 opacity to obscure detail without a blur.
-	{addr: 0x227977580, sum: "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
-		words: []uint32{
-			0xD0AE4C49, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...594
-			branchLink(0x22797758C, 0x22813F380), branch(0x227977590, 0x227963EEC),
-			0xD0204448, 0xF9476D00, 0x6F00E400, 0x1E6D9001, // UIColor, d0=0, d1=0.875
-			branchLink(0x2279775A4, 0x22800CBD0),                         // colorWithWhite:alpha:
-			0xAA0003E2, 0xAA1303E0, branchLink(0x2279775B0, 0x2280021B0), // setBackgroundColor:
-			0x6F00E400, 0xAA1303E0, branchLink(0x2279775BC, 0x228002140), // setAlpha:0
-			branchLink(0x2279775C0, 0x22813F380), branch(0x2279775C4, 0x2279644BC), // release x19; epilogue
-			0xD0AE4C49, 0xB94BB529, 0x36F80049, // renderer; tbz w9,31, ...5d8
-			branch(0x2279775D4, 0x228124E90), 0x52800020, 0xD65F03C0, // supportsAdvancedBackdropRendering or YES
-		}},
-	// 24B156 ControlCenterUI: CCUIContentModuleContentContainerView._configureGlass
-	// tests moduleProvidesOwnPlatter. Clear our fill when the module takes over.
-	{addr: 0x2265B315C, sum: "e83ab5d7275bda71b72ce0b4e99b70449c887fa508ec6b503c1164bcebf2ca6b",
-		words: []uint32{branch(0x2265B315C, 0x22665B780)}},
-	// CCUIContentModuleContainerViewController._applyTreatmentToContainerView:
-	// applies the same glass styles to individual containerViewsForPlatterTreatment.
-	{addr: 0x2265C08D4, sum: "348971c7ccbf7017a688d127509417ffae22b51a704489442fdf2edb25efba1b",
-		words: []uint32{branch(0x2265C08D4, 0x22665B7A0)}},
-	// ControlCenterUI __TEXT padding. Renderer checks preserve NZCV for the
-	// displaced GPU branches. CPU shares one fill using the overlay's Reduce
-	// Transparency systemDarkGrayColor. Leave container corner radii intact.
-	{addr: 0x22665B780, sum: "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
-		words: []uint32{
-			0xD0AEE529, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...794
-			0x54ABCEC1, branch(0x22665B790, 0x2265B3160), // b.ne 0x2265b3164; else remove glass
-			0x54000141, 0xD2800002, branch(0x22665B79C, 0x2280021B0), // b.ne ...7bc; else setBackgroundColor:nil
-			0xD0AEE529, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...7b4
-			0x54B289E0, branch(0x22665B7B0, 0x2265C08D8), // b.eq 0x2265c08e8; else test subdued
-			branchLink(0x22665B7B4, 0x22665B7BC), branch(0x22665B7B8, 0x2265C08F4), // fill; resume release
-			0xD503237F, 0xA9BF7BE0, // pacibsp; stp x0,lr,[sp,-16]!
-			0xD020DD28, 0xF9476D00, branchLink(0x22665B7CC, 0x22804F000), // UIColor.systemDarkGrayColor
-			0xAA0003E2, 0xA8C17BE0, 0xD50323FF, branch(0x22665B7DC, 0x2280021B0), // x2=color; restore; setBackgroundColor:
-		}},
-	// 24B156 UIKitCore: _UIAlertControllerPhoneTVMacView's _updateGlassBackground
-	// installs a _UIViewGlass whose _resolvedMaterialUsingTraitCollection:size:
-	// returns nil. In the glass, non-popover case only, use UIColor.systemBackgroundColor
-	// on the view itself on CPU. Rejoin for the style's corner curve and radius.
-	// Use the padding after UIKitCore __TEXT. GPU resumes the _UIViewGlass allocation.
-	{addr: 0x18543AFEC, sum: "77f2dcb67da428a53eabca63109538c1b0f6ce2e0c4229429a11c387d663c22d",
-		words: []uint32{branch(0x18543AFEC, 0x1867A0ED4)}},
-	{addr: 0x1867A0ED4, sum: "7955cb2de90dd9efc6df9fdbf5f5d10c114f4135a9a6b52db1003be749e32f7a",
-		words: []uint32{
-			0xB0FEDB09, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...ee8
-			0xF02CFA68, branch(0x1867A0EE4, 0x18543AFF0), // relocated adrp x8, _UIViewGlass page
-			0xF02CFA48, 0xF9444D00, branchLink(0x1867A0EF0, 0x1880FE870), // UIColor GOT; systemBackgroundColor
-			0xAA0003E2, 0xAA1303E0, branchLink(0x1867A0EFC, 0x1880D48C0), // [self setBackgroundColor:x2]
-			0xD2800014, branch(0x1867A0F04, 0x18543B018), // x20 = nil for release of skipped glass
-		}},
-	// 24B156 UIKitCore: UIView._setBackground: unwraps _UIViewGlass at
-	// 0x184985BBC. _UITabBarPlatterView (wantsMaterial) builds the same Swift
-	// material directly at 0x18603F188. SpringBoardHome dock and search pill
-	// glass use the same witness and setter (0x1C5CDA080 and 0x1C5CDA3E4).
-	// Intercept the setter before it compares or installs the material.
-	// x19 owns the argument, x22 is self.
-	{addr: 0x184766D10, sum: "b811034370cee20bad0c9b3c5a79c364eb5315f2cbdeefca144413db5b95d658",
-		words: []uint32{branch(0x184766D10, 0x1867A0F08)}},
-	// UIKitCore __TEXT padding. Match the glass witness table only, leaving
-	// nil, groups and other materials alone. Feed a dynamic UIColor back through
-	// _setBackground: so removal and trait changes still work. Its witness is
-	// different (0x184985C84). Use the setter's own argument cleanup on return.
-	{addr: 0x1867A0F08, sum: "f2c0d5456a983ecd12e314fcfa19879179fc8424343baeb1325457472ae85601",
-		words: []uint32{
-			0xF9400E69, cbz64(0x1867A0F0C, 9, 0x1867A0F4C), // nil metadata
-			0xB0FEDB09, 0xB94BB529, 0x37F801A9, // renderer; tbnz w9,31, ...f4c
-			0xF9401269, 0xD02DD94A, 0x9102214A, // [x19+32], 0x1e22ca088
-			0xEB0A013F, 0x54000101, // cmp x9,x10; b.ne ...f4c
-			0xF02CFA48, 0xF9444D00, branchLink(0x1867A0F38, 0x1880CF6D0), // UIColor.secondarySystemBackgroundColor
-			0xAA0003E2, 0xAA1603E0, branchLink(0x1867A0F44, 0x188059000), // [self _setBackground:color]
-			branch(0x1867A0F48, 0x1847671B8),             // destroy original glass
-			0xAA1403E0, branch(0x1867A0F50, 0x184766D14), // original mov x0,x20
-		}},
-	// 24B156 UIKitCore: the floating provider also gives _UILiquidLensView
-	// a separate _UITabSelectionView as its resting background (0x18499CA5C).
-	// In updateBackground, only intervene when neither an override nor a
-	// selectionBackgroundColor was supplied and it would enable CABackdropLayer.
-	{addr: 0x1849A3D84, sum: "fe8f16e183c84b5011837a940c18fcf3049b5525eebb34671dda8f412315d3bf",
-		words: []uint32{branch(0x1849A3D84, 0x1867A0F54)}},
-	// UIKitCore __TEXT padding. CPU takes the existing solid selection path
-	// (disable backdrop, set background, release color) with a distinct grey.
-	// GPU keeps the gaussianBlur and colorMatrix filters.
-	{addr: 0x1867A0F54, sum: "85759b3811ff7dc47b03792ac85317be51431a3f9e01dcafce317ed736a391b0",
-		words: []uint32{
-			0xB0FEDB09, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...f68
-			0xAA1503E0, branch(0x1867A0F64, 0x1849A3D88), // original mov x0,x21
-			0xF02CFA48, 0xF9444D00, branchLink(0x1867A0F70, 0x1880FEA50), // UIColor.systemGray4Color
-			branchLink(0x1867A0F74, 0x1881399E0),         // objc_retain
-			0xAA0003F4, branch(0x1867A0F7C, 0x1849A3D14), // x20 = retained selection color
-		}},
-	// PencilKit: +[PKMetalResourceHandler sharedResourceHandlerWithDevice:] makes a handler
-	// even for a nil device, and the handler's block then builds its compute pipelines from
-	// functions a nil device never made: Metal aborts on "computeFunction must not be nil".
-	// Without a GPU that is every app that shows PencilKit's canvas: opening a picture in
-	// Files (Preview's markup) ends the app. The method is objc_direct: callers bl to it
-	// with no selector, so x0 is the class and x1 the device (it retains x1, then
-	// objc_opt_self's x0). Its pacibsp (a no-op with the keys off) becomes
-	// cbz x1 to -[PKSelectionView editingInteractionConfiguration], whose body is
-	// mov x0, #0; ret: no device, no handler. A device goes on as before, so where the GPU's
-	// host runs nothing is put back.
-	{addr: 0x1CADFADFC, expect: []uint32{0xD503237F}, words: []uint32{cbz64(0x1CADFADFC, 1, 0x1CAE33654)}},
-	// CA::OGL::Context::push_surface asserts (ogl-context.cpp:1309) on a surface missing from
-	// the context's lists; the software context's IOSurface wrapper never adds its surface
-	// (the Metal one does), which ends backboardd at the app-to-home zoom. The not-found
-	// branch adds it instead (mov x0, x21; mov x1, x20; bl Context::add_surface; b found).
-	// Harmless where Metal runs: only a surface that used to assert goes this way.
-	{addr: 0x18434F8C4, sum: "f783863af5fa4cb48aa0e3fcba49ef2d8018c10b258a43a90c3eccf467d8e7c6",
-		words: []uint32{0xAA1503E0, 0xAA1403E1, 0x9402997F, branch(0x18434F8D0, 0x18434F8FC)}},
-	// NeutrinoCore: -[NUDevice_iOS _newRendererWithOptions:error:] asserts "Software renderer
-	// is unsupported" without a Metal device (SBRendererService: black wallpaper; widget
-	// renderers). Its failing branch returns [[NUSoftwareRenderer alloc] initWithOptions:]
-	// instead (a NURenderer over a software_renderer CIContext): adrp/ldr the class from the
-	// superref at 0x1E16A4FF0, bl objc_alloc, mov x2, x19, bl initWithOptions:, b to the
-	// Metal branch's tail.
-	{addr: 0x1BFA6F470, sum: "ce774756cd4460c0715aaca6b741e78a0cf8531e26db1b27cf893ed8ec1a56c6",
-		words: []uint32{0xB010E1A8, 0xF947F900, 0x941A8FDA, 0xAA1303E2, 0x94173010, branch(0x1BFA6F484, 0x1BFA6F44C)}},
-	// CoreImage: -[CIContext initWithOptions:] without a Metal device falls back to the GL
-	// context (nil on iOS 27): make it the CPU one (CI::SWContext) instead, and drop the nil
-	// exit for "GLES 3 but no Metal".
-	{addr: 0x1A59AD2A8, sum: "ea1794906f8138adfa4c443d8d0d618e1c5f49a2cbbfbe613433a9ff0e4beca6",
-		words: []uint32{0x949AE3BA}}, // bl internalSWContextWithOptions:
-	{addr: 0x1A59AD100, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
-		words: []uint32{0xD503201F}}, // tbz -> nop
-}, append(weatherSkyPatches(), lockClockPatches()...)...)
+var codePatches = iosCodePatches(0x26B408DB0, 0x268201ED8,
+	"d36fa96ef9ede171b9c3218e969583c166f11687fb90f9a8e857766d2bdaf722")
+var padCodePatches = iosCodePatches(0x26B3CC990, 0x2681F0C18,
+	"ec641e99c1dc2ed71563919f0dfb6c69fd2c4314566ac24278bdadb1a71520c5")
+
+// Both 24B156 caches have the same code and padding addresses here. PosterBoard's
+// CFStrings and the UIColor slot shared by the two Control Center images moved.
+func iosCodePatches(posterStrings, ccUIColor uint64, posterSum string) []codePatch {
+	// ldr x0,[x8,#pageoff] after adrp x8 in each Control Center trampoline.
+	loadUIColor := uint32(0xF9400100) | uint32(ccUIColor&0xFFF)>>3<<10
+	return append([]codePatch{
+		// 24B156 CADisplayMode.colorGamut feeds FrontBoard's display mode and UIKit's
+		// asset selection. CAEnableDeepFramebuffer=false (data.go) also clears
+		// supportsExtendedColors. Keep that rendering constraint, but report the
+		// sole built-in panel's gamut from the same Gestalt capability QuartzCore
+		// checks before applying the preference. Revisit for external displays.
+		// adrp/add x0, HasExtendedColorDisplay (0x1e227feb0); bl MGGetBoolAnswer.
+		{addr: 0x18439D638, sum: "176efaad24fd40815b4520174cafca1e1f635d93d757b1de5f0760f5fb718bd4",
+			words: []uint32{0xD02EF700, 0x913AC000, 0x80000000 | branch(0x18439D640, 0x1881507C0)}},
+		// QuartzCore: no Metal device exists, so the window server composites in software.
+		// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
+		// (the CPU renderer every server carries); render_update/render_surface take whatever
+		// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
+		// kernel/loader.cpp.)
+		{addr: 0x184301BB4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x184301BB4, 0x1846713D8)}},
+		// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
+		{addr: 0x1846BA540, sum: "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4",
+			words: []uint32{0xD2800000, 0xD65F03C0}},
+		// 24B156 PosterBoard, PBFInitialPosterHelper's provider/descriptor choice.
+		// Mercury cannot create its wallpaper coordinator without Metal. Use the
+		// existing CollectionsPoster path at 0x222D74B34, which gets the device's
+		// wallpaper ID from WKDefaultWallpaperManager. Leave saved posters alone.
+		// Test the renderer above at runtime (adrp/ldr w9, tbz w9,31): the CPU
+		// branch has bit 31 clear, the entry restored by restore_metal_compositor
+		// has it set. On GPU, index the adjacent space.dynamic and celosia.timeOfDay
+		// CFStrings by PUIFeatureEnabled's boolean (x20 = posterStrings + x0*32),
+		// then continue into the original product-type checks.
+		{addr: 0x222D74AF8, sum: posterSum,
+			words: []uint32{0xB0B0AC69, 0xB94BB529, 0x36F801A9,
+				adrp(0x222D74B04, 20, posterStrings), 0x8B001694, 0x91000294 | uint32(posterStrings&0xFFF)<<10}},
+		// 24B156 CoreMaterial: the software compositor cannot sample the backdrop.
+		// After isBackdropRequiredEver, send only software backdrops down the existing
+		// no-backdrop path (including the captureOnly check, filter reset and disable).
+		// Use the zero padding after CoreMaterial __TEXT. The method saves x22 and
+		// otherwise leaves it unused. Set w22 only when overriding a requested backdrop.
+		{addr: 0x1BBD139EC, sum: "2b7115b526bf1275a0cf5b4ae0e383c7b54451eb686212224d2f46cb7da14f1a",
+			words: []uint32{branch(0x1BBD139EC, 0x1BBD22E28)}},
+		{addr: 0x1BBD13AB4, sum: "1cf1e663d70d51c0f775f79069c0155873d80e3f0ee054755cb5e23a3d0e53b4",
+			words: []uint32{branchLink(0x1BBD13AB4, 0x1BBD22E48)}},
+		{addr: 0x1BBD22E28, sum: "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb",
+			words: []uint32{
+				0x52800016, 0x360000A0, // mov w22,0; tbz w0,0, ...e40
+				0xF0E42EE9, 0xB94BB529, 0x37F80069, // renderer as above; tbnz w9,31, ...e44
+				0x52800036, branch(0x1BBD22E40, 0x1BBD13A8C), branch(0x1BBD22E44, 0x1BBD139F0),
+				// tintColor interpolates recipe tintAlpha, which can be transparent.
+				// Keep its RGB but ask MTColor for alpha 1 before the original claim
+				// and CGColor conversion. Leave naturally translucent layers alone.
+				0x35000056, branch(0x1BBD22E4C, 0x1C007A5D0), // cbnz w22, ...e50; b tintColor
+				branchLink(0x1BBD22E50, 0x1C007A5D0), 0x1E6E1000, // tintColor; fmov d0,1
+				branchLink(0x1BBD22E58, 0x1C0046FF0), branch(0x1BBD22E5C, 0x1BBD13AB8),
+			}},
+		// 24B156 ControlCenterUIKit: CCUIOverlayBackgroundView.configureBackdrop,
+		// just after addSubview: (x19 is the retained container). On CPU give it
+		// a black fill and skip both the "overlayBackground" MTMaterialView and
+		// the advanced CABackdropLayer setup. GPU resumes after the original release.
+		{addr: 0x227963EE8, sum: "8d610c227789109d63a6d59825dc9f6b9784f053e2a20effcb4eff44bfcb7301",
+			words: []uint32{branch(0x227963EE8, 0x227977580)}},
+		// setPresentationProgress: use the container alpha path on CPU (the
+		// optional extra dimming view is nil). Keep the scene capability test on GPU.
+		{addr: 0x227964F58, sum: "aba66cc0ead1b888daa4d97bc5b540ca6eecdfbd0e4bc84740dc177070d3a874",
+			words: []uint32{branchLink(0x227964F58, 0x2279775C8)}},
+		// ControlCenterUIKit __TEXT padding. Start hidden and let the gesture
+		// fade in the dim. Use 7/8 opacity to obscure detail without a blur.
+		{addr: 0x227977580, sum: "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+			words: []uint32{
+				0xD0AE4C49, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...594
+				branchLink(0x22797758C, 0x22813F380), branch(0x227977590, 0x227963EEC),
+				adrp(0x227977594, 8, ccUIColor), loadUIColor, 0x6F00E400, 0x1E6D9001, // UIColor, d0=0, d1=0.875
+				branchLink(0x2279775A4, 0x22800CBD0),                         // colorWithWhite:alpha:
+				0xAA0003E2, 0xAA1303E0, branchLink(0x2279775B0, 0x2280021B0), // setBackgroundColor:
+				0x6F00E400, 0xAA1303E0, branchLink(0x2279775BC, 0x228002140), // setAlpha:0
+				branchLink(0x2279775C0, 0x22813F380), branch(0x2279775C4, 0x2279644BC), // release x19; epilogue
+				0xD0AE4C49, 0xB94BB529, 0x36F80049, // renderer; tbz w9,31, ...5d8
+				branch(0x2279775D4, 0x228124E90), 0x52800020, 0xD65F03C0, // supportsAdvancedBackdropRendering or YES
+			}},
+		// 24B156 ControlCenterUI: CCUIContentModuleContentContainerView._configureGlass
+		// tests moduleProvidesOwnPlatter. Clear our fill when the module takes over.
+		{addr: 0x2265B315C, sum: "e83ab5d7275bda71b72ce0b4e99b70449c887fa508ec6b503c1164bcebf2ca6b",
+			words: []uint32{branch(0x2265B315C, 0x22665B780)}},
+		// CCUIContentModuleContainerViewController._applyTreatmentToContainerView:
+		// applies the same glass styles to individual containerViewsForPlatterTreatment.
+		{addr: 0x2265C08D4, sum: "348971c7ccbf7017a688d127509417ffae22b51a704489442fdf2edb25efba1b",
+			words: []uint32{branch(0x2265C08D4, 0x22665B7A0)}},
+		// ControlCenterUI __TEXT padding. Renderer checks preserve NZCV for the
+		// displaced GPU branches. CPU shares one fill using the overlay's Reduce
+		// Transparency systemDarkGrayColor. Leave container corner radii intact.
+		{addr: 0x22665B780, sum: "2ea9ab9198d1638007400cd2c3bef1cc745b864b76011a0e1bc52180ac6452d4",
+			words: []uint32{
+				0xD0AEE529, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...794
+				0x54ABCEC1, branch(0x22665B790, 0x2265B3160), // b.ne 0x2265b3164; else remove glass
+				0x54000141, 0xD2800002, branch(0x22665B79C, 0x2280021B0), // b.ne ...7bc; else setBackgroundColor:nil
+				0xD0AEE529, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...7b4
+				0x54B289E0, branch(0x22665B7B0, 0x2265C08D8), // b.eq 0x2265c08e8; else test subdued
+				branchLink(0x22665B7B4, 0x22665B7BC), branch(0x22665B7B8, 0x2265C08F4), // fill; resume release
+				0xD503237F, 0xA9BF7BE0, // pacibsp; stp x0,lr,[sp,-16]!
+				adrp(0x22665B7C4, 8, ccUIColor), loadUIColor, branchLink(0x22665B7CC, 0x22804F000), // UIColor.systemDarkGrayColor
+				0xAA0003E2, 0xA8C17BE0, 0xD50323FF, branch(0x22665B7DC, 0x2280021B0), // x2=color; restore; setBackgroundColor:
+			}},
+		// 24B156 UIKitCore: _UIAlertControllerPhoneTVMacView's _updateGlassBackground
+		// installs a _UIViewGlass whose _resolvedMaterialUsingTraitCollection:size:
+		// returns nil. In the glass, non-popover case only, use UIColor.systemBackgroundColor
+		// on the view itself on CPU. Rejoin for the style's corner curve and radius.
+		// Use the padding after UIKitCore __TEXT. GPU resumes the _UIViewGlass allocation.
+		{addr: 0x18543AFEC, sum: "77f2dcb67da428a53eabca63109538c1b0f6ce2e0c4229429a11c387d663c22d",
+			words: []uint32{branch(0x18543AFEC, 0x1867A0ED4)}},
+		{addr: 0x1867A0ED4, sum: "7955cb2de90dd9efc6df9fdbf5f5d10c114f4135a9a6b52db1003be749e32f7a",
+			words: []uint32{
+				0xB0FEDB09, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...ee8
+				0xF02CFA68, branch(0x1867A0EE4, 0x18543AFF0), // relocated adrp x8, _UIViewGlass page
+				0xF02CFA48, 0xF9444D00, branchLink(0x1867A0EF0, 0x1880FE870), // UIColor GOT; systemBackgroundColor
+				0xAA0003E2, 0xAA1303E0, branchLink(0x1867A0EFC, 0x1880D48C0), // [self setBackgroundColor:x2]
+				0xD2800014, branch(0x1867A0F04, 0x18543B018), // x20 = nil for release of skipped glass
+			}},
+		// 24B156 UIKitCore: UIView._setBackground: unwraps _UIViewGlass at
+		// 0x184985BBC. _UITabBarPlatterView (wantsMaterial) builds the same Swift
+		// material directly at 0x18603F188. SpringBoardHome dock and search pill
+		// glass use the same witness and setter (0x1C5CDA080 and 0x1C5CDA3E4).
+		// Intercept the setter before it compares or installs the material.
+		// x19 owns the argument, x22 is self.
+		{addr: 0x184766D10, sum: "b811034370cee20bad0c9b3c5a79c364eb5315f2cbdeefca144413db5b95d658",
+			words: []uint32{branch(0x184766D10, 0x1867A0F08)}},
+		// UIKitCore __TEXT padding. Match the glass witness table only, leaving
+		// nil, groups and other materials alone. Feed a dynamic UIColor back through
+		// _setBackground: so removal and trait changes still work. Its witness is
+		// different (0x184985C84). Use the setter's own argument cleanup on return.
+		{addr: 0x1867A0F08, sum: "f2c0d5456a983ecd12e314fcfa19879179fc8424343baeb1325457472ae85601",
+			words: []uint32{
+				0xF9400E69, cbz64(0x1867A0F0C, 9, 0x1867A0F4C), // nil metadata
+				0xB0FEDB09, 0xB94BB529, 0x37F801A9, // renderer; tbnz w9,31, ...f4c
+				0xF9401269, 0xD02DD94A, 0x9102214A, // [x19+32], 0x1e22ca088
+				0xEB0A013F, 0x54000101, // cmp x9,x10; b.ne ...f4c
+				0xF02CFA48, 0xF9444D00, branchLink(0x1867A0F38, 0x1880CF6D0), // UIColor.secondarySystemBackgroundColor
+				0xAA0003E2, 0xAA1603E0, branchLink(0x1867A0F44, 0x188059000), // [self _setBackground:color]
+				branch(0x1867A0F48, 0x1847671B8),             // destroy original glass
+				0xAA1403E0, branch(0x1867A0F50, 0x184766D14), // original mov x0,x20
+			}},
+		// 24B156 UIKitCore: the floating provider also gives _UILiquidLensView
+		// a separate _UITabSelectionView as its resting background (0x18499CA5C).
+		// In updateBackground, only intervene when neither an override nor a
+		// selectionBackgroundColor was supplied and it would enable CABackdropLayer.
+		{addr: 0x1849A3D84, sum: "fe8f16e183c84b5011837a940c18fcf3049b5525eebb34671dda8f412315d3bf",
+			words: []uint32{branch(0x1849A3D84, 0x1867A0F54)}},
+		// UIKitCore __TEXT padding. CPU takes the existing solid selection path
+		// (disable backdrop, set background, release color) with a distinct grey.
+		// GPU keeps the gaussianBlur and colorMatrix filters.
+		{addr: 0x1867A0F54, sum: "85759b3811ff7dc47b03792ac85317be51431a3f9e01dcafce317ed736a391b0",
+			words: []uint32{
+				0xB0FEDB09, 0xB94BB529, 0x36F80069, // renderer; tbz w9,31, ...f68
+				0xAA1503E0, branch(0x1867A0F64, 0x1849A3D88), // original mov x0,x21
+				0xF02CFA48, 0xF9444D00, branchLink(0x1867A0F70, 0x1880FEA50), // UIColor.systemGray4Color
+				branchLink(0x1867A0F74, 0x1881399E0),         // objc_retain
+				0xAA0003F4, branch(0x1867A0F7C, 0x1849A3D14), // x20 = retained selection color
+			}},
+		// PencilKit: +[PKMetalResourceHandler sharedResourceHandlerWithDevice:] makes a handler
+		// even for a nil device, and the handler's block then builds its compute pipelines from
+		// functions a nil device never made: Metal aborts on "computeFunction must not be nil".
+		// Without a GPU that is every app that shows PencilKit's canvas: opening a picture in
+		// Files (Preview's markup) ends the app. The method is objc_direct: callers bl to it
+		// with no selector, so x0 is the class and x1 the device (it retains x1, then
+		// objc_opt_self's x0). Its pacibsp (a no-op with the keys off) becomes
+		// cbz x1 to -[PKSelectionView editingInteractionConfiguration], whose body is
+		// mov x0, #0; ret: no device, no handler. A device goes on as before, so where the GPU's
+		// host runs nothing is put back.
+		{addr: 0x1CADFADFC, expect: []uint32{0xD503237F}, words: []uint32{cbz64(0x1CADFADFC, 1, 0x1CAE33654)}},
+		// CA::OGL::Context::push_surface asserts (ogl-context.cpp:1309) on a surface missing from
+		// the context's lists; the software context's IOSurface wrapper never adds its surface
+		// (the Metal one does), which ends backboardd at the app-to-home zoom. The not-found
+		// branch adds it instead (mov x0, x21; mov x1, x20; bl Context::add_surface; b found).
+		// Harmless where Metal runs: only a surface that used to assert goes this way.
+		{addr: 0x18434F8C4, sum: "f783863af5fa4cb48aa0e3fcba49ef2d8018c10b258a43a90c3eccf467d8e7c6",
+			words: []uint32{0xAA1503E0, 0xAA1403E1, 0x9402997F, branch(0x18434F8D0, 0x18434F8FC)}},
+		// NeutrinoCore: -[NUDevice_iOS _newRendererWithOptions:error:] asserts "Software renderer
+		// is unsupported" without a Metal device (SBRendererService: black wallpaper; widget
+		// renderers). Its failing branch returns [[NUSoftwareRenderer alloc] initWithOptions:]
+		// instead (a NURenderer over a software_renderer CIContext): adrp/ldr the class from the
+		// superref at 0x1E16A4FF0, bl objc_alloc, mov x2, x19, bl initWithOptions:, b to the
+		// Metal branch's tail.
+		{addr: 0x1BFA6F470, sum: "ce774756cd4460c0715aaca6b741e78a0cf8531e26db1b27cf893ed8ec1a56c6",
+			words: []uint32{0xB010E1A8, 0xF947F900, 0x941A8FDA, 0xAA1303E2, 0x94173010, branch(0x1BFA6F484, 0x1BFA6F44C)}},
+		// CoreImage: -[CIContext initWithOptions:] without a Metal device falls back to the GL
+		// context (nil on iOS 27): make it the CPU one (CI::SWContext) instead, and drop the nil
+		// exit for "GLES 3 but no Metal".
+		{addr: 0x1A59AD2A8, sum: "ea1794906f8138adfa4c443d8d0d618e1c5f49a2cbbfbe613433a9ff0e4beca6",
+			words: []uint32{0x949AE3BA}}, // bl internalSWContextWithOptions:
+		{addr: 0x1A59AD100, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
+			words: []uint32{0xD503201F}}, // tbz -> nop
+	}, append(weatherSkyPatches(), lockClockPatches()...)...)
+}
 
 var le = binary.LittleEndian
 
@@ -691,9 +704,16 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
-// The patches of the caches that have their own, by the UUID in the main file's header;
-// only the original arm64e family falls back to the phone's codePatches.
+// 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot
+// identify the code or the data referenced by a patch.
+const (
+	phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c"
+	padCacheUUID   = "a9b5c49dec3a39079f126fb734da05a1"
+)
+
 var patchesByCache = map[string][]codePatch{
+	phoneCacheUUID:                     codePatches,
+	padCacheUUID:                       padCodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }
@@ -745,9 +765,6 @@ func cacheFiles(dir string) ([]string, error) {
 
 func selectCodePatches(main string) {
 	activePatches = nil
-	if filepath.Base(main) == arm64eCache {
-		activePatches = codePatches
-	}
 	replaced.Lock()
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.Unlock()
@@ -882,7 +899,7 @@ func saveRestoreFiles(dir string) error {
 	return saveAppsRestore(dir)
 }
 
-var activePatches = codePatches
+var activePatches []codePatch
 
 // applyCodePatches makes the code patches in b. The patches that are not made already
 // are all checked before any is made: one that does not fit (a cache they were not made

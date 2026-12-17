@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -583,7 +584,139 @@ func TestX1Cache(t *testing.T) {
 		t.Fatalf("mixed cache families: %v, %v", files, err)
 	}
 	selectCodePatches(files[0])
-	if len(activePatches) != len(codePatches) {
-		t.Fatal("phone patches not restored")
+	if len(activePatches) != 0 {
+		t.Fatal("unknown arm64e UUID inherited phone patches")
+	}
+}
+
+func TestIOSCachePatches(t *testing.T) {
+	old := activePatches
+	defer func() { activePatches = old }()
+	root := os.Getenv("FWPREP_TEST_FW")
+	if root == "" {
+		root = "../../work/fw"
+	}
+	for _, tc := range []struct {
+		name, path, uuid string
+		patches          []codePatch
+	}{
+		{"phone", "24B156-iPhone14,7/24B156__iPhone14,7", phoneCacheUUID, codePatches},
+		{"pad", "ipad/24B156__iPad14,1_2", padCacheUUID, padCodePatches},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(root, tc.path)
+			main := filepath.Join(dir, arm64eCache)
+			if _, err := os.Stat(main); os.IsNotExist(err) {
+				t.Skip("no local firmware cache")
+			}
+			files, err := cacheFiles(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selectCodePatches(main)
+			if len(activePatches) != len(tc.patches) || len(activePatches) == 0 || &activePatches[0] != &tc.patches[0] {
+				t.Fatalf("expected patch list for %s", tc.uuid)
+			}
+			seen := make(map[uint64]bool)
+			already := 0
+			for _, path := range files {
+				if !cacheFileName.MatchString(filepath.Base(path)) {
+					continue
+				}
+				// Exercise the production checks without changing the extracted firmware.
+				f, err := os.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := f.Stat()
+				if err != nil {
+					f.Close()
+					t.Fatal(err)
+				}
+				b, err := syscall.Mmap(int(f.Fd()), 0, int(info.Size()), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_PRIVATE)
+				f.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				maps, err := plainMappings(b)
+				if err != nil {
+					t.Fatalf("%s: %v", path, err)
+				}
+				for _, m := range maps {
+					for _, p := range activePatches {
+						if p.addr < m.addr || p.addr >= m.addr+m.size {
+							continue
+						}
+						if p.sum == "" && len(p.expect) == 0 {
+							t.Fatalf("unchecked patch at %#x", p.addr)
+						}
+						if seen[p.addr] {
+							t.Fatalf("duplicate patch at %#x", p.addr)
+						}
+						seen[p.addr] = true
+						off := m.foff + p.addr - m.addr
+						same := true
+						for i, w := range p.words {
+							same = same && le.Uint32(b[off+uint64(i)*4:]) == w
+						}
+						if same {
+							already++
+							t.Logf("%#x already patched", p.addr)
+						}
+					}
+				}
+				_, err = applyCodePatches(b)
+				syscall.Munmap(b)
+				if err != nil {
+					t.Fatalf("%s: %v", path, err)
+				}
+			}
+			for _, p := range activePatches {
+				if !seen[p.addr] {
+					t.Errorf("unmapped patch at %#x", p.addr)
+				}
+			}
+			t.Logf("%d original, %d already patched", len(seen)-already, already)
+		})
+	}
+}
+
+// Original code hashes cannot catch a replacement that loads the other
+// device's data. Check the encoded references even without local firmware.
+func TestIOSPatchTargets(t *testing.T) {
+	for _, tc := range []struct {
+		uuid                                                         string
+		posterPage, posterOffset, overlayPage, modulePage, colorLoad uint32
+	}{
+		{phoneCacheUUID, 0x902434B4, 0x9136C294, 0xD0204448, 0xD020DD28, 0xF9476D00},
+		{padCacheUUID, 0x902432D4, 0x91264294, 0xB02043C8, 0xB020DCA8, 0xF9460D00},
+	} {
+		dir := t.TempDir()
+		main := filepath.Join(dir, arm64eCache)
+		header := make([]byte, 0x68)
+		if _, err := hex.Decode(header[0x58:], []byte(tc.uuid)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(main, header, 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := activePatches
+		selectCodePatches(main)
+		words := map[uint64]uint32{}
+		for _, p := range activePatches {
+			for i, w := range p.words {
+				words[p.addr+4*uint64(i)] = w
+			}
+		}
+		activePatches = old
+		for addr, want := range map[uint64]uint32{
+			0x222D74B04: tc.posterPage, 0x222D74B0C: tc.posterOffset,
+			0x227977594: tc.overlayPage, 0x227977598: tc.colorLoad,
+			0x22665B7C4: tc.modulePage, 0x22665B7C8: tc.colorLoad,
+		} {
+			if got := words[addr]; got != want {
+				t.Errorf("%s at %#x: got %#x, want %#x", tc.uuid, addr, got, want)
+			}
+		}
 	}
 }

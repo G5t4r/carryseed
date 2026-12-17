@@ -200,6 +200,15 @@ void make_dynamic_region(const char* guest_dir) {
   register_file(g_cache.dev, g_cache.ino, cache_guest_path());
 }
 
+void cache_uuid_hex(char* out) {
+  static const char kHex[] = "0123456789abcdef";
+  for (int i = 0; i < 16; i++) {
+    out[2 * i] = kHex[g_cache.uuid[i] >> 4];
+    out[2 * i + 1] = kHex[g_cache.uuid[i] & 15];
+  }
+  out[32] = 0;
+}
+
 // Where there is a GPU, the window server composites with Metal as it does on a phone:
 // the two functions of QuartzCore that fwprep turned to the CPU renderer in the cache's
 // file (codePatches in tools/fwprep/cache.go) get their first instructions back, in this
@@ -247,12 +256,8 @@ void restore_replaced_words(const char* host_dir) {
   close(fd);
   if (n <= 0) return;
   text[n] = 0;
-  static const char kHex[] = "0123456789abcdef";
   char uuid[40] = "uuid ";
-  for (int i = 0; i < 16; i++) {
-    uuid[5 + 2 * i] = kHex[g_cache.uuid[i] >> 4];
-    uuid[6 + 2 * i] = kHex[g_cache.uuid[i] & 15];
-  }
+  cache_uuid_hex(uuid + 5);
   uuid[37] = '\n';
   uuid[38] = 0;
   if (strncmp(text, uuid, 38) != 0) {
@@ -295,25 +300,25 @@ void restore_replaced_words(const char* host_dir) {
 // time with; where one holds another value the cache is another, and none is touched. Not a
 // patch of fwprep's (codePatches): the value is the device's that runs the system, and a
 // cache may be prepared on another machine.
-void set_counter_rate() {
+void set_counter_rate(bool pad) {
   constexpr double kPhoneRate = 24000000.0;
   const double rate = static_cast<double>(commpage::frequency());
   if (rate == kPhoneRate) return;
-  static const uint64_t kSecondsPerTick[] = {
+  const uint64_t kSecondsPerTick[] = {
       0x19F1C62F0,  // AudioToolboxCore
       0x1B2551B70,  // AudioToolbox (the haptic server and its synthesizer)
       0x1C1260F88,  // AVFAudio
       0x206EEF170,  // libAudioDSP
       0x20DB734B0,  // PHASE
       0x2265294A8,  // libEmbeddedSystemAUs
-      0x22BEA84B8,  // CoreAudio
-      0x22C2318F8,  // VoiceProcessor
-      0x22C306EC0,  // CoreHaptics
-      0x24BC61C90,  // CoreMIDI
-      0x2833A3D10,  // GameControllerServer
-      0x2C69B7320,  // libAudioDSPCore
+      pad ? 0x22BCEE4B8ULL : 0x22BEA84B8ULL,  // CoreAudio
+      pad ? 0x22C0778F8ULL : 0x22C2318F8ULL,  // VoiceProcessor
+      pad ? 0x22C14CEC0ULL : 0x22C306EC0ULL,  // CoreHaptics
+      pad ? 0x24B982C90ULL : 0x24BC61C90ULL,  // CoreMIDI
+      pad ? 0x267F20D10ULL : 0x2833A3D10ULL,  // GameControllerServer
+      pad ? 0x2C5C62320ULL : 0x2C69B7320ULL,  // libAudioDSPCore
   };
-  static const uint64_t kTicksPerSecond[] = {
+  const uint64_t kTicksPerSecond[] = {
       0x19F1C5EF0,  // AudioToolboxCore
       0x1B2551A20,  // AudioToolbox
       0x1C1260F90,  // AVFAudio
@@ -321,9 +326,9 @@ void set_counter_rate() {
       0x2070822E8,  // AudioDSPGraph
       0x20DB73500,  // PHASE
       0x226528FE8,  // libEmbeddedSystemAUs
-      0x22BEA82F8,  // CoreAudio
-      0x22C231B98,  // VoiceProcessor
-      0x2C0DB7CD8,  // caulk
+      pad ? 0x22BCEE2F8ULL : 0x22BEA82F8ULL,  // CoreAudio
+      pad ? 0x22C077B98ULL : 0x22C231B98ULL,  // VoiceProcessor
+      pad ? 0x2C0429CD8ULL : 0x2C0DB7CD8ULL,  // caulk
   };
   auto holds = [](uint64_t addr, double v) {
     return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
@@ -626,14 +631,19 @@ void map_shared_cache(const char* guest_dir) {
     map_cache_file(p, false);
   }
   closedir(d);
-  // The phone's fixed QuartzCore and counter addresses do not describe the x1 cache.
-  if (g_cache_name == kArm64e && gpu::present()) {
-    // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
-    // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
-    if (identity::ios()) restore_metal_compositor();
-    else if (!identity::mac()) restore_replaced_words(host);
+  // Match fwprep's 24B156 UUIDs. QuartzCore is shared, but some audio
+  // literals moved with their images in the iPad cache.
+  if (g_cache_name == kArm64e && identity::ios()) {
+    char uuid[33];
+    cache_uuid_hex(uuid);
+    bool pad = strcmp(uuid, "a9b5c49dec3a39079f126fb734da05a1") == 0;
+    if (pad || strcmp(uuid, "2031cc2ca338374fac86d04d7e4b2b5c") == 0) {
+      if (gpu::present()) restore_metal_compositor();
+      set_counter_rate(pad);
+    }
+  } else if (g_cache_name == kArm64e && gpu::present() && !identity::mac()) {
+    restore_replaced_words(host);
   }
-  if (g_cache_name == kArm64e && identity::phone()) set_counter_rate();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
   if (g_cache.dynamic_offset && g_cache.dynamic_size) {
