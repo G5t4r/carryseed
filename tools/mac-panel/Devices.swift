@@ -27,6 +27,25 @@ enum DeviceModel: String, CaseIterable {
         case .watch: return "Apple Watch Series 9 · watchOS 27.2"
         }
     }
+    /// The model alone, for the New Device cards.
+    var short: String {
+        switch self {
+        case .phone: return "iPhone 14"
+        case .duo: return "Folded"
+        case .pad: return "iPad mini"
+        case .watch: return "Series 9"
+        }
+    }
+    var cardSymbol: String { self == .duo ? "rectangle.split.2x1" : symbol }
+    /// What the first start downloads from Apple and the disk the device then needs (docs/user-guide.md).
+    var firstStart: String {
+        switch self {
+        case .phone: return "Downloads about 11 GB from Apple on its first start and needs about 40 GB of disk."
+        case .duo: return "Downloads about 12 GB from Apple on its first start and needs about 36 GB of disk."
+        case .pad: return "Downloads about 10 GB from Apple on its first start and needs about 35 GB of disk."
+        case .watch: return "Downloads about 5 GB from Apple on its first start and needs about 18 GB of disk."
+        }
+    }
     var pixels: CGSize {
         switch self {
         case .phone: return CGSize(width: 1170, height: 2532)
@@ -100,6 +119,9 @@ final class Device {
         let value = integer(forKey: key)
         return min(range.upperBound, max(range.lowerBound, value == 0 ? fallback : value))
     }
+
+    /// Set up: iOS has been prepared on its disk once (the first start makes data.img).
+    var installed: Bool { FileManager.default.fileExists(atPath: disk.path) }
 
     var cpu: Int { setting("vmCPU", GuestVM.defaultCPU, GuestVM.cpuRange) }
     var memory: Int { (setting("vmMemory", model.defaultMemory, GuestVM.memoryRange) + 1023) / 1024 * 1024 }
@@ -200,14 +222,19 @@ final class DeviceStore {
         try files.removeItem(at: root.appendingPathComponent("vm.lock"))
     }
 
-    func create(model: DeviceModel = .phone) throws -> Device {
+    /// The first free name for a new device of this model: "iPhone", then "iPhone 2", "iPhone 3"…
+    func freeName(for model: DeviceModel) -> String {
         var name = model.name
         var index = 1
         while devices.contains(where: { $0.name == name }) {
             index += 1
             name = "\(model.name) \(index)"
         }
-        return try add(name: name, model: model, source: nil)
+        return name
+    }
+
+    func create(model: DeviceModel = .phone, name: String? = nil) throws -> Device {
+        try add(name: name ?? freeName(for: model), model: model, source: nil)
     }
 
     func duplicate(_ source: Device) throws -> Device {

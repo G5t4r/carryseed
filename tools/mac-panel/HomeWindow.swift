@@ -1,0 +1,584 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The home window: the device library (PLAN.md, section 10). The devices are listed on the left
+// under a small Carryseed mark; the one selected is on the right, with Start (or Show Window and
+// Stop while it runs), its memory and CPUs, and Rename, Duplicate, Show in Finder and Move to
+// Trash. With no devices the window is the big seed, the name and New Device. Each device's
+// own window shows only its screen.
+
+import AppKit
+
+@MainActor
+protocol HomeWindowDelegate: AnyObject {
+    func openDevice(_ device: Device)
+    func stopDevice(_ device: Device)
+    func state(of device: Device) -> String
+    func devicesChanged()
+    func devicesFocused()
+}
+
+@MainActor
+final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTableViewDataSource {
+    private let store: DeviceStore
+    private unowned let delegate: HomeWindowDelegate
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+    private let table = NSTableView()
+    private let sidebar = NSVisualEffectView()
+    private let detail = NSView()
+    private let empty = NSView()
+    private var timer: Timer?
+    private var shownRows = [String]()
+
+    // The detail pane.
+    private let picture = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let subtitle = NSTextField(labelWithString: "")
+    private let status = NSTextField(labelWithString: "")
+    private lazy var primary = button("Start", #selector(primaryPressed))
+    private lazy var stop = button("Stop", #selector(stopSelected))
+    private let firstStart = NSTextField(wrappingLabelWithString: "")
+    private let cpu = NSStepper()
+    private let memory = NSStepper()
+    private let cpuText = NSTextField(labelWithString: "")
+    private let memoryText = NSTextField(labelWithString: "")
+    private lazy var rename = button("Rename…", #selector(renameSelected))
+    private lazy var duplicate = button("Duplicate", #selector(duplicateSelected))
+    private lazy var reveal = button("Show in Finder", #selector(revealSelected))
+    private lazy var delete = button("Move to Trash…", #selector(deleteSelected))
+
+    private static let selectedKey = "SelectedDevice"
+    /// The device selected at the last quit, read before the table selects its first row by itself.
+    private var restoring = UserDefaults.standard.string(forKey: HomeWindow.selectedKey)
+
+    private var selected: Device? {
+        let index = table.selectedRow
+        return store.devices.indices.contains(index) ? store.devices[index] : nil
+    }
+
+    private func button(_ title: String, _ action: Selector) -> NSButton {
+        NSButton(title: title, target: self, action: action)
+    }
+
+    private func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular,
+                       color: NSColor = .labelColor) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: size, weight: weight)
+        label.textColor = color
+        return label
+    }
+
+    init(store: DeviceStore, delegate: HomeWindowDelegate) {
+        self.store = store
+        self.delegate = delegate
+        super.init()
+        window.title = "Carryseed"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        window.contentMinSize = NSSize(width: 640, height: 440)
+        window.center()
+        window.setFrameAutosaveName("CarryseedHome")
+        let content = window.contentView!
+        for view in [sidebar, detail, empty] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: 230),
+            detail.topAnchor.constraint(equalTo: content.topAnchor),
+            detail.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            detail.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            detail.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            empty.topAnchor.constraint(equalTo: content.topAnchor),
+            empty.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            empty.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            empty.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
+        buildSidebar()
+        buildDetail()
+        buildEmpty()
+    }
+
+    // MARK: Layout
+
+    private func buildSidebar() {
+        sidebar.material = .sidebar
+        sidebar.blendingMode = .behindWindow
+        let mark = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        mark.imageScaling = .scaleProportionallyUpOrDown
+        mark.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        mark.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        mark.setAccessibilityElement(false)
+        let header = NSStackView(views: [mark, label("Carryseed", size: 14, weight: .semibold)])
+        header.spacing = 8
+        let section = label("Devices", size: 11, weight: .semibold, color: .secondaryLabelColor)
+
+        let list = NSScrollView()
+        list.drawsBackground = false
+        list.hasVerticalScroller = true
+        table.headerView = nil
+        table.style = .sourceList
+        table.backgroundColor = .clear
+        table.rowHeight = 44
+        table.allowsEmptySelection = false
+        let column = NSTableColumn(identifier: .init("Device"))
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.addTableColumn(column)
+        table.delegate = self
+        table.dataSource = self
+        table.target = self
+        table.doubleAction = #selector(primaryPressed)
+        table.setAccessibilityLabel("Devices")
+        list.documentView = table
+
+        let add = NSButton(title: "New Device", target: self, action: #selector(newDevice))
+        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        add.imagePosition = .imageLeading
+        add.bezelStyle = .accessoryBarAction
+        add.isBordered = false
+        add.contentTintColor = .secondaryLabelColor
+
+        for view in [header, section, list, add] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            sidebar.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: sidebar.safeAreaLayoutGuide.topAnchor, constant: 10),
+            header.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
+            section.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 16),
+            section.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
+            list.topAnchor.constraint(equalTo: section.bottomAnchor, constant: 4),
+            list.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            add.topAnchor.constraint(equalTo: list.bottomAnchor, constant: 8),
+            add.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
+            add.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12),
+        ])
+    }
+
+    private func buildDetail() {
+        picture.symbolConfiguration = .init(pointSize: 72, weight: .ultraLight)
+        picture.contentTintColor = .secondaryLabelColor
+        picture.heightAnchor.constraint(equalToConstant: 110).isActive = true
+        name.font = .systemFont(ofSize: 22, weight: .semibold)
+        name.lineBreakMode = .byTruncatingTail
+        subtitle.font = .systemFont(ofSize: 13)
+        subtitle.textColor = .secondaryLabelColor
+        status.font = .systemFont(ofSize: 12)
+        status.textColor = .secondaryLabelColor
+
+        primary.bezelStyle = .push
+        primary.controlSize = .large
+        primary.bezelColor = .controlAccentColor
+        primary.keyEquivalent = "\r"
+        primary.imagePosition = .imageLeading
+        stop.controlSize = .large
+        let actions = NSStackView(views: [primary, stop])
+        actions.spacing = 10
+        actions.setHuggingPriority(.required, for: .horizontal)
+
+        firstStart.font = .systemFont(ofSize: 12)
+        firstStart.textColor = .secondaryLabelColor
+        firstStart.alignment = .center
+        firstStart.preferredMaxLayoutWidth = 340
+
+        for (stepper, range, step) in [(cpu, GuestVM.cpuRange, 1), (memory, GuestVM.memoryRange, 1024)] {
+            stepper.minValue = Double(range.lowerBound)
+            stepper.maxValue = Double(range.upperBound)
+            stepper.increment = Double(step)
+            stepper.target = self
+            stepper.action = #selector(changeResource(_:))
+            stepper.setAccessibilityLabel(stepper === cpu ? "CPUs" : "Memory in MiB")
+        }
+        let resources = NSStackView(views: [memoryText, memory, cpuText, cpu])
+        resources.setHuggingPriority(.required, for: .horizontal)
+        resources.setCustomSpacing(20, after: memory)
+        let note = label("Changes apply at the next start.", size: 11, color: .tertiaryLabelColor)
+
+        let more = NSStackView(views: [rename, duplicate, reveal, delete])
+        more.spacing = 8
+        more.setHuggingPriority(.required, for: .horizontal)
+        for item in [rename, duplicate, reveal, delete] { item.controlSize = .small }
+
+        let column = NSStackView(views: [picture, name, subtitle, status, actions, firstStart, resources, note, more])
+        column.orientation = .vertical
+        column.alignment = .centerX
+        column.spacing = 6
+        column.setCustomSpacing(14, after: picture)
+        column.setCustomSpacing(10, after: status)
+        column.setCustomSpacing(10, after: actions)
+        column.setCustomSpacing(26, after: firstStart)
+        column.setCustomSpacing(4, after: resources)
+        column.setCustomSpacing(26, after: note)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        detail.addSubview(column)
+        NSLayoutConstraint.activate([
+            column.centerXAnchor.constraint(equalTo: detail.centerXAnchor),
+            column.centerYAnchor.constraint(equalTo: detail.centerYAnchor, constant: 10),
+            column.widthAnchor.constraint(lessThanOrEqualTo: detail.widthAnchor, constant: -40),
+            name.widthAnchor.constraint(lessThanOrEqualTo: detail.widthAnchor, constant: -60),
+        ])
+    }
+
+    private func buildEmpty() {
+        let seed = SeedView(size: 112)
+        let title = label("Carryseed", size: 30, weight: .bold)
+        let line = label("iOS on your Mac", size: 15, color: .secondaryLabelColor)
+        let create = NSButton(title: "New Device", target: self, action: #selector(newDevice))
+        create.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        create.imagePosition = .imageLeading
+        create.controlSize = .large
+        create.bezelColor = .controlAccentColor
+        create.keyEquivalent = "\r"
+        let note = NSTextField(wrappingLabelWithString:
+            "Choose an iPhone, iPhone Duo, iPad or Apple Watch. Each one downloads its system from Apple "
+            + "the first time it starts.")
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabelColor
+        note.alignment = .center
+        note.preferredMaxLayoutWidth = 340
+        let column = NSStackView(views: [seed, title, line, create, note])
+        column.orientation = .vertical
+        column.alignment = .centerX
+        column.spacing = 6
+        column.setCustomSpacing(18, after: seed)
+        column.setCustomSpacing(28, after: line)
+        column.setCustomSpacing(14, after: create)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        empty.addSubview(column)
+        NSLayoutConstraint.activate([
+            column.centerXAnchor.constraint(equalTo: empty.centerXAnchor),
+            column.centerYAnchor.constraint(equalTo: empty.centerYAnchor),
+        ])
+    }
+
+    // MARK: Showing
+
+    func show(selecting device: Device? = nil) {
+        refresh()
+        if let device, let row = store.devices.firstIndex(where: { $0 === device }) { select(row) }
+        window.makeKeyAndOrderFront(nil)
+        if timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshStates() }
+            }
+        }
+    }
+
+    var isVisible: Bool { window.isVisible }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        delegate.devicesFocused()
+        refresh()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func refresh() {
+        let none = store.devices.isEmpty
+        empty.isHidden = !none
+        sidebar.isHidden = none
+        detail.isHidden = none
+        let previous = restoring ?? selected?.id
+        restoring = nil
+        shownRows = store.devices.map(\.id)
+        table.reloadData()
+        if !none {
+            select(store.devices.firstIndex { $0.id == previous } ?? 0)
+        }
+        updateDetail()
+    }
+
+    /// The states change by themselves (a device starting or stopping): redraw the rows and
+    /// the selected device without touching the selection.
+    private func refreshStates() {
+        guard window.isVisible else { return }
+        if shownRows != store.devices.map(\.id) { refresh(); return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<store.devices.count), columnIndexes: [0])
+        updateDetail()
+    }
+
+    private func select(_ row: Int) {
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { store.devices.count }
+
+    private func stateText(_ device: Device) -> (String, NSColor) {
+        let state = delegate.state(of: device)
+        switch state {
+        case "Running": return ("Running", .systemGreen)
+        case "Stopped": return device.installed ? ("Stopped", .secondaryLabelColor) : ("Not set up", .tertiaryLabelColor)
+        default: return (state, .systemOrange)
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let device = store.devices[row]
+        let icon = NSImageView(image: NSImage(systemSymbolName: device.model.cardSymbol,
+                                              accessibilityDescription: device.model.name)!)
+        icon.symbolConfiguration = .init(pointSize: 18, weight: .regular)
+        icon.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        let title = label(device.name, size: 13, weight: .medium)
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let (text, color) = stateText(device)
+        let state = label(text, size: 11, color: color)
+        let labels = NSStackView(views: [title, state])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 1
+        let stack = NSStackView(views: [icon, labels])
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        return stack
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if let selected, restoring == nil { UserDefaults.standard.set(selected.id, forKey: Self.selectedKey) }
+        updateDetail()
+    }
+
+    private func updateDetail() {
+        guard let device = selected else { return }
+        let state = delegate.state(of: device)
+        picture.image = NSImage(systemSymbolName: device.model.cardSymbol, accessibilityDescription: device.model.name)
+        name.stringValue = device.name
+        subtitle.stringValue = device.model.subtitle
+        let (text, color) = stateText(device)
+        var line = text
+        if device.installed {
+            let size = try? device.disk.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize
+            line += " · " + ByteCountFormatter.string(fromByteCount: Int64(size ?? 0), countStyle: .file) + " on disk"
+        }
+        status.stringValue = line
+        status.textColor = color == .tertiaryLabelColor ? .secondaryLabelColor : color
+        let stopped = state == "Stopped"
+        primary.title = stopped ? "Start" : state == "Stopping" ? "Stopping…" : "Show Window"
+        primary.image = NSImage(systemSymbolName: stopped ? "play.fill" : "macwindow", accessibilityDescription: nil)
+        primary.isEnabled = state != "Stopping"
+        stop.isHidden = stopped || state == "Stopping"
+        firstStart.stringValue = device.model.firstStart
+        firstStart.isHidden = device.installed
+        duplicate.isEnabled = stopped && device.installed
+        delete.isEnabled = stopped
+        cpu.integerValue = device.cpu
+        memory.integerValue = device.setting("vmMemory", device.model.defaultMemory, GuestVM.memoryRange)
+        cpuText.stringValue = "CPUs: \(device.cpu)"
+        memoryText.stringValue = "Memory: \(device.memory / 1024) GiB"
+    }
+
+    // MARK: Actions
+
+    @objc private func changeResource(_ sender: NSStepper) {
+        selected?.set(sender.integerValue, forKey: sender === cpu ? "vmCPU" : "vmMemory")
+        updateDetail()
+    }
+
+    @objc private func primaryPressed() {
+        guard let selected, delegate.state(of: selected) != "Stopping" else { return }
+        delegate.openDevice(selected)
+        refreshStates()
+    }
+
+    @objc private func stopSelected() {
+        if let selected { delegate.stopDevice(selected) }
+        refreshStates()
+    }
+
+    @objc private func revealSelected() {
+        if let selected { NSWorkspace.shared.activateFileViewerSelecting([selected.folder]) }
+    }
+
+    private func add(_ makeDevice: () throws -> Device) {
+        do {
+            let device = try makeDevice()
+            delegate.devicesChanged()
+            refresh()
+            if let row = store.devices.firstIndex(where: { $0 === device }) { select(row) }
+        } catch { NSApp.presentError(error) }
+    }
+
+    @objc func newDevice() {
+        guard window.attachedSheet == nil else { return }
+        if !window.isVisible { show() }
+        let sheet = NewDeviceSheet(store: store)
+        window.beginSheet(sheet.window) { [weak self] response in
+            guard response == .OK, let self else { return }
+            self.add { try self.store.create(model: sheet.model, name: sheet.chosenName) }
+            _ = sheet
+        }
+    }
+
+    @objc private func duplicateSelected() {
+        guard let selected, delegate.state(of: selected) == "Stopped" else { return }
+        add { try store.duplicate(selected) }
+    }
+
+    @objc private func renameSelected() {
+        guard let selected else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename \(selected.name)"
+        let field = NSTextField(string: selected.name)
+        field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        do {
+            try store.rename(selected, to: name)
+            delegate.devicesChanged()
+        } catch { NSApp.presentError(error) }
+    }
+
+    @objc private func deleteSelected() {
+        guard let selected, delegate.state(of: selected) == "Stopped" else { return }
+        let alert = NSAlert()
+        alert.messageText = "Move \(selected.name) to the Trash?"
+        alert.informativeText = "This removes its apps, files and settings."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn, delegate.state(of: selected) == "Stopped" else { return }
+        do {
+            try store.delete(selected)
+            delegate.stopDevice(selected)
+            delegate.devicesChanged()
+        } catch { NSApp.presentError(error) }
+    }
+}
+
+// New Device: a card for each model, what its first start needs, and its name.
+@MainActor
+private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 260),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    private let store: DeviceStore
+    private(set) var model = DeviceModel.phone
+    private var cards = [DeviceModel: ModelCard]()
+    private let note = NSTextField(wrappingLabelWithString: "")
+    private let nameField = NSTextField(string: "")
+    private var nameEdited = false
+
+    var chosenName: String {
+        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? store.freeName(for: model) : name
+    }
+
+    init(store: DeviceStore) {
+        self.store = store
+        super.init()
+        let title = NSTextField(labelWithString: "New Device")
+        title.font = .systemFont(ofSize: 15, weight: .semibold)
+        let row = NSStackView()
+        row.distribution = .fillEqually
+        row.spacing = 10
+        for model in DeviceModel.allCases {
+            let card = ModelCard(model: model) { [weak self] in self?.choose(model) }
+            cards[model] = card
+            row.addArrangedSubview(card)
+        }
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabelColor
+        nameField.delegate = self
+        nameField.setAccessibilityLabel("Name")
+        let name = NSStackView(views: [NSTextField(labelWithString: "Name:"), nameField])
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
+        cancel.keyEquivalent = "\u{1b}"
+        let create = NSButton(title: "Create", target: self, action: #selector(create))
+        create.keyEquivalent = "\r"
+        let buttons = NSStackView(views: [NSView(), cancel, create])
+        let column = NSStackView(views: [title, row, note, name, buttons])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 14
+        column.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        window.contentView!.addSubview(column)
+        let content = window.contentView!
+        NSLayoutConstraint.activate([
+            column.topAnchor.constraint(equalTo: content.topAnchor),
+            column.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            column.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            column.widthAnchor.constraint(equalToConstant: 520),
+        ])
+        for view in [row, note, name, buttons] {
+            view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
+        }
+        window.initialFirstResponder = nameField
+        choose(.phone)
+    }
+
+    private func choose(_ model: DeviceModel) {
+        self.model = model
+        for (each, card) in cards { card.selected = each == model }
+        note.stringValue = model.firstStart
+        if !nameEdited { nameField.stringValue = store.freeName(for: model) }
+    }
+
+    func controlTextDidChange(_ obj: Notification) { nameEdited = true }
+
+    @objc private func cancel() { window.sheetParent?.endSheet(window, returnCode: .cancel) }
+    @objc private func create() { window.sheetParent?.endSheet(window, returnCode: .OK) }
+}
+
+@MainActor
+private final class ModelCard: NSBox {
+    private let chosen: () -> Void
+    private let icon: NSImageView
+
+    var selected = false {
+        didSet {
+            borderWidth = selected ? 2 : 1
+            borderColor = selected ? .controlAccentColor : .separatorColor
+            fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
+            icon.contentTintColor = selected ? .controlAccentColor : .secondaryLabelColor
+            setAccessibilityValue(selected ? "Selected" : nil)
+        }
+    }
+
+    init(model: DeviceModel, chosen: @escaping () -> Void) {
+        self.chosen = chosen
+        icon = NSImageView(image: NSImage(systemSymbolName: model.cardSymbol, accessibilityDescription: nil)!)
+        super.init(frame: .zero)
+        boxType = .custom
+        cornerRadius = 12
+        titlePosition = .noTitle
+        contentViewMargins = .zero
+        icon.symbolConfiguration = .init(pointSize: 24, weight: .regular)
+        icon.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let name = NSTextField(labelWithString: model.name)
+        name.font = .systemFont(ofSize: 13, weight: .semibold)
+        let detail = NSTextField(labelWithString: model.short)
+        detail.font = .systemFont(ofSize: 11)
+        detail.textColor = .secondaryLabelColor
+        let body = NSStackView(views: [icon, name, detail])
+        body.orientation = .vertical
+        body.spacing = 4
+        body.translatesAutoresizingMaskIntoConstraints = false
+        contentView?.addSubview(body)
+        body.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
+        body.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        heightAnchor.constraint(equalToConstant: 100).isActive = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(model.name)
+        selected = false
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func mouseDown(with event: NSEvent) { chosen() }
+    override func accessibilityPerformPress() -> Bool { chosen(); return true }
+}

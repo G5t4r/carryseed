@@ -691,9 +691,6 @@ private final class SetupView: NSView {
         let total: Int64?
     }
 
-    // Same order as New Device, with this window's model selected.
-    private let devices = DeviceModel.allCases
-
     private enum State: Equatable {
         case ready, starting, stopping, setup(Int), unresponsive
     }
@@ -707,11 +704,10 @@ private final class SetupView: NSView {
     /// Where the ready page's top lies, from this view's top: every later page puts its seed and
     /// name there too, so they stay put as Start iOS turns the page into the progress.
     private var headerTop: CGFloat?
-    /// The least room above the seed. Where the page is taller than the window (the ready
-    /// page's devices in a short window) centring would put the seed under the toolbar, and
-    /// the progress pages after it, which keep the ready page's top, would put it there too.
+    /// The least room above the seed. Where the page is taller than the window centring would
+    /// put the seed under the toolbar, and the progress pages after it, which keep the ready
+    /// page's top, would put it there too.
     private let minimumTop: CGFloat = 20
-    private var compactReady = false
 
     private let vm: GuestVM
     private let seed = SeedView(size: 128)
@@ -739,25 +735,14 @@ private final class SetupView: NSView {
     override func layout() {
         super.layout()
         guard state == .ready, let content else { return }
-        // A window too short for the ready page gets its smaller device cards (once: the page
-        // keeps them until it is shown again).
-        if !compactReady, content.fittingSize.height > bounds.height - 2 * minimumTop {
-            compactReady = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state == .ready else { return }
-                self.state = nil
-                self.render(.ready)
-            }
-            return
-        }
         headerTop = max(minimumTop, bounds.height - content.frame.maxY)
     }
 
-    // The page before iOS is started: the devices and a Start iOS button. Carryseed does not
-    // start the VM by itself; pressing it turns the page into the setup's progress.
+    // The page before iOS is started: this device and a Start iOS button (the devices are
+    // chosen in the home window). Carryseed does not start the VM by itself; pressing it turns
+    // the page into the setup's progress.
     func showReady(_ start: @escaping () -> Void) {
         self.start = start
-        compactReady = false
         polling?.cancel()
         polling = nil
         isHidden = false
@@ -876,7 +861,9 @@ private final class SetupView: NSView {
                 let button = NSButton(title: "Start watchOS", target: self, action: #selector(pressedStart))
                 button.keyEquivalent = "\r"
                 stack.addArrangedSubview(button)
-                add(label("The first start downloads about 5 GB from Apple.", size: 12, color: .secondaryLabelColor))
+                if !vm.device.installed {
+                    add(label("The first start downloads about 5 GB from Apple.", size: 12, color: .secondaryLabelColor))
+                }
             case .starting, .stopping:
                 stack.addArrangedSubview(spinner())
                 add(label(newState == .starting ? "Starting watchOS…" : "Stopping watchOS…", size: 14))
@@ -899,10 +886,9 @@ private final class SetupView: NSView {
         }
 
         let os = vm.device.model.os
-        let name = label("Carryseed", size: 30, weight: .bold)
+        let name = label(vm.device.name, size: 30, weight: .bold)
         add(name)
-        let line = label(newState == .ready ? "\(os) on your Mac" : vm.device.model.subtitle, size: 15,
-                         color: .secondaryLabelColor)
+        let line = label(vm.device.model.subtitle, size: 15, color: .secondaryLabelColor)
         add(line)
         stack.setCustomSpacing(18, after: seed)
         stack.setCustomSpacing(6, after: name)
@@ -910,9 +896,6 @@ private final class SetupView: NSView {
 
         switch newState {
         case .ready:
-            let devices = deviceGrid(tall: !compactReady)
-            add(devices)
-            stack.setCustomSpacing(28, after: devices)
             let button = NSButton(title: "Start \(os)", target: self, action: #selector(pressedStart))
             button.bezelStyle = .push
             button.controlSize = .extraLarge
@@ -925,8 +908,10 @@ private final class SetupView: NSView {
             add(button)
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
             stack.setCustomSpacing(16, after: button)
-            add(label("The first start downloads about 11 GB of \(os) firmware from Apple and takes a while. "
-                      + "Later starts take seconds.", size: 12, color: .secondaryLabelColor))
+            if !vm.device.installed {
+                add(label(vm.device.model.firstStart + " Later starts take seconds.", size: 12,
+                          color: .secondaryLabelColor))
+            }
         case .starting, .stopping:
             let text = newState == .stopping ? "Stopping \(os)…" : "Starting \(os)…"
             let row = NSStackView(views: [spinner(), label(text, size: 15, weight: .semibold)])
@@ -987,21 +972,6 @@ private final class SetupView: NSView {
         }
     }
 
-    private func deviceGrid(tall: Bool = false) -> NSView {
-        let heading = NSTextField(labelWithString: "Device")
-        heading.font = .systemFont(ofSize: tall ? 15 : 13, weight: .semibold)
-        let grid = column([heading], spacing: tall ? 12 : 8)
-        grid.alignment = .leading
-        for index in stride(from: 0, to: devices.count, by: 2) {
-            let row = NSStackView(views: devices[index...].prefix(2).map { card($0, tall: tall) })
-            row.distribution = .fillEqually
-            row.spacing = tall ? 12 : 8
-            grid.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
-        }
-        return grid
-    }
-
     private func spinner() -> NSProgressIndicator {
         let indicator = NSProgressIndicator()
         indicator.style = .spinning
@@ -1018,49 +988,6 @@ private final class SetupView: NSView {
         view.symbolConfiguration = .init(pointSize: size, weight: .regular)
         view.contentTintColor = color
         return view
-    }
-
-    private func card(_ device: DeviceModel, tall: Bool = false) -> NSView {
-        let selected = device == vm.device.model
-        let box = NSBox()
-        box.boxType = .custom
-        box.cornerRadius = tall ? 14 : 10
-        box.borderWidth = selected ? 2 : 1
-        box.borderColor = selected ? .controlAccentColor : .separatorColor
-        box.fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
-        box.toolTip = selected ? "Selected device · \(device.subtitle)" : "Create one in Window > Devices."
-        let icon = device == .duo ? "rectangle.split.2x1" : device.symbol
-        let image = symbol(icon, size: tall ? 28 : 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
-        image.heightAnchor.constraint(equalToConstant: tall ? 36 : 28).isActive = true
-        let name = NSTextField(labelWithString: device.name)
-        name.font = .systemFont(ofSize: tall ? 14 : 12, weight: .semibold)
-        name.textColor = selected ? .labelColor : .secondaryLabelColor
-        let detail = NSTextField(labelWithString: selected ? device.subtitle : "  In Devices  ")
-        detail.font = .systemFont(ofSize: tall ? 11 : 10, weight: .medium)
-        detail.textColor = .secondaryLabelColor
-        if !selected {
-            detail.drawsBackground = true
-            detail.backgroundColor = .quaternaryLabelColor
-            detail.wantsLayer = true
-            detail.layer?.cornerRadius = 7
-            detail.layer?.masksToBounds = true
-        }
-        let body = column([image, name, detail], spacing: tall ? 6 : 4)
-        box.contentViewMargins = .zero
-        box.titlePosition = .noTitle
-        box.contentView?.addSubview(body)
-        body.centerXAnchor.constraint(equalTo: box.centerXAnchor).isActive = true
-        body.centerYAnchor.constraint(equalTo: box.centerYAnchor).isActive = true
-        box.heightAnchor.constraint(equalToConstant: tall ? 116 : 86).isActive = true
-        if selected {
-            let check = symbol("checkmark.circle.fill", size: 13, color: .controlAccentColor)
-            check.setAccessibilityLabel("Selected")
-            check.translatesAutoresizingMaskIntoConstraints = false
-            box.contentView?.addSubview(check)
-            check.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: tall ? -9 : -7).isActive = true
-            check.topAnchor.constraint(equalTo: box.topAnchor, constant: tall ? 9 : 7).isActive = true
-        }
-        return box
     }
 }
 
@@ -3516,10 +3443,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDelegate {
     private let updates = UpdateChecker()
     private var store: DeviceStore?
-    private var devicesWindow: DevicesWindow?
+    private var home: HomeWindow?
     private var controllers = [String: DeviceController]()
     private var zones = [String: TimeZoneSync]()
     private var deviceActions = [NSMenuItem]()
@@ -3560,9 +3487,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
             if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {
                 initial = [Device(folder: URL(fileURLWithPath: path), legacy: true)]
             } else {
+                // PLAN.md 10.5: no devices, the home window (and New Device); one, its own
+                // window; several, the ones running at the last quit, else the home window.
                 let store = try DeviceStore()
                 self.store = store
-                if store.devices.isEmpty { _ = try store.create() }
                 let saved = UserDefaults.standard.stringArray(forKey: "OpenDevices") ?? []
                 initial = store.devices.filter { store.devices.count == 1 || saved.contains($0.id) }
             }
@@ -3575,7 +3503,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         NotificationCenter.default.addObserver(self, selector: #selector(zoneChanged(_:)),
                                                name: .NSSystemTimeZoneDidChange, object: nil)
         NSApp.activate()
-        if initial.isEmpty { showDevices() }
+        if initial.isEmpty || (store?.devices.count ?? 0) > 1 { showDevices() }
+        if store?.devices.isEmpty == true { home?.newDevice() }
         let restoring = (store?.devices.count ?? 0) > 1
         for device in initial { open(device, start: restoring) }
         launched = true
@@ -3608,12 +3537,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         refreshDevices()
     }
 
-    func refreshDevices() { devicesWindow?.refresh() }
+    func refreshDevices() { if home?.isVisible == true { home?.refresh() } }
 
     @objc private func showDevices() {
         guard let store else { return }
-        if devicesWindow == nil { devicesWindow = DevicesWindow(store: store, delegate: self) }
-        devicesWindow?.show()
+        if home == nil { home = HomeWindow(store: store, delegate: self) }
+        home?.show()
+    }
+
+    @objc private func newDevice() {
+        showDevices()
+        home?.newDevice()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag && store != nil { showDevices(); return false }
+        return true
     }
 
     func allowStart(_ vm: GuestVM) -> Bool {
@@ -3645,9 +3584,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
             self?.controllers[id] = nil
             self?.refreshDevices()
         }
+        // With several devices, closing the last device window goes back to the home window.
+        if !quitting, (store?.devices.count ?? 0) > 1,
+           !NSApp.windows.contains(where: { $0.isVisible && $0 !== controller.window && $0.delegate is DeviceController }),
+           home?.isVisible != true {
+            DispatchQueue.main.async { [weak self] in if self?.quitting == false { self?.showDevices() } }
+        }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    // One device (or none): closing its window quits, as before. Several: the app stays, with
+    // the home window.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        (store?.devices.count ?? 0) <= 1
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         quitting = true
@@ -3762,6 +3711,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         guard store != nil else { return nil }
         let menu = NSMenu()
         populate(menu)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Devices", action: #selector(showDevices), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "New Device…", action: #selector(newDevice), keyEquivalent: "").target = self
         return menu
     }
 
@@ -3817,6 +3769,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         app.addItem(withTitle: "Quit Carryseed", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = menu("File")
+        if store != nil {
+            file.addItem(withTitle: "New Device…", action: #selector(newDevice), keyEquivalent: "n").target = self
+            file.addItem(.separator())
+        }
         file.addItem(withTitle: "Install App…", action: #selector(DeviceController.chooseApp), keyEquivalent: "o")
 
         let device = menu("Device")
@@ -3858,7 +3814,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         display.addItem(.separator())
         display.addItem(withTitle: "Show Performance HUD", action: #selector(DeviceController.toggleHUD(_:)), keyEquivalent: "")
         display.addItem(.separator())
-        deviceActions = [file, device, place, display].flatMap { $0.items }.filter { $0.action != nil }
+        deviceActions = [file, device, place, display].flatMap { $0.items }.filter { $0.action != nil && $0.target !== self }
         let full = display.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
                                    keyEquivalent: "f")
         full.keyEquivalentModifierMask = [.command, .control]
@@ -3870,7 +3826,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         windows.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         if store != nil {
             windows.addItem(.separator())
-            windows.addItem(withTitle: "Devices…", action: #selector(showDevices), keyEquivalent: "2")
+            windows.addItem(withTitle: "Devices", action: #selector(showDevices), keyEquivalent: "2")
                 .keyEquivalentModifierMask = [.command, .shift]
             windows.items.last?.target = self
             let list = windows.addItem(withTitle: "Open Device", action: nil, keyEquivalent: "")
