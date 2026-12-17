@@ -79,6 +79,9 @@ Also known:
   need the phone (Messages, Phone, syncing) have nothing to talk to, and it has no heart,
   motion or wrist sensors. Its screen is composited on the CPU (its apps still draw on the
   GPU), as upstream iDroid does; with the compositor on the GPU the face never shows.
+- An iPhone Duo (since 0.6.6) runs folded, on its outer screen only: the inner screen, the
+  hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
+  firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.

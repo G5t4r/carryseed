@@ -544,6 +544,18 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 测试：从 Apple 下载安装、进表盘、应用网格、天气、表冠转动和按下、侧键、点按；手表和 iPhone 同时运行。
 - [ ] 不和 iPhone 配对；没有心率、运动、手腕传感器；表壳和表带外观（上游 4d6d72d）没做。
 
+0.6.6（iPhone Duo，2026-12-16）：
+
+- [x] 固件：iPhone19,4（V68AP），iOS 27.2.1 / 24B91034，首次启动按需下载约 12 GB（System、OS cryptex，加上 ExclaveOS cryptex）。go-apfs 补丁读 SHA-256 以外的封印哈希（cryptex 用的）。
+- [x] 共享缓存 dyld_shared_cache_arm64e_x1：内核按文件名找缓存，x1 不用手机的固定地址补丁，fwprep 对未知 UUID 的 x1 缓存打 0 个补丁。
+- [x] 内核按固件报 CPU：hw.cpusubtype 和 host_info 在 x1 上报 12；回答 kern.grade_cputype（arm64 9、arm64e 12、x1 14）。没有它 installd 把所有 App 判为不兼容，SpringBoard 弹"需要更新"。
+- [x] ExclaveOS cryptex：SILManager 从里面读相机、麦克风指示灯的清单；没有它 QuartzCore 抛 CASecureIndicatorLayerInvalidName，SpringBoard 起不来。
+- [x] 触摸：设备树有两个触摸传感器（multi-touch 对 disp0，multi-touch2 对 dispsec），触摸屏取外屏的 LocationID 和主屏的 displayUUID，backboardd 才把触摸送到外屏。
+- [x] 相机按设备的 target type 找采集配置，找不到就不带相机启动；数据盘只保留真有 APFS 容器的镜像。
+- [x] Mac 端：新设备可选 iPhone Duo，窗口 1398×2034（@3x）；设置页写的是正在设置的那台设备。
+- [x] 测试：从 Apple 下载安装、锁屏、主屏（宽布局、侧边 Dock）、打开地图和设置、点按、返回、滚动。
+- [ ] 内屏（dispsec 1878×2670）、铰链和姿态（合上、半开、打开）；相机。
+
 #### 0.6.x 补丁（随时发）
 
 - [ ] Wi-Fi 调研：wifid 要哪些驱动接口（IO80211 的 IOKit 服务、Apple80211 ioctl：开关、SSID、BSSID、信号、扫描）才能报"已连接"；先出方案和工作量，可控就排进 0.6.x。
@@ -679,5 +691,5 @@ Mac 版这一侧：
 2. **0.6.3 多设备的地基**（已发布）：设备目录、老数据迁移、设备窗口、每台一个窗口、多台同时运行；这一版只有 iPhone，可以复制出第二台、第三台。
 3. **0.6.4 Apple Watch**（已发布）。
 4. **0.6.5**：设置页的种子在矮窗口里被工具栏挡住（已发布）。
-5. **0.6.6 iPhone Duo**：从零开始，风险最大，放在最后（原定 0.6.5，2026-12-16 顺延）。
-6. iPad：先不做（原定 0.6.4，2026-12-16 跳过）。Mac guest：不做（见 9.1）。
+5. **0.6.6 iPhone Duo**（已发布，先只有外屏）：上游没有，从零开始（原定 0.6.5，2026-12-16 顺延）。
+6. **0.6.7 iPad**：移植上游的 iPad mini 6（原定 0.6.4 时跳过，2026-12-16 重新排上）。Mac guest：不做（见 9.1）。

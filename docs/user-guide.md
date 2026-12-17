@@ -49,6 +49,14 @@ iPhone, and uses 4 GiB of memory plus 2 GiB for graphics.
 Like a real watch, the screen goes dark when idle; press **Home** or **Side
 Button** to wake it.
 
+### iPhone Duo
+
+Choose **iPhone Duo** after **+** for Apple's foldable iPhone with iOS 27.2.1
+(24B91034, its own build). Its first start downloads about 12 GB from Apple and
+needs about 36 GB of disk. It is used folded: its outer screen (1398×2034) shows
+iOS and takes touches, as on an iPhone. The inner screen and folding are not
+there yet, and it has no camera.
+
 ## Use it
 
 | On the Mac | On the iPhone |
