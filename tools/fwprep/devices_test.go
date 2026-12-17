@@ -95,6 +95,7 @@ func TestTableKeepsTheFirmwares(t *testing.T) {
 		duoDevice:   {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}},
 		"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}},
 		"iPad14,1":  {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079, ipswMember{}},
+		"iPad16,8":  {12000689504, "141-10157-224.dmg.aea", 8724152320, "141-08647-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j707ap.im4p", 50435, ipswMember{}},
 	} {
 		if got := firmwares[device]; got != want {
 			t.Errorf("%s: %+v, want %+v", device, got, want)
@@ -102,7 +103,7 @@ func TestTableKeepsTheFirmwares(t *testing.T) {
 	}
 	for model, want := range map[string][3]int{
 		duoDevice: {1398, 2034, 460}, "Watch7,1": {352, 430, 326}, "iPad14,1": {1488, 2266, 326},
-		"iPad14,2": {1488, 2266, 326}, "Watch7,5": {410, 502, 338},
+		"iPad14,2": {1488, 2266, 326}, "Watch7,5": {410, 502, 338}, "iPad16,8": {1640, 2360, 264},
 	} {
 		if got, _ := panelFor(model); got != want {
 			t.Errorf("%s: panel %v, want %v", model, got, want)
@@ -172,6 +173,61 @@ func TestGenerationOfATree(t *testing.T) {
 				t.Errorf("%s: identity lacks %s", m.Identifier, line)
 			}
 		}
+	}
+}
+
+// A tree with plain zeroes for chosen's chip and board numbers (the iPad Air's, J707AP) gets
+// the table's, with the iPad's fuse state and scale and its own numbers for what iBoot
+// fills in; a tree with placeholders there (the iPad mini's) keeps the fills.
+func TestPlainZeroesTakeTheTablesNumbers(t *testing.T) {
+	tree := func(model string, placeholder bool) *dtNode {
+		return &dtNode{
+			props: []dtProp{{name: "model", value: []byte(model + "\x00")},
+				{name: "regulatory-model-number", value: make([]byte, 32), placeholder: true}},
+			children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("chosen\x00")},
+				{name: "chip-id", value: u32(0), placeholder: placeholder},
+				{name: "board-id", value: u32(0), placeholder: placeholder}}}},
+		}
+	}
+	read := func(model string, placeholder bool) (root, chosen vDict) {
+		tree := buildRegistry(tree(model, placeholder), false).children[1]
+		for _, n := range tree.children {
+			if n.name == "chosen" {
+				return tree.props, n.props
+			}
+		}
+		t.Fatalf("%s: no chosen", model)
+		return nil, nil
+	}
+	number := func(d vDict, key string) uint32 {
+		v, i := d.get(key)
+		if i < 0 {
+			t.Fatalf("no %s", key)
+		}
+		return le.Uint32(v.(vData))
+	}
+	air := modelsByID["iPad16,8"]
+	root, chosen := read("iPad16,8", false)
+	if air.ChipID != 0x8132 || number(chosen, "chip-id") != air.ChipID || number(chosen, "board-id") != air.BoardID {
+		t.Errorf("iPad Air: chip %#x, board %#x", number(chosen, "chip-id"), number(chosen, "board-id"))
+	}
+	if number(chosen, "display-scale") != 2 || number(chosen, "effective-production-status-ap") != 0 ||
+		number(chosen, "certificate-production-status") != 1 {
+		t.Error("iPad Air: not the iPad's scale and fuse state")
+	}
+	if v, _ := root.get("regulatory-model-number"); !bytes.Equal(v.(vData), []byte("A3459\x00")) {
+		t.Errorf("iPad Air: regulatory model %q", v)
+	}
+	root, chosen = read("iPad14,1", true)
+	if number(chosen, "chip-id") != 0x8110 || number(chosen, "board-id") != 4 {
+		t.Errorf("iPad mini: chip %#x, board %#x", number(chosen, "chip-id"), number(chosen, "board-id"))
+	}
+	if v, _ := root.get("regulatory-model-number"); !bytes.Equal(v.(vData), []byte("A2567\x00")) {
+		t.Errorf("iPad mini: regulatory model %q", v)
+	}
+	// A phone's tree with placeholders keeps the phone's fills after the Air's registry.
+	if _, chosen = read("iPhone14,7", true); number(chosen, "chip-id") != 0x8110 || number(chosen, "board-id") != 0x0E {
+		t.Errorf("iPhone 14: chip %#x, board %#x", number(chosen, "chip-id"), number(chosen, "board-id"))
 	}
 }
 

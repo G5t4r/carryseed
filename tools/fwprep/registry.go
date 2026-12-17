@@ -265,9 +265,51 @@ var padFills = map[string][]byte{
 	"board-id":                u32(0x04),
 }
 
+// The iPad Air 11-inch (M4), Wi-Fi (iPad16,8, J707AP): what iBoot would fill in of its own
+// (A3459 and MH304 are the numbers it is sold under; the serials stand for ones). Its chip
+// and board numbers are not placeholders in its tree: tableNumbers.
+var airFills = map[string][]byte{
+	"serial-number":           []byte("F2LXJ0NNJ707\x00"),
+	"mlb-serial-number":       []byte("C07J70700000000AB\x00"),
+	"region-info":             []byte("LL/A\x00"),
+	"model-number":            []byte("MH304\x00"),
+	"regulatory-model-number": []byte("A3459\x00"),
+}
+
+// What iBoot would fill in on an iPad other than the mini, by model.
+var padFillsByModel = map[string]map[string][]byte{"iPad16,8": airFills}
+
 func padAdded() map[string][]kv {
 	chosen := append([]kv{}, phoneAdded["chosen"]...)
 	return map[string][]kv{"chosen": append(chosen, kv{"display-scale", vData(u32(2))})}
+}
+
+// tableNumbers is chosen's chip-id and board-id from the table (devices.json), for a tree
+// that leaves them to nobody: zeroes without the placeholder flag that marks what iBoot
+// fills in (the trees of the x1 generation, V68AP, V63AP and V64AP, and J707AP's), where
+// the phone's and the iPad mini's have placeholders (fills, padFills).
+func tableNumbers(dt *dtNode, model string) []kv {
+	m := modelsByID[model]
+	if m == nil {
+		return nil
+	}
+	if m.Generation != x1Generation {
+		plain := false
+		for _, c := range dt.children {
+			if n, _ := c.prop("name"); cstr(n) != "chosen" {
+				continue
+			}
+			for _, p := range c.props {
+				if p.name == "chip-id" {
+					plain = !p.placeholder && len(p.value) == 4 && le.Uint32(p.value) == 0
+				}
+			}
+		}
+		if !plain {
+			return nil
+		}
+	}
+	return []kv{{"chip-id", vData(u32(m.ChipID))}, {"board-id", vData(u32(m.BoardID))}}
 }
 
 var deviceFills map[string][]byte
@@ -382,17 +424,18 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	if watch {
 		deviceFills, deviceAdded = watchFills, watchAdded
 	}
-	if x1 := x1Model(cstr(m)); x1 != nil {
-		// The trees of this generation (V68AP, V63AP, V64AP) have zeroes without the
-		// placeholder flag in chosen. The chip and board numbers are the table's
-		// (devices.json: T8160, and the board of each model).
-		chosen := append([]kv{}, phoneAdded["chosen"]...)
-		deviceAdded = map[string][]kv{"chosen": append(chosen,
-			kv{"chip-id", vData(u32(x1.ChipID))}, kv{"board-id", vData(u32(x1.BoardID))})}
-	}
 	pad := strings.HasPrefix(cstr(m), "iPad")
 	if pad {
 		deviceFills, deviceAdded = padFills, padAdded()
+		if f, ok := padFillsByModel[cstr(m)]; ok {
+			deviceFills = f
+		}
+	}
+	if numbers := tableNumbers(dt, cstr(m)); numbers != nil && !watch {
+		// The chip and board numbers are the table's where the tree has plain zeroes
+		// (devices.json: T8160 and T8132, and the board of each model).
+		chosen := append([]kv{}, deviceAdded["chosen"]...)
+		deviceAdded = map[string][]kv{"chosen": append(chosen, numbers...)}
 	}
 	tree := dtToNodes(dt, id)
 	// Only services the kernel implements (or that are harmless when present) are published:
