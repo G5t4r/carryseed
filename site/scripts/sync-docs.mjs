@@ -69,4 +69,8 @@ function convert(page) {
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 for (const page of pages) fs.writeFileSync(path.join(out, `${page.id}.md`), convert(page));
+// The skills (skills/NAME/SKILL.md), for agents to fetch: /skills/NAME/SKILL.md on the site.
+const skills = path.join(site, 'static', 'skills');
+fs.rmSync(skills, { recursive: true, force: true });
+fs.cpSync(path.join(repo, 'skills'), skills, { recursive: true });
 console.log(`sync-docs: ${pages.length} documents into ${path.relative(repo, out)}/`);

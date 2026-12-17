@@ -8,3 +8,4 @@ docker-compose.override.yml
 /site/build/
 /site/.docusaurus/
 /site/docs/
+/site/static/skills/

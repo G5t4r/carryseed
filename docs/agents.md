@@ -25,6 +25,27 @@ command, which is how an agent connects:
 
 Installed with Homebrew, the command is also on your path as `carryseed`.
 
+## The quick way: paste a prompt
+
+Carryseed has a skill, a page of instructions that teaches a coding agent to operate a device
+with the `carryseed` command. Paste this into Claude Code, Codex, Cursor or another agent that
+can run commands:
+
+```text
+Install the Carryseed skill so you can operate iOS devices running in Carryseed on this Mac.
+
+1. Download https://carryseed.com/skills/carryseed/SKILL.md and save it as
+   carryseed/SKILL.md in your skills folder (Claude Code: ~/.claude/skills/carryseed/SKILL.md).
+   If you have no skills folder, read the file and follow it for this conversation.
+2. Read it, then run its "Before you start" checks and tell me what, if anything, I need to
+   turn on in Carryseed.
+3. When that works, show me what is on the device's screen.
+```
+
+After that, just ask: "in Carryseed, open Settings and turn on Dark Mode". The skill is also in
+the repository, [skills/carryseed/SKILL.md](../skills/carryseed/SKILL.md). It needs no MCP
+setup; an agent without a shell can use MCP instead:
+
 ## Connect an agent (MCP)
 
 `carryseed mcp` is an MCP server on standard input and output. In Claude Code:
