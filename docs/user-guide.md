@@ -17,24 +17,37 @@ Open **Carryseed.app**. The app includes Linux and the helpers for networking,
 sound and app installation. Docker and Xcode are only needed to build it yourself.
 To build your own copy, follow the [Mac build guide](vm.md).
 
-Click **Start iOS** in the window. Carryseed starts Linux, downloads about 11 GB of firmware from Apple, prepares
+The first time, Carryseed asks which device to make: choose **iPhone** and click
+**Create**, then **Start**. Carryseed starts Linux, downloads about 11 GB of firmware from Apple, prepares
 iOS and boots the iPhone. An interrupted download can resume. The first boot
 migrates the system apps and takes several minutes. The window switches to
 the phone screen automatically. Later starts reuse the prepared system.
 
 ## Several devices
 
-Choose **Window > Devices** (Shift-Command-2). To get a second iPhone without
-downloading iOS again, select your iPhone, click **Stop**, then **Duplicate**.
-Select each iPhone and click **Open** to run them side by side. Each has its own
-apps, files and settings.
+The Carryseed window (**Window > Devices**, Shift-Command-2) lists your devices
+on the left: each one's name and whether it is running, stopped or not set up
+yet. Select one to see it on the right, with **Start** (or **Show Window** and
+**Stop** while it runs), its memory and CPUs, and **Rename**, **Duplicate**,
+**Show in Finder** and **Move to Trash**. Each device runs in a window of its
+own that shows only its screen.
+
+**File > New Device** (Command-N), or **New Device** under the list, adds an
+iPhone, iPhone Duo, iPad or Apple Watch; each says what its first start
+downloads. To get a second iPhone without downloading iOS again, select your
+iPhone, stop it, then click **Duplicate**. Each device has its own apps, files
+and settings, and they run side by side.
+
+With one device, Carryseed opens it directly. With several, it opens again the
+ones running when you quit, or else the device list. Closing a device's window
+stops that device.
 
 Each running iPhone uses its memory setting plus 2 GiB for graphics. If your
 Mac runs low on memory, stop an iPhone or lower its memory for the next start.
 
 ### Apple Watch
 
-Click **+** in the Devices window and choose **Apple Watch** for an Apple Watch
+Choose **Apple Watch** in New Device for an Apple Watch
 Series 9 (41 mm) with watchOS 27.2. Its first start downloads about 5 GB from
 Apple and needs about 18 GB of disk. It runs on its own, not paired with an
 iPhone, and uses 4 GiB of memory plus 2 GiB for graphics.
@@ -51,7 +64,7 @@ Button** to wake it.
 
 ### iPhone Duo
 
-Choose **iPhone Duo** after **+** for Apple's foldable iPhone with iOS 27.2.1
+Choose **iPhone Duo** in New Device for Apple's foldable iPhone with iOS 27.2.1
 (24B91034, its own build). Its first start downloads about 12 GB from Apple and
 needs about 36 GB of disk. It is used folded: its outer screen (1398×2034) shows
 iOS and takes touches, as on an iPhone. The inner screen and folding are not
@@ -59,7 +72,7 @@ there yet, and it has no camera.
 
 ### iPad
 
-Choose **iPad** after **+** for an iPad mini (6th generation) with iPadOS
+Choose **iPad** in New Device for an iPad mini (6th generation) with iPadOS
 27.2.1. Its first start downloads about 10 GB from Apple and needs about 35 GB
 of disk. Its window (1488×2266) turns with **Device > Rotate Left** and
 **Rotate Right**, and iPadOS lays out apps for landscape. Sileo and its
