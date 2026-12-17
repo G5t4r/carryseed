@@ -119,6 +119,7 @@ mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
   return mig::Kobj::kNone;
 }
 uint32_t kobject_port(mig::Kobj, uint64_t data) { return 0x4000 + static_cast<uint32_t>(data); }
+uint32_t io_object_port(uint32_t node) { return 0x4000 + node; }
 uint64_t kernel_send(uint32_t, uint32_t, const uint8_t*, uint32_t, uint64_t) { return 0; }
 }  // namespace ipc
 
@@ -151,6 +152,7 @@ struct Val {
 };
 
 static void put32(std::string& o, uint32_t w) { o.append(reinterpret_cast<const char*>(&w), 4); }
+static void put64(std::string& o, uint64_t w) { o.append(reinterpret_cast<const char*>(&w), 8); }
 static void putBytes(std::string& o, const char* p, size_t n) {
   o.append(p, n);
   while (o.size() & 3) o.push_back(0);
@@ -213,6 +215,26 @@ static int32_t ask(uint32_t id, uint32_t kobj_data, const std::string& data, std
   return out.ret;
 }
 
+// A request that answers with one port: what it names (the ipc stubs above: 0x4000 + its data).
+static uint64_t ask_port(uint32_t id, mig::Kobj kind, uint64_t kobj_data, const std::string& data = {}) {
+  mig::Request rq{};
+  rq.id = id;
+  rq.kobj_data = kobj_data;
+  rq.data = reinterpret_cast<const uint8_t*>(data.data());
+  rq.data_size = static_cast<uint32_t>(data.size());
+  mig::ReplySpec out;
+  if (!iokit::serve(kind, rq, out) || out.ret || out.ports.size() != 1 || out.ports[0] < 0x4000) return ~0ull;
+  return out.ports[0] - 0x4000;
+}
+
+static std::string inbandFrom(const std::string& payload) {
+  if (payload.size() < 4) return {};
+  uint32_t n = 0;
+  memcpy(&n, payload.data(), 4);
+  if (4 + n > payload.size()) return {};
+  return payload.substr(4, n);
+}
+
 static uint32_t u32At(const std::string& s, size_t at) {
   uint32_t v = 0;
   memcpy(&v, s.data() + at, 4);
@@ -233,6 +255,42 @@ static void expect(const char* what, int32_t got, int32_t want) {
 static constexpr int32_t kIOReturnIPCError = static_cast<int32_t>(0xe00002bf);
 static constexpr int32_t kIOReturnNoResources = static_cast<int32_t>(0xe00002be);
 
+// AppleKeyStore selector 17 (aks_get_device_state) and 35 (aks_get_extended_device_state, read by
+// SpringBoard) answer the same DER set, sls = 3: a device without a passcode.
+static void test_keystore() {
+  std::string match, type;
+  putCStr(match, "<dict><key>IOProviderClass</key><string>AppleKeyStore</string></dict>");
+  put32(type, 0);
+  const uint64_t iter = ask_port(2804, mig::Kobj::kIoObject, 0, match);
+  const uint64_t node = ask_port(2802, mig::Kobj::kIoIterator, iter);
+  expect("find AppleKeyStore", node == ~0ull ? -1 : 0, 0);
+  if (node == ~0ull) return;
+  const uint64_t conn = ask_port(2862, mig::Kobj::kIoObject, node, type);
+  expect("open AppleKeyStore", conn == ~0ull ? -1 : 0, 0);
+  if (conn == ~0ull) return;
+  auto call = [&](uint32_t selector, uint32_t inband_out, std::string* payload) {
+    std::string req;
+    put32(req, selector);
+    put32(req, 1);
+    put64(req, 1);  // the keybag handle
+    put32(req, 0);
+    put64(req, 0);  // ool_input
+    put64(req, 0);  // ool_input_size
+    put32(req, inband_out);
+    put32(req, 0);  // scalar_out
+    put64(req, 0);  // ool_addr
+    put64(req, 0);  // ool_out
+    return ask(2865, static_cast<uint32_t>(conn), req, payload, mig::Kobj::kIoConnect);
+  };
+  const std::string sls("\x31\x0a\x30\x08\x0c\x03sls\x02\x01\x03", 12);
+  std::string p17, p35;
+  expect("AppleKeyStore device state", call(17, 64, &p17), 0);
+  expect("AppleKeyStore device state is sls=3", inbandFrom(p17) == sls, 1);
+  expect("AppleKeyStore extended device state", call(35, 4096, &p35), 0);
+  expect("AppleKeyStore extended device state is sls=3", inbandFrom(p35) == sls, 1);
+  expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
+}
+
 int main() {
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
@@ -251,8 +309,8 @@ int main() {
   }
   snprintf(file, sizeof file, "%s/registry.bin", dir);
 
-  // A registry of two entries: the root and one service with a number, a bool, a string
-  // and data property.
+  // A registry of three entries: the root, one service with a number, a bool, a string
+  // and data property, and an AppleKeyStore.
   Val service = Val::dictOf({
       {"name", Val("chosen")},
       {"class", Val("TestService")},
@@ -275,7 +333,16 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service})},
+      {"children", Val::arrOf({service,
+                               Val::dictOf({
+                                   {"name", Val("keystore")},
+                                   {"class", Val("AppleKeyStore")},
+                                   {"chain", Val::arrOf({Val("AppleKeyStore"), Val("IOService")})},
+                                   {"id", Val(3)},
+                                   {"planes", Val(1)},
+                                   {"props", Val::dictOf({})},
+                                   {"children", Val::arrOf({})},
+                               })})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -319,6 +386,8 @@ int main() {
   putCStr(text, "Text");
   put32(text, 2);
   expect("get_property_bytes short buffer", ask(2812, 1, text), kIOReturnIPCError);
+
+  test_keystore();
 
   std::string rm = std::string("rm -rf ") + root;
   system(rm.c_str());

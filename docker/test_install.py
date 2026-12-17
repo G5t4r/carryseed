@@ -270,6 +270,39 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((self.app / "__MACOSX").exists())
         self.assertFalse((self.out / "ignored").exists())
 
+    def test_extract_leading_dot(self):
+        # Members spelled ./Payload/... are the payload too, under the same checks.
+        data = ipa({
+            "./Payload/": b"",
+            "./Payload/X.app/Info.plist": plistlib.dumps({"CFBundleIdentifier": "dev.test.x"},
+                                                        fmt=plistlib.FMT_BINARY),
+            "./Payload/X.app/X": b"binary",
+            "././Payload/X.app/sub/link": "../X",
+            "./Payload/X.app/abs": "/etc/passwd",
+            "./Payload/._X.app": b"",
+            "./Payload/X.app/__MACOSX/file": b"",
+            "./ignored": b"",
+        })
+        self.assertEqual(panel.extract_ipa(data, self.out), ("X.app", "dev.test.x"))
+        self.assertEqual((self.app / "X").read_bytes(), b"binary")
+        self.assertEqual((self.app / "X").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.app / "sub/link").read_bytes(), b"binary")
+        self.assertFalse((self.app / "abs").exists())
+        self.assertFalse((self.app / "__MACOSX").exists())
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["Payload"])
+        self.assertEqual(sorted(p.name for p in (self.out / "Payload").iterdir()), ["X.app"])
+
+    def test_leading_dot_traversal(self):
+        for name in ("./Payload/../../bad", "./Payload/X.app/../../../bad"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as out:
+                with self.assertRaises(ValueError):
+                    panel.extract_ipa(ipa({"Payload/X.app/X": b"", name: b"bad"}), Path(out) / "ipa")
+                self.assertFalse(any(p.name == "bad" for p in Path(out).rglob("*")))
+        # Not under Payload/ at all once the ./ is gone: left out, like any other member.
+        with tempfile.TemporaryDirectory() as out:
+            panel.extract_ipa(ipa({"Payload/X.app/X": b"", "./../Payload/X.app/bad": b"bad"}), Path(out) / "ipa")
+            self.assertFalse(any(p.name == "bad" for p in Path(out).rglob("*")))
+
     def test_encrypted_main(self):
         data = ipa({"Payload/X.app/Info.plist": plistlib.dumps({"CFBundleExecutable": "Runner"}),
                     "Payload/X.app/Runner": macho(1)})
@@ -460,6 +493,17 @@ class InstalledAppTests(unittest.TestCase):
             dict(bundle="com.example.app", name="Zulu", version="1.2", build="42"),
         ])
 
+    def test_removable_system_apps_are_not_installed_apps(self):
+        # fwprep stages them into bundle containers (tools/fwprep/data.go stageSystemApps).
+        (self.root / "System/Library/AppPlaceholders/AppleTV.app").mkdir(parents=True)
+        self.add_app("A/AppleTV.app", "com.apple.tv", CFBundleExecutable="AppleTV")
+        # Not Apple's, whatever its name; and Apple's without a placeholder is an installed app.
+        self.add_app("B/AppleTV.app", "com.example.tv", CFBundleName="Not TV")
+        self.add_app("C/Other.app", "com.apple.other", CFBundleName="Other")
+        self.assertEqual([a["bundle"] for a in panel.installed_apps(self.root)], ["com.example.tv", "com.apple.other"])
+        with self.assertRaisesRegex(ValueError, "not an installed app"):
+            panel.uninstall_app("com.apple.tv", self.fifo, self.root)
+
     def test_uninstall(self):
         self.add_app("A/Example.app", "com.example.app")
         self.assertEqual(panel.installed_apps(self.root)[0]["name"], "Example")
@@ -637,6 +681,17 @@ class TweakAppsTests(unittest.TestCase):
                  SBIconVisibilityDefaultVisible=False))
         self.app("private/var/containers/Bundle/Application/A/X.app",
                  dict(CFBundleIdentifier="com.example.x", CFBundleDisplayName="Example"))
+        # The removable system apps, each in a bundle container: iOS's own, named as on the Home
+        # Screen. One still in /Applications too (an interrupted move) is listed once.
+        for name in ("AppleTV.app", "Calculator.app", "Hidden.app"):
+            (self.root / "System/Library/AppPlaceholders" / name).mkdir(parents=True)
+        self.app("private/var/containers/Bundle/Application/T/AppleTV.app",
+                 dict(CFBundleIdentifier="com.apple.tv", CFBundleExecutable="AppleTV", CFBundleName="AppleTV"),
+                 dict(CFBundleDisplayName="TV"))
+        self.app("private/var/containers/Bundle/Application/C/Calculator.app",
+                 dict(CFBundleIdentifier="com.apple.calculator", CFBundleExecutable="Calculator"))
+        self.app("private/var/containers/Bundle/Application/H/Hidden.app",
+                 dict(CFBundleIdentifier="com.apple.hidden", CFBundleExecutable="Hidden", SBAppTags=["hidden"]))
         # A jbroot beside the containers is not an app.
         (self.root / "private/var/containers/Bundle/Application/.jbroot-C3667980CD5566A2/Applications").mkdir(parents=True)
 
@@ -646,6 +701,7 @@ class TweakAppsTests(unittest.TestCase):
             ("com.apple.calculator", "Calculator", "system"),
             ("com.apple.mobilesafari", "Safari", "system"),
             ("com.apple.Translate", "Translate", "system"),
+            ("com.apple.tv", "TV", "system"),
             ("com.example.x", "Example", "installed"),
         ])
         self.assertEqual(listed["picked"], [])

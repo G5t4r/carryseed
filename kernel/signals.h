@@ -30,7 +30,7 @@ struct ThreadHost {
   uint32_t pending_sigs;   // +80: per-thread pending Darwin signals (checked in entry.S)
   uint32_t guest_sigmask;  // +84: per-thread blocked Darwin signals (checked in entry.S)
   int32_t suspend_count;   // +88: Mach thread_suspend outstanding count (checked in entry.S)
-  uint32_t _fast_pad;      // +92: keep fast_q 16-byte aligned
+  uint32_t traps;          // +92: how many it has made (trap.cpp: when to look at the quiescent counter)
   alignas(16) uint64_t fast_q[64];  // +96: saved guest q0..q31 (512 bytes)
   alignas(16) ucontext_t fast_uc;   // +608: guest register frame for userspace fast svc
   // Mach thread_suspend completion state from another thread of the process: whether the
@@ -53,6 +53,9 @@ struct ThreadHost {
   uint64_t restart_x0;
   uint64_t restart_x16;
   uint64_t restart_pstate;
+  // Stable IPC key of this thread's kThread port, as task_threads last saw it (live_threads):
+  // it finds the thread again under another name for that port.
+  uint64_t thread_port_key;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -73,6 +76,18 @@ static_assert(sizeof(ThreadHost) <= ThreadHost::kAltStackOffset);
 // Sets up the calling host thread to run guest code: alternate stack with its
 // ThreadHost, pointer-authentication keys off. Returns the block.
 ThreadHost* thread_prepare();
+// Whether thread_suspend_port / thread_resume_port can find this thread (the table holds 1024).
+bool thread_registered(const ThreadHost* th);
+// One live thread as task_threads sees it: copies, so that nothing points into a thread's block
+// once the list is returned.
+struct LiveThread {
+  uint32_t port;  // the name the thread knows its port by
+  uint64_t key;   // the stable IPC key of that port
+};
+// The threads of this process that can run guest code and have a port, at most `max`, for Mach
+// task_threads. The caller makes the send rights from the keys; a thread that ended since is
+// then simply not found by thread_info and the like.
+uint32_t live_threads(LiveThread* out, uint32_t max);
 // The calling thread is about to end (pthread_exit follows): its block may be reused once
 // it is gone.
 void thread_retire();

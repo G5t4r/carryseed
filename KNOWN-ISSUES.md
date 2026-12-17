@@ -84,6 +84,10 @@ Also known:
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
 - An iPad (since 0.6.7) is an iPad mini (6th generation), Wi-Fi only. Sileo and tweaks are for the
   iPhone 14 only.
+- Before 0.6.9 a non-English keyboard froze after a few letters (Russian at the third) until iOS
+  was restarted, and a system app deleted from the Home Screen (TV, for one) came back at the next
+  start. Both are fixed in 0.6.9, with other fixes taken from upstream iDroid. On its first start
+  with 0.6.9 a device moves its removable system apps once, to where iOS can delete them.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.

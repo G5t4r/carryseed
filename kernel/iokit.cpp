@@ -1166,7 +1166,7 @@ void release_fast_path(Connection& c) {
 
 uint32_t object_port(int node) {
   if (node < 0) return 0;
-  return ipc::kobject_port(Kobj::kIoObject, static_cast<uint64_t>(node));
+  return ipc::io_object_port(static_cast<uint32_t>(node));
 }
 
 uint32_t iterator_port(std::vector<int> items) {
@@ -3361,7 +3361,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         }
         inband_out = static_cast<uint32_t>(inband.size() - 8);
         obytes.assign(inband.begin() + 8, inband.end());
-      } else if (cls == "AppleKeyStore" && selector == 17) {
+      } else if (cls == "AppleKeyStore" && (selector == 17 || selector == 35)) {
+        // selector 35 (aks_get_extended_device_state) is read by SpringBoard's MobileKeyBag
+        // (-[SBFMobileKeyBag _queue_aksDeviceState]) with the same parser as 17; zeros parse as
+        // sls 0, which SpringBoard takes for a device with a passcode, and cancelling Settings >
+        // General > Shut Down then shows the passcode keypad.
         // aks_get_device_state(handle) returns a DER SET of key/value SEQUENCEs.
         // MobileKeyBag reads the integer "sls" as the device lock state. On a device
         // without a passcode that state is 3 (disabled), distinct from selector 7's flags.
@@ -3373,6 +3377,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (inband_out < sizeof state) { out.ret = kIOReturnNoSpace; return true; }
         inband_out = sizeof state;
         memcpy(obytes.data(), state, sizeof state);
+      } else if (cls == "AppleKeyStore" && selector == 43) {
+        // aks_ref_key_create(handle, params): a key kept in the SEP (CryptoTokenKit's
+        // TKLocalSEPRefKey, a Secure Enclave key). There is no SEP here. Saying "done" with an
+        // empty blob made the guest read key type 0 and throw (TikTok); say it is unsupported.
+        out.ret = kIOReturnUnsupported;
+        return true;
       } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
         // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
         // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;

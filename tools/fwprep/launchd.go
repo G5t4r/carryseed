@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -15,7 +16,7 @@ import (
 // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
 // launchdCoreKeepLabels changes so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data` or `fwprep job`.
-const launchdPruneVersion = "p1-2-v19\n"
+const launchdPruneVersion = "p1-2-v20\n"
 
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
@@ -39,8 +40,13 @@ var launchdDisabledLabels = []string{
 	// its MachServices, a synchronous request to com.apple.fairplayd.versioned waits for an
 	// answer that never comes; locationd makes one on a queue its listener waits on, and
 	// every client asking locationd (Settings' Date & Time, Shortcuts) hangs with it.
+	// lskdd (FairPlay Live Streaming Key Delivery Daemon, gated on device-supports-gf2) hits
+	// the same lack of SEP/FairPlay: it exits 92 in a 1s crash loop while launchd keeps
+	// com.apple.lskdd.xpc registered, stalling mediaplaybackd on HLS setup until CoreMedia's
+	// 100s XPC watchdog kills it.
 	"com.apple.fairplayd.H2",
 	"com.apple.fairplayd.A2",
+	"com.apple.lskdd",
 	"com.apple.watchdogd",
 	"com.apple.DumpPanic",
 	"com.apple.dt.remotepairingdeviced",
@@ -162,7 +168,7 @@ var launchdDisabledLabels = []string{
 	"com.apple.sociallayerd",
 	"com.apple.cmfsyncagent",
 
-	// iCloud / Push / Apple ID / Store / TV / Books / GameCenter / Secure Element.
+	// iCloud / Push / Apple ID / Store / TV / GameCenter / Secure Element.
 	"com.apple.cloudd",
 	"com.apple.apsd",
 	"com.apple.syncdefaultsd",
@@ -177,7 +183,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.devicecheckd",
 	"com.apple.adid",
 	"com.apple.amsengagementd",
-	"com.apple.bookassetd",
 	"com.apple.watchlistd",
 	"com.apple.videosubscriptionsd",
 	"com.apple.gamed",
@@ -311,6 +316,9 @@ var launchdDisabledLabels = []string{
 //	Fitness's content service (com.apple.healthd.server, com.apple.seymour). Fitness reads its
 //	units and summary from healthd and its plans from fitcored: with the lookups failing ("No
 //	such process") it never draws its first screen and stays black. On demand.
+//	com.apple.bookassetd: Apple Books' asset and library daemon. Without its Mach service
+//	(com.apple.bookassetd), importing and opening local EPUB/PDF files fails with XPC
+//	connection invalidation and leaves the book stuck/unreadable. Starts on demand only.
 var launchdReenabledLabels = []string{
 	"com.apple.videocodecd",
 	"com.apple.nanoregistryd",
@@ -342,6 +350,7 @@ var launchdReenabledLabels = []string{
 	"com.apple.healthd",
 	"com.apple.fitcore",
 	"com.apple.fitcore.session",
+	"com.apple.bookassetd",
 }
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -700,14 +709,26 @@ func jobCmd(args []string) error {
 	// install. The disabled overrides first, then the cache, which is made again from .orig
 	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
 	// where the stamp is this version): a step that fails leaves the next run to finish it.
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
-		return err
+	// Before them, the removable system apps of a root an older fwprep staged move into
+	// bundle containers (stageSystemApps; nothing to do once done). An app that cannot be
+	// staged must not strand the launchd migration, nor the steps after it, which do not
+	// depend on it: its error is reported with theirs (after tiann/iDroid#2698, which goes
+	// on to the launchd migration only).
+	stageErr := stageSystemApps(*root)
+	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root))
+	if jobErr == nil {
+		jobErr = pruneLaunchdCache(*root)
 	}
-	if err := pruneLaunchdCache(*root); err != nil {
-		return err
+	if jobErr != nil {
+		return errors.Join(stageErr, jobErr)
 	}
 	if err := refreshWatchCachePatches(*root); err != nil {
-		return err
+		return errors.Join(stageErr, err)
 	}
-	return ensureOwnJobs(*root)
+	if err := ensureOwnJobs(*root); err != nil {
+		return errors.Join(stageErr, err)
+	}
+	// The service runs this before every boot.
+	clearSetAside(*root)
+	return stageErr
 }

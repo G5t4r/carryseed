@@ -29,6 +29,7 @@
 
 #include "commpage.h"
 #include "darwin.h"
+#include "ipc.h"
 #include "isa_compat.h"
 #include "kevent.h"
 #include "loader.h"
@@ -160,11 +161,25 @@ void live_remove(ThreadHost* th) {
   }
 }
 
+bool live_has(const ThreadHost* th) {
+  for (auto& slot : g_live)
+    if (slot.load(std::memory_order_acquire) == th) return true;
+  return false;
+}
+
 ThreadHost* live_find(uint32_t port) {
   if (!port) return nullptr;
   for (auto& slot : g_live) {
     ThreadHost* th = slot.load(std::memory_order_acquire);
     if (th && __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port) return th;
+  }
+  // task_threads can hand out another name for a thread whose own name was dropped: it
+  // names the same port, whose stable key the thread keeps.
+  uint64_t key = ipc::kobject_key(port, mig::Kobj::kThread);
+  if (!key) return nullptr;
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (th && __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE) == key) return th;
   }
   return nullptr;
 }
@@ -657,6 +672,31 @@ void threads_retired_reset() {
     if (slot.load() != g_tls_th) slot.store(nullptr);
 }
 
+bool thread_registered(const ThreadHost* th) { return live_has(th); }
+
+uint32_t live_threads(LiveThread* out, uint32_t max) {
+  // Held while the blocks are read: a thread that ends meanwhile keeps its block (it is
+  // neither unmapped nor given to a new thread) until this is let go.
+  RetiredHold h;
+  uint32_t n = 0;
+  for (auto& slot : g_live) {
+    ThreadHost* th = slot.load(std::memory_order_acquire);
+    if (!th || n >= max) continue;
+    uint32_t port = __atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE);
+    if (!port) continue;
+    // The key of the port its name stands for now: thread_self_trap gives a thread that let go
+    // of its port a new one. With the name gone, the key seen last still finds the port, if it
+    // lives.
+    uint64_t key = ipc::kobject_key(port, mig::Kobj::kThread);
+    if (key)
+      __atomic_store_n(&th->thread_port_key, key, __ATOMIC_RELEASE);
+    else
+      key = __atomic_load_n(&th->thread_port_key, __ATOMIC_ACQUIRE);
+    if (key) out[n++] = {port, key};
+  }
+  return n;
+}
+
 ThreadHost* thread_prepare() {
   // 256 KiB, aligned to its size so the handler finds the block from sp.
   constexpr uint64_t kSize = ThreadHost::kStackSize;
@@ -694,6 +734,7 @@ ThreadHost* thread_prepare() {
   th->altstack_size = 0;
   th->altstack_flags = kDarwinSsDisable;
   th->can_restart = 0;
+  th->thread_port_key = 0;
   g_tls_th = th;
   live_add(th);
   stack_t ss{};
@@ -1198,6 +1239,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     signal(sig, SIG_DFL);
     return;
   }
+  proc::stay_if_ending();  // (nor does a fault of such a thread count)
   switch (sig) {
     case SIGSYS: {
       ThreadHost* th = current_thread();
@@ -1583,6 +1625,7 @@ void guest_signals_on_fork(ThreadHost* th) {
     th->pending_sigs = 0;
     th->has_sigsuspend_restore = 0;
     th->can_restart = 0;
+    th->thread_port_key = 0;
   }
 }
 
@@ -1614,6 +1657,7 @@ void guest_signals_on_exec(ThreadHost* th) {
     th->altstack_sp = 0;
     th->altstack_size = 0;
     th->altstack_flags = kDarwinSsDisable;
+    th->thread_port_key = 0;
   }
 }
 
