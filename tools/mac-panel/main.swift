@@ -1211,17 +1211,13 @@ private final class PanelView: NSView {
         func place(_ p: CGPoint) -> CGPoint {
             CGPoint(x: rect.minX + p.x * rect.width, y: rect.maxY - p.y * rect.height)
         }
-        let path = CGMutablePath()
         let a = place(from)
-        path.addEllipse(in: CGRect(x: a.x - 15, y: a.y - 15, width: 30, height: 30))
         if let to = mark.to {
-            let b = place(to)
-            path.move(to: a)
-            path.addLine(to: b)
-            path.addEllipse(in: CGRect(x: b.x - 7, y: b.y - 7, width: 14, height: 14))
+            showAgentSwipe(from: a, to: place(to), on: layer)
+            return
         }
         let shape = CAShapeLayer()
-        shape.path = path
+        shape.path = CGPath(ellipseIn: CGRect(x: a.x - 15, y: a.y - 15, width: 30, height: 30), transform: nil)
         shape.fillColor = NSColor.systemOrange.withAlphaComponent(0.3).cgColor
         shape.strokeColor = NSColor.systemOrange.cgColor
         shape.lineWidth = 3
@@ -1235,6 +1231,110 @@ private final class PanelView: NSView {
         fade.isRemovedOnCompletion = false
         shape.add(fade, forKey: "fade")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { shape.removeFromSuperlayer() }
+    }
+
+    // A swipe, shown as a dot that flies from where the finger went down to where it lifted,
+    // with a tail that thins out behind it: which way it went is seen at a glance. (A line
+    // between two circles, as before 0.8.1, did not say which end was the start.)
+    private func showAgentSwipe(from a: CGPoint, to b: CGPoint, on layer: CALayer) {
+        let flight = 0.5, landing = 0.45
+        let orange = NSColor.systemOrange
+        let box = CALayer()
+        box.frame = layer.bounds
+        layer.addSublayer(box)
+        let start = box.convertTime(CACurrentMediaTime(), from: nil)
+        let ease = CAMediaTimingFunction(name: .easeOut)
+        let line = CGMutablePath()
+        line.move(to: a)
+        line.addLine(to: b)
+
+        // Where it began: a faint ring that stays until the dot has landed.
+        let origin = CAShapeLayer()
+        origin.path = CGPath(ellipseIn: CGRect(x: a.x - 9, y: a.y - 9, width: 18, height: 18), transform: nil)
+        origin.fillColor = nil
+        origin.strokeColor = orange.withAlphaComponent(0.7).cgColor
+        origin.lineWidth = 2
+        origin.opacity = 0
+        box.addSublayer(origin)
+        let originFade = CABasicAnimation(keyPath: "opacity")
+        originFade.fromValue = 1
+        originFade.toValue = 0
+        originFade.beginTime = start
+        originFade.duration = flight + landing
+        originFade.fillMode = .backwards
+        origin.add(originFade, forKey: "fade")
+
+        // The tail: three strokes of the same line, each ending at the dot and beginning
+        // further behind it the thinner it is.
+        for (width, lag, alpha) in [(8.0, 0.10, 0.9), (5.0, 0.22, 0.7), (2.5, 0.38, 0.5)] {
+            let tail = CAShapeLayer()
+            tail.path = line
+            tail.fillColor = nil
+            tail.strokeColor = orange.withAlphaComponent(alpha).cgColor
+            tail.lineWidth = width
+            tail.lineCap = .round
+            tail.strokeStart = 1
+            tail.strokeEnd = 1
+            box.addSublayer(tail)
+            let front = CABasicAnimation(keyPath: "strokeEnd")
+            front.fromValue = 0
+            front.toValue = 1
+            front.beginTime = start
+            front.duration = flight
+            front.timingFunction = ease
+            front.fillMode = .backwards
+            tail.add(front, forKey: "front")
+            let back = CABasicAnimation(keyPath: "strokeStart")
+            back.fromValue = 0
+            back.toValue = 1
+            back.beginTime = start + flight * lag
+            back.duration = flight
+            back.timingFunction = ease
+            back.fillMode = .backwards
+            tail.add(back, forKey: "back")
+        }
+
+        // The dot, which lands as a ring that spreads and fades.
+        let head = CAShapeLayer()
+        head.path = CGPath(ellipseIn: CGRect(x: -8, y: -8, width: 16, height: 16), transform: nil)
+        head.fillColor = orange.cgColor
+        head.strokeColor = NSColor.white.withAlphaComponent(0.9).cgColor
+        head.lineWidth = 1.5
+        head.shadowColor = orange.cgColor
+        head.shadowRadius = 6
+        head.shadowOpacity = 0.9
+        head.shadowOffset = .zero
+        head.position = b
+        head.opacity = 0
+        box.addSublayer(head)
+        let fly = CAKeyframeAnimation(keyPath: "position")
+        fly.path = line
+        fly.beginTime = start
+        fly.duration = flight
+        fly.timingFunction = ease
+        fly.fillMode = .backwards
+        head.add(fly, forKey: "fly")
+        let shown = CABasicAnimation(keyPath: "opacity")
+        shown.fromValue = 1
+        shown.toValue = 1
+        shown.beginTime = start
+        shown.duration = flight
+        shown.fillMode = .backwards
+        head.add(shown, forKey: "shown")
+        let spread = CABasicAnimation(keyPath: "transform.scale")
+        spread.fromValue = 1
+        spread.toValue = 2.4
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        let land = CAAnimationGroup()
+        land.animations = [spread, fade]
+        land.beginTime = start + flight
+        land.duration = landing
+        land.timingFunction = ease
+        head.add(land, forKey: "land")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + flight + landing + 0.1) { box.removeFromSuperlayer() }
     }
 
     func showSetup(_ visible: Bool) {
