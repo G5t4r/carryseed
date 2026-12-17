@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Local changes to github.com/blacktop/go-apfs v1.0.34 (Apache-2.0).
 # Reuse parsed APFS nodes and inflate whole zlib chunks into the caller's buffer.
+# Sealed-volume verification follows go-apfs v1.0.37 (Apache-2.0) for SHA-256,
+# SHA-512/256, SHA-384, SHA-512 and SHA3-256 tree node hashes.
 
 --- a/reader.go
 +++ b/reader.go
@@ -13,22 +15,109 @@
 +#include <zlib.h>
 +*/
 +import "C"
-@@ -14,1 +20,3 @@
+@@ -7,1 +13,3 @@
+-	"crypto/sha256"
++	"crypto/sha256"
++	"crypto/sha3"
++	"crypto/sha512"
+@@ -14,1 +22,3 @@
 -	"strings"
 +	"strings"
 +	"sync"
 +	"unsafe"
-@@ -98,1 +106,2 @@
+@@ -37,1 +47,4 @@
+-	decmpfsMagic = 0x636d7066
++	decmpfsMagic = 0x636d7066
++
++	// Newer SystemOS images declare SHA3-256 over 4 KiB tree nodes.
++	sealedHashSHA3_256 = 0x106
+@@ -76,2 +89,2 @@
+-// also verified against the SHA-256 their parent holds. The volume seal itself
+-// is not verified.
++// also checked with the volume's declared hash algorithm against the digest
++// their parent holds. The volume seal itself is not verified.
+@@ -89,1 +102,3 @@
+-	sealed      bool // the volume sets APFS_INCOMPAT_SEALED_VOLUME
++	sealed      bool // the volume sets APFS_INCOMPAT_SEALED_VOLUME
++	sealSum     func([]byte) []byte
++	sealSize    int
+@@ -95,2 +110,2 @@
+-// handed to a caller that requires a checksum. sum is its SHA-256 once a
+-// sealed parent has asked for it.
++// handed to a caller that requires a checksum. sum is its digest using the
++// volume's hash algorithm once a sealed parent has asked for it.
+@@ -98,1 +113,2 @@
 -	data        []byte
 +	node        *readerNode
 +	data        []byte
-@@ -248,1 +257,1 @@
+@@ -100,2 +116,1 @@
+-	sum         [sha256.Size]byte
+-	summed      bool
++	sum         []byte
+@@ -214,1 +229,22 @@
+-	r.sealed = le.Uint64(volume[56:])&uint64(types.APFS_INCOMPAT_SEALED_VOLUME) != 0
++	r.sealed = le.Uint64(volume[56:])&uint64(types.APFS_INCOMPAT_SEALED_VOLUME) != 0
++	r.sealSum, r.sealSize = sealHash(uint32(types.APFS_HASH_DEFAULT))
++	if r.sealed {
++		integrityOID := le.Uint64(volume[1024:]) // apfs_integrity_meta_oid
++		metaAddress, err := r.mapping(r.omap, integrityOID, r.transaction)
++		if err != nil {
++			return nil, fmt.Errorf("APFS integrity metadata mapping: %w", err)
++		}
++		meta, err := r.block(metaAddress)
++		if err != nil {
++			return nil, fmt.Errorf("APFS integrity metadata: %w", err)
++		}
++		if le.Uint32(meta[24:])&types.OBJECT_TYPE_MASK != uint32(types.OBJECT_TYPE_INTEGRITY_META) ||
++			le.Uint32(meta[32:]) < types.INTEGRITY_META_VERSION_1 {
++			return nil, fmt.Errorf("invalid APFS integrity metadata object")
++		}
++		hashType := le.Uint32(meta[40:]) // im_hash_type
++		r.sealSum, r.sealSize = sealHash(hashType)
++		if r.sealSum == nil {
++			return nil, fmt.Errorf("unsupported APFS seal hash type %#x", hashType)
++		}
++	}
+@@ -222,1 +258,20 @@
+-// readFull fills p from source at off. io.ReaderAt allows a read that ends at
++// sealHash returns the hash function and digest size for a sealed volume's
++// declared apfs_hash_type_t, or nil and 0 if unsupported.
++func sealHash(hashType uint32) (func([]byte) []byte, int) {
++	switch hashType {
++	case uint32(types.APFS_HASH_SHA256):
++		return func(b []byte) []byte { s := sha256.Sum256(b); return s[:] }, sha256.Size
++	case uint32(types.APFS_HASH_SHA512_256):
++		return func(b []byte) []byte { s := sha512.Sum512_256(b); return s[:] }, sha512.Size256
++	case uint32(types.APFS_HASH_SHA384):
++		return func(b []byte) []byte { s := sha512.Sum384(b); return s[:] }, sha512.Size384
++	case uint32(types.APFS_HASH_SHA512):
++		return func(b []byte) []byte { s := sha512.Sum512(b); return s[:] }, sha512.Size
++	case sealedHashSHA3_256:
++		return func(b []byte) []byte { s := sha3.Sum256(b); return s[:] }, 32
++	default:
++		return nil, 0
++	}
++}
++
++// readFull fills p from source at off. io.ReaderAt allows a read that ends at
+@@ -247,2 +302,2 @@
+-// must match its SHA-256.
 -func (r *Reader) treeBlock(address uint64, hash []byte) ([]byte, error) {
++// must match the digest for the volume's declared hash algorithm.
 +func (r *Reader) treeBlock(address uint64, hash []byte) (*readerBlock, error) {
-@@ -261,1 +270,1 @@
+@@ -254,4 +309,4 @@
+-		if !block.summed {
+-			block.sum, block.summed = sha256.Sum256(block.data), true
+-		}
+-		if !bytes.Equal(hash, block.sum[:]) {
++		if block.sum == nil {
++			block.sum = r.sealSum(block.data)
++		}
++		if !bytes.Equal(hash, block.sum) {
+@@ -261,1 +316,1 @@
 -	return block.data, nil
 +	return block, nil
-@@ -290,1 +299,13 @@
+@@ -290,1 +345,13 @@
 -func parseReaderNode(data []byte) (readerNode, error) {
 +// Hold the parsed records for the lifetime of the validated block.
 +func (b *readerBlock) parseNode() (readerNode, error) {
@@ -43,19 +132,25 @@
 +}
 +
 +func parseReaderNode(data []byte) (readerNode, error) {
-@@ -350,1 +371,1 @@
+@@ -350,1 +417,1 @@
 -		data, err := r.block(root)
 +		block, err := r.load(root, false)
-@@ -354,1 +375,1 @@
+@@ -354,1 +421,1 @@
 -		node, err := parseReaderNode(data)
 +		node, err := block.parseNode()
-@@ -401,1 +422,1 @@
+@@ -401,1 +468,1 @@
 -	data, err := r.treeBlock(address, hash)
 +	block, err := r.treeBlock(address, hash)
-@@ -405,1 +426,1 @@
+@@ -405,1 +472,1 @@
 -	node, err := parseReaderNode(data)
 +	node, err := block.parseNode()
-@@ -1045,1 +1066,28 @@
+@@ -436,1 +503,1 @@
+-				if len(rec.value) < 8+sha256.Size || child > ^uint64(0)-r.rootOID {
++				if len(rec.value) < 8+r.sealSize || child > ^uint64(0)-r.rootOID {
+@@ -440,1 +507,1 @@
+-				childHash = rec.value[8 : 8+sha256.Size]
++				childHash = rec.value[8 : 8+r.sealSize]
+@@ -1045,1 +1112,28 @@
 -func (r *compressedReader) ReadAt(p []byte, off int64) (int, error) {
 +// zlibResourceChunks bounds each encoded length at readerChunkSize + 1.
 +var encodedPool = sync.Pool{New: func() any { return new([readerChunkSize + 1]byte) }}
@@ -85,7 +180,7 @@
 +}
 +
 +func (r *compressedReader) ReadAt(p []byte, off int64) (int, error) {
-@@ -1054,1 +1102,13 @@
+@@ -1054,1 +1148,13 @@
 -		data, err := r.chunk(int(off / readerChunkSize))
 +		// Sequential extraction consumes each whole chunk once. Inflate it
 +		// into the caller's buffer instead of allocating and caching a copy.
@@ -102,7 +197,61 @@
 +		data, err := r.chunk(index)
 --- a/reader_test.go
 +++ b/reader_test.go
-@@ -673,1 +673,16 @@
+@@ -6,1 +6,3 @@
+-	"crypto/sha256"
++	"crypto/sha256"
++	"crypto/sha3"
++	"crypto/sha512"
+@@ -220,1 +222,6 @@
+-	const payloadBlock = 9
++	return rangedFixtureWith(first, uint32(types.APFS_HASH_SHA256), func(b []byte) []byte { s := sha256.Sum256(b); return s[:] })
++}
++
++func rangedFixtureWith(first string, hashType uint32, sum func([]byte) []byte) []byte {
++	const integrityBlock = 9
++	const payloadBlock = 10
+@@ -244,1 +251,2 @@
+-	le.PutUint64(b[1032:], 8)
++	le.PutUint64(b[1024:], 202)
++	le.PutUint64(b[1032:], 8)
+@@ -289,1 +297,6 @@
+-	node(5, rootLeaf, 0, []rec{pair(200, 6), pair(201, 7)})
++	node(5, rootLeaf, 0, []rec{pair(200, 6), pair(201, 7), pair(202, integrityBlock)})
++	integrity := block(integrityBlock)
++	le.PutUint32(integrity[24:], uint32(types.OBJECT_TYPE_INTEGRITY_META))
++	le.PutUint32(integrity[32:], 2)
++	le.PutUint32(integrity[40:], hashType)
++	seal(integrity)
+@@ -337,2 +350,1 @@
+-	hash := sha256.Sum256(block(7))
+-	child := append(u64s(1), hash[:]...)
++	child := append(u64s(1), sum(block(7))...)
+@@ -349,1 +361,23 @@
+-func TestReaderSealedVolume(t *testing.T) {
++func TestReaderSealedHashTypes(t *testing.T) {
++	for _, tc := range []struct {
++		hashType uint32
++		sum      func([]byte) []byte
++	}{
++		{uint32(types.APFS_HASH_SHA512_256), func(b []byte) []byte { s := sha512.Sum512_256(b); return s[:] }},
++		{uint32(types.APFS_HASH_SHA384), func(b []byte) []byte { s := sha512.Sum384(b); return s[:] }},
++		{uint32(types.APFS_HASH_SHA512), func(b []byte) []byte { s := sha512.Sum512(b); return s[:] }},
++		{sealedHashSHA3_256, func(b []byte) []byte { s := sha3.Sum256(b); return s[:] }},
++	} {
++		image := rangedFixtureWith("fixture.loctable", tc.hashType, tc.sum)
++		fs := openTestReader(t, image)
++		if _, data := readTestFile(t, fs, 3); data != "fixture" {
++			t.Fatalf("hash %#x: got %q", tc.hashType, data)
++		}
++		testBlock(image, 7)[2000] ^= 1
++		if _, err := openTestReader(t, image).Lookup("/fixture.loctable"); !errContains(err, "hash mismatch") {
++			t.Fatalf("hash %#x: changed child error = %v, want hash mismatch", tc.hashType, err)
++		}
++	}
++}
++
++func TestReaderSealedVolume(t *testing.T) {
+@@ -673,1 +707,16 @@
 -	var out [7]byte
 +	// Read full chunks into a single destination, including the short final one.
 +	whole := make([]byte, file.Size)
