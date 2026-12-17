@@ -671,15 +671,20 @@ private final class SetupView: NSView {
     private struct Device {
         let name: String
         let symbol: String
-        var subtitle: String?
+        var subtitle: String?    // this window's device: selected
+        var creatable = true     // one Window > Devices can make
     }
 
-    private let devices = [
-        Device(name: "iPhone", symbol: "iphone", subtitle: "iPhone 14 · iOS 27.2.1"),
-        Device(name: "iPhone Duo", symbol: "rectangle.split.2x1"),
-        Device(name: "iPad", symbol: "ipad"),
-        Device(name: "Apple Watch", symbol: "applewatch"),
-    ]
+    // The kinds of device, this window's one selected.
+    private var devices: [Device] {
+        let model = vm.device.model
+        return [
+            Device(name: "iPhone", symbol: "iphone", subtitle: model == .phone ? model.subtitle : nil),
+            Device(name: "iPhone Duo", symbol: "rectangle.split.2x1", subtitle: model == .duo ? model.subtitle : nil),
+            Device(name: "iPad", symbol: "ipad", creatable: false),
+            Device(name: "Apple Watch", symbol: "applewatch", subtitle: model == .watch ? model.subtitle : nil),
+        ]
+    }
     private enum State: Equatable {
         case ready, starting, stopping, setup(Int), unresponsive
     }
@@ -886,7 +891,7 @@ private final class SetupView: NSView {
 
         let name = label("Carryseed", size: 30, weight: .bold)
         add(name)
-        let line = label(newState == .ready ? "iOS on your Mac" : devices[0].subtitle ?? "", size: 15,
+        let line = label(newState == .ready ? "iOS on your Mac" : vm.device.model.subtitle, size: 15,
                          color: .secondaryLabelColor)
         add(line)
         stack.setCustomSpacing(18, after: seed)
@@ -1014,13 +1019,13 @@ private final class SetupView: NSView {
         box.borderColor = selected ? .controlAccentColor : .separatorColor
         box.fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
         box.toolTip = device.subtitle.map { "Selected device · \($0)" }
-            ?? (device.symbol == "applewatch" ? "Create an Apple Watch in Devices." : "\(device.name) support is coming soon.")
+            ?? (device.creatable ? "Create one in Window > Devices." : "\(device.name) support is coming soon.")
         let image = symbol(device.symbol, size: tall ? 28 : 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
         image.heightAnchor.constraint(equalToConstant: tall ? 36 : 28).isActive = true
         let name = NSTextField(labelWithString: device.name)
         name.font = .systemFont(ofSize: tall ? 14 : 12, weight: .semibold)
         name.textColor = selected ? .labelColor : .secondaryLabelColor
-        let detail = NSTextField(labelWithString: device.subtitle ?? (device.symbol == "applewatch" ? "In Devices" : "  Coming soon  "))
+        let detail = NSTextField(labelWithString: device.subtitle ?? (device.creatable ? "  In Devices  " : "  Coming soon  "))
         detail.font = .systemFont(ofSize: tall ? 11 : 10, weight: .medium)
         detail.textColor = .secondaryLabelColor
         if !selected {
