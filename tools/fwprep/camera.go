@@ -19,7 +19,22 @@ type cameraLens struct {
 	HasAutoFocus                        *bool
 }
 
+// The capture profile is in a folder named after the device's target type: D27 on the phone,
+// whose root has no identity file, or the identity's target_type on another device's root.
 const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
+
+func cameraProfileFor(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "System/Library/Caches/idroid", identityFile))
+	if err != nil {
+		return cameraProfile
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if target, ok := strings.CutPrefix(line, "target_type="); ok && target != "" {
+			return "System/Library/PrivateFrameworks/CMCapture.framework/" + strings.ToUpper(target) + "/AVCaptureSession.plist"
+		}
+	}
+	return cameraProfile
+}
 
 // The lens names the app's inventory uses, and what the guest provider makes of each: the stream
 // byte its open of the kernel's device sends the app (iDroidStream) and the Fig port type its
@@ -70,7 +85,7 @@ func cameraCmd(args []string) error {
 		}
 	}
 	root := args[0]
-	path := filepath.Join(root, cameraProfile)
+	path := filepath.Join(root, cameraProfileFor(root))
 	original := path + ".idroid-original"
 	source, err := os.ReadFile(original)
 	if os.IsNotExist(err) {

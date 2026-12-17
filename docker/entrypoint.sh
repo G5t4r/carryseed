@@ -130,8 +130,11 @@ if ! "$WATCH" && [ -f "$PROVIDER" ]; then
                    "HasAutoFocus": false}
 }
 JSON
-  fwprep camera "$ROOT_DIR" "$PROVIDER" "$DATA/camera-capabilities.json"
-  python3 -I /opt/idroid/docker/camera-relay.py "$DATA/camera.sock" 27046 &
+  if fwprep camera "$ROOT_DIR" "$PROVIDER" "$DATA/camera-capabilities.json"; then
+    python3 -I /opt/idroid/docker/camera-relay.py "$DATA/camera.sock" 27046 &
+  else
+    echo "fwprep camera failed; booting without the camera" >&2
+  fi
 fi
 
 # The Mac's GPU (vm/init, docs/mac-gpu.md): gpu-host runs on the Mac and the region lives in this
