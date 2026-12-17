@@ -709,11 +709,15 @@ var macCodePatches = []codePatch{
 const (
 	phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c"
 	padCacheUUID   = "a9b5c49dec3a39079f126fb734da05a1"
+	// iPhone 14 Plus (iPhone14,8): the iPhone 14's code and data at the same addresses
+	// (every expect and sum of codePatches holds on it), under a UUID of its own.
+	plusCacheUUID = "50317d8edd1b3226985df060333cf2b0"
 )
 
 var patchesByCache = map[string][]codePatch{
 	phoneCacheUUID:                     codePatches,
 	padCacheUUID:                       padCodePatches,
+	plusCacheUUID:                      codePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }

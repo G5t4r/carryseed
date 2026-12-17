@@ -637,7 +637,9 @@ void map_shared_cache(const char* guest_dir) {
     char uuid[33];
     cache_uuid_hex(uuid);
     bool pad = strcmp(uuid, "a9b5c49dec3a39079f126fb734da05a1") == 0;
-    if (pad || strcmp(uuid, "2031cc2ca338374fac86d04d7e4b2b5c") == 0) {
+    // The iPhone 14 Plus's cache (50317d8e…) is laid out as the iPhone 14's (2031cc2c…).
+    if (pad || strcmp(uuid, "2031cc2ca338374fac86d04d7e4b2b5c") == 0 ||
+        strcmp(uuid, "50317d8edd1b3226985df060333cf2b0") == 0) {
       if (gpu::present()) restore_metal_compositor();
       set_counter_rate(pad);
     }
