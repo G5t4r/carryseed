@@ -60,6 +60,9 @@ After the first setup, iOS reaches the Home Screen in under 10 seconds.
 
 ## Logs
 
-The VM's log is `~/Library/Logs/Carryseed/vm.log` (the run before is `vm.previous.log`), and
-`gpu-host` writes `~/Library/Logs/Carryseed/gpu-host.log`. Building it all yourself is in
+Each device (since 0.6.3 there can be several, each its own VM; its disk is
+`~/Library/Application Support/Carryseed/Devices/<UUID>/data.img`) logs to
+`~/Library/Logs/Carryseed/<UUID>/`: the VM's log is `vm.log` there (the run before is
+`vm.previous.log`), and `gpu-host` writes `gpu-host.log` beside it. With `CARRYSEED_DATA_DIR` the
+app runs that one folder's disk and logs to `~/Library/Logs/Carryseed/` itself. Building it all yourself is in
 [Build Carryseed](vm.md).

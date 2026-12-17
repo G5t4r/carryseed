@@ -11,7 +11,7 @@ See the [build guide](../../docs/vm.md) for the guest and signed app build.
 **Settings > General** shows the VM's state, CPU, memory and the allocated size of the
 sparse data disk. Changes take effect on next launch. **Reset iOS…** permanently
 deletes the built-in system and user data after confirmation. Linux output is in
-`~/Library/Logs/Carryseed/vm.log`.
+`~/Library/Logs/Carryseed/<device UUID>/vm.log` (`~/Library/Logs/Carryseed/vm.log` with `CARRYSEED_DATA_DIR`).
 
 ## Development
 

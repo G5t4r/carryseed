@@ -48,7 +48,7 @@ tools/mac-panel/build.sh
    `codesign --verify --strict --deep build/mac-panel/Carryseed.app`.
    Then `open build/mac-panel/Carryseed.app`.
 2. Confirm **Start Linux** in setup.
-   Follow `tail -f ~/Library/Logs/Carryseed/vm.log` (and `gpu-host.log` beside it) through DHCP, disk formatting
+   Follow `tail -f ~/Library/Logs/Carryseed/<device UUID>/vm.log` (and `gpu-host.log` beside it) through DHCP, disk formatting
    on first boot, download, preparation and iOS boot. The first download is about
    11 GB. Check input, audio, networking, battery changes and a test IPA.
 3. Quit normally. Check the log for the shutdown and poweroff messages. Reopen,

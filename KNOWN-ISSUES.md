@@ -71,6 +71,10 @@ Also known:
   map then had no dot. Since 0.6.2 the position is given again to each new location service.
 - Before 0.6.1 Fitness stayed black at launch: it waited on Health's store and its own
   content service, which Carryseed had turned off. Health uses the same store.
+- Since 0.6.3 you can run several iPhones at once (Window > Devices). A duplicated iPhone
+  has the same serial number and identifiers as the one it was copied from. Each running
+  iPhone takes its own memory (its setting, 8 GB on a Mac with 16 GB or more, plus 2 GB for
+  graphics), so two at the default settings need about 20 GB.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.
