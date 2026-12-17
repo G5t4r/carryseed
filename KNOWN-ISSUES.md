@@ -83,7 +83,14 @@ Also known:
   hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
 - An iPad (since 0.6.7) is an iPad mini (6th generation), Wi-Fi only. Sileo and tweaks are for the
-  iPhone 14 only.
+  iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
+- The iPhone 18 Pro, iPhone 18 Pro Max (both since 0.6.10) and iPhone Duo need a Mac whose
+  processor has the instructions their iOS is built with (the CSSC and PAuth_LR extensions); on
+  other Macs New Device shows them as unavailable. They have no camera and no Sileo: Sileo opens
+  on the iPhone 18 Pro, but loading a tweak there is not verified. On these models the search
+  service crashes repeatedly during the first start (not on later ones), and on the iPhone 18
+  Pro Max the GPS service crashes about fifteen times at each start and then stays down; neither
+  gets in the way of using the device.
 - Before 0.6.9 a non-English keyboard froze after a few letters (Russian at the third) until iOS
   was restarted, and a system app deleted from the Home Screen (TV, for one) came back at the next
   start. Both are fixed in 0.6.9, with other fixes taken from upstream iDroid. On its first start

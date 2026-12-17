@@ -32,9 +32,28 @@ yet. Select one to see it on the right, with **Start** (or **Show Window** and
 **Show in Finder** and **Move to Trash**. Each device runs in a window of its
 own that shows only its screen.
 
-**File > New Device** (Command-N), or **New Device** under the list, adds an
-iPhone, iPhone Duo, iPad or Apple Watch; each says what its first start
-downloads. To get a second iPhone without downloading iOS again, select your
+**File > New Device** (Command-N), or **New Device** under the list, shows the
+models you can add; each says what its first start downloads:
+
+| Model | System | Notes |
+| --- | --- | --- |
+| iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
+| iPhone 14 Plus | iOS 27.2.1 | Any Apple silicon Mac. As the iPhone 14, on a 1284×2778 screen. |
+| iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. No camera, no Sileo. |
+| iPhone 18 Pro Max | iOS 27.2.1 | Needs a newer Mac. 1320×2868. No camera, no Sileo. |
+| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folded only (see below). |
+| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. |
+| Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
+
+**Which models your Mac can run.** The iPhone 18 Pro, iPhone 18 Pro Max and
+iPhone Duo are built with processor instructions that older Apple silicon chips
+do not have, and Carryseed runs iOS's code directly on the Mac's processor. On
+a Mac without them these models are dimmed in New Device with "Needs a newer
+Mac", and a device of such a model copied from another Mac does not start.
+Carryseed asks the Mac itself, so there is no list of chips to keep up with.
+The other models run on every Apple silicon Mac.
+
+To get a second iPhone without downloading iOS again, select your
 iPhone, stop it, then click **Duplicate**. Each device has its own apps, files
 and settings, and they run side by side.
 
