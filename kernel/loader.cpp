@@ -577,6 +577,8 @@ const char* known_path(uint64_t dev, uint64_t ino) {
   return nullptr;
 }
 
+int32_t cpu_subtype() { return g_cache_name == kArm64eX1 ? 12 : 2; }
+
 const char* shared_cache_dir() {
   // iOS keeps the cache in the OS cryptex; watchOS keeps it on System; macOS uses System/Library/dyld.
   static const char* const kDirs[] = {
