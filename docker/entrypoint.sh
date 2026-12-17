@@ -96,7 +96,7 @@ fi
 
 # Refresh existing iOS cryptexes too. Already applied code patches are skipped.
 CACHE_DIR="$ROOT_DIR/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld"
-if ! "$WATCH" && [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ]; then
+if ! "$WATCH" && { [ -f "$CACHE_DIR/dyld_shared_cache_arm64e" ] || [ -f "$CACHE_DIR/dyld_shared_cache_arm64e_x1" ]; }; then
   fwprep cache -patch-only "$CACHE_DIR"
 fi
 

@@ -103,8 +103,7 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   `key name=home` too, and if it still shows the Lock Screen, a swipe from the very bottom
   edge upward (`y` = height - 5 to about a third of the height). Inside an app on an iPad that
   swipe opens the app switcher, not the Home Screen.
-- If the Home Screen does not answer a tap on an icon (an iPhone Duo's does not yet), open the
-  app with `open bundle=…`.
+- If the Home Screen does not answer a tap on an icon, open the app with `open bundle=…`.
 - **To submit a field**, end the text with a newline (`type text=$'lighthouse\n'`) or use
   `key name=return`.
 

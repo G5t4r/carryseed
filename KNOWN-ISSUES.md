@@ -82,6 +82,11 @@ Also known:
 - An iPhone Duo (since 0.6.6) runs folded, on its outer screen only: the inner screen, the
   hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
+  From 0.6.6 to 0.8.1 its Home Screen's icons and pages, the Lock Screen's swipe and iOS's own
+  questions ("Allow … to use your location?") took no touch, while apps and widgets did: with
+  no hinge to read, iOS took neither screen for the one in use and kept a window of its own
+  over the outer one. Fixed after 0.8.1: iOS is told the phone is closed. A device set up
+  before gets the fix the next time it starts.
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
   Wi-Fi only. Sileo and tweaks are for the iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
@@ -94,10 +99,6 @@ Also known:
   buttons and an agent's actions all do nothing (seen on the iPad Air, 0.8.1). The picture goes
   on. Opening another app from outside (`carryseed open bundle=…`, or restarting the device)
   gets out of it. Not yet understood.
-- On an iPhone Duo the Home Screen's icons, its pages and iOS's own questions ("Allow … to use
-  your location?") take no touch (seen in 0.8.1; they did in 0.6.6): inside apps touch works, and
-  so does a tap on a widget. Apps can be opened with `carryseed open bundle=…`. Not yet
-  understood.
   Text on the screen is read by macOS's text recognition: Chinese, Japanese and English read
   well, also mixed in one line (since 0.7.1); a line that mixes Korean with another script, and
   single letters such as keyboard keys, are often misread.
