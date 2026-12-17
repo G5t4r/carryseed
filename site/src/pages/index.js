@@ -75,7 +75,7 @@ const features = [
   },
   {
     title: 'An AI can operate it',
-    text: 'New in 0.7, off until you turn it on: an agent such as Claude Code connects over MCP, sees a device’s screen, reads its text, and taps, swipes and types to do what you ask.',
+    text: 'New in 0.7, off until you turn it on: an agent such as Claude Code connects over MCP, sees a device’s screen, reads its text, and taps, swipes and types to do what you ask. One command, carryseed skill install, teaches your agent how.',
   },
   {
     title: 'An ordinary app',
