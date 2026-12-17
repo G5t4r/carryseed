@@ -74,8 +74,10 @@ func TestModelTable(t *testing.T) {
 		if got := len(firmwares[m.Identifier].members()); got != len(names)+1 {
 			t.Errorf("%s: install reads %d members, the table has %d", m.Identifier, got, len(names)+1)
 		}
-		if c := m.Capabilities; c.Packages && m.Identifier != phoneDevice {
-			t.Errorf("%s: packages are the iPhone 14's until tested elsewhere", m.Identifier)
+		// Packages: where Sileo was run, which is the plain arm64e iPhones so far (the iPhone
+		// 14 Plus's cache is laid out as the iPhone 14's).
+		if c := m.Capabilities; c.Packages && (m.Family != "phone" || m.Generation != "arm64e") {
+			t.Errorf("%s: packages are the arm64e iPhones' until tested elsewhere", m.Identifier)
 		}
 	}
 	// Models that share an IPSW differ by the tree alone.

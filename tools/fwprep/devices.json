@@ -75,7 +75,7 @@
    "panel": {"width": 1284, "height": 2778, "ppi": 458, "scale": 3},
    "firstStart": {"downloadGB": 11, "diskGB": 40},
    "memoryMB": 0,
-   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": true}
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": true}
   },
   {
    "identifier": "iPhone19,2",
