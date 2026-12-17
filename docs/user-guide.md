@@ -42,7 +42,8 @@ models you can add; each says what its first start downloads:
 | iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. No camera, no Sileo. |
 | iPhone 18 Pro Max | iOS 27.2.1 | Needs a newer Mac. 1320×2868. No camera, no Sileo. |
 | iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folded only (see below). |
-| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. |
+| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. No camera. |
+| iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. No camera. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
 
 **Which models your Mac can run.** The iPhone 18 Pro, iPhone 18 Pro Max and
@@ -91,11 +92,13 @@ there yet, and it has no camera.
 
 ### iPad
 
-Choose **iPad** in New Device for an iPad mini (6th generation) with iPadOS
-27.2.1. Its first start downloads about 10 GB from Apple and needs about 35 GB
-of disk. Its window (1488×2266) turns with **Device > Rotate Left** and
-**Rotate Right**, and iPadOS lays out apps for landscape. Sileo and its
-packages are for the iPhone only.
+Choose **iPad mini** (6th generation) or **iPad Air** (11-inch, M4) in New
+Device for an iPad with iPadOS 27.2.1. The first start downloads about 10 GB
+(mini) or 11 GB (Air) from Apple and needs about 35 to 40 GB of disk. The
+window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
+**Rotate Right**, and iPadOS lays out apps for landscape. The iPads have no
+camera for now: the Camera app opens with a black preview. Sileo and its
+packages are for the iPhone 14 and iPhone 14 Plus.
 
 ## Use it
 

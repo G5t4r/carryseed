@@ -82,8 +82,13 @@ Also known:
 - An iPhone Duo (since 0.6.6) runs folded, on its outer screen only: the inner screen, the
   hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
-- An iPad (since 0.6.7) is an iPad mini (6th generation), Wi-Fi only. Sileo and tweaks are for the
-  iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
+- An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
+  Wi-Fi only. Sileo and tweaks are for the iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
+- The iPads have no camera (since 0.6.11): Camera opens with a black preview, and its capture
+  service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
+  iPad mini sent it back to the Lock Screen: one of iPadOS's camera shaders crashes the Mac's
+  Metal compiler, and that took iOS's display server down with it. Until that shader is handled
+  the camera service gets no GPU on an iPad. The iPhone 14 and 14 Plus cameras are not affected.
 - The iPhone 18 Pro, iPhone 18 Pro Max (both since 0.6.10) and iPhone Duo need a Mac whose
   processor has the instructions their iOS is built with (the CSSC and PAuth_LR extensions); on
   other Macs New Device shows them as unavailable. They have no camera and no Sileo: Sileo opens
