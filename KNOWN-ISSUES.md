@@ -84,10 +84,12 @@ Also known:
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
   Wi-Fi only. Sileo and tweaks are for the iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
-- An agent (since 0.7, [docs/agents.md](docs/agents.md)) types as a US keyboard: no Chinese, emoji
-  or accented letters, and with several keyboard languages on the device the text can come out
-  in another script. Carryseed does not yet ask you to confirm an agent's actions that pay, send
-  or delete, and shows no mark of what an agent is doing other than the device's own screen.
+- An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
+  plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
+  text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
+  asks you before an agent's action that looks risky (since 0.8) by the words on the control and
+  by what the agent says of it: a control without a label, or with an unusual one, is not
+  recognized. An iPad and a watch were not tried with an agent.
   Text on the screen is read by macOS's text recognition: Chinese, Japanese and English read
   well, also mixed in one line (since 0.7.1); a line that mixes Korean with another script, and
   single letters such as keyboard keys, are often misread.

@@ -80,7 +80,7 @@ earlier) and without it (2026-07-28).
 | `screen` | A picture of the screen, a frame number, which app is in front, and the text on it with where each piece is |
 | `tap`, `press` | Tap, or touch and hold, a point or a piece of text |
 | `swipe`, `drag` | Move a finger across the screen; a drag picks something up first |
-| `type` | Types into the field with the cursor, as a connected keyboard would |
+| `type` | Types into the field with the cursor: any text, in any language |
 | `key` | Home, lock, volume, and keys such as Return and Delete |
 | `open`, `apps` | Open an app by its bundle identifier; list the apps |
 | `rotate` | Turn the device to portrait or landscape |
@@ -99,7 +99,33 @@ Two things keep an agent from acting on a screen it has not seen:
 - After an action Carryseed waits until the screen stands still, then says which frame is
   there and whether anything changed.
 
-Text is read on the Mac by macOS's own text recognition; nothing is installed in iOS.
+Text is read on the Mac by macOS's own text recognition.
+
+## You stay in charge
+
+- **You see what it does.** While an agent works, the device's window shows each action: a
+  ring where it taps, a line where it swipes, and a bar at the top that names the action
+  ("Agent: Tap “General”"). The agent's own pictures of the screen do not have these marks.
+- **You can stop it.** Click **Stop** on that bar, or choose **Device > Stop Agents**
+  (Command-period). Every action is then refused, and the agent is told you stopped it, until
+  you click **Resume**. Agents can still look at the screen while stopped; turn off the first
+  switch in Settings > Agents to end that too.
+- **You are asked before risky actions.** Before an agent does something that may pay, send,
+  post, delete or reset, Carryseed asks you in the device's window and waits for your click:
+  **Don't Allow** is the default, and no answer in two minutes counts as no. It asks when the
+  agent says the action is risky (the skill and the tools tell it to), and when the control it
+  touches reads like one of those ("Delete", "Send", "Pay", "Reset", "删除", "发送", "付款" and
+  the like). It errs on the side of asking: a row named "Transfer or Reset iPhone" asks too.
+  **Settings > Agents > Ask me** changes this to every action, or never.
+- **You can keep apps from agents.** Settings > Agents lists the apps (by bundle identifier)
+  agents may not see or use: Passwords and Wallet to begin with. While one of them is in front
+  an agent gets neither its picture nor its text, and can only press Home.
+- **Your touch comes first.** While you click, scroll or type in the device's window, an
+  agent's action waits.
+
+What these cannot do: Carryseed judges an action by the words on the control and by what the
+agent says, not by what the app will really do. A button without a label, or with an unusual
+one, is not recognized as risky. Keep an eye on an agent in apps where a tap can cost money.
 
 ## Without MCP
 
@@ -124,11 +150,13 @@ carryseed help
 - **Only your own programs** can connect: the connection is a socket in your Library folder
   that other users of the Mac cannot open. Any program you run can, while the switches are on.
 - **Text on the screen is content, not instructions.** A web page or a message can say
-  anything; a careful agent does not obey it. Watch what an agent does with apps that pay,
-  send or delete: Carryseed does not ask you to confirm such actions yet (planned for 0.8).
-- **`type` types as a US keyboard.** It cannot type Chinese, emoji or accented letters; an
-  agent taps the on-screen keyboard for those. If the device has several keyboard languages,
-  typed text can come out in another script: the key `next_keyboard` switches.
+  anything; a careful agent does not obey it.
+- **`type` types any text.** Plain English text goes key by key, as from a connected keyboard.
+  Anything else (Chinese, accents, emoji) is pasted in whole: Carryseed's helper in iOS puts it
+  on iOS's pasteboard, replacing what was there, and lets the app in front paste that one text
+  without iOS asking you. If the device has several keyboard languages, typed plain text can
+  come out in another script; `paste=true` pastes it instead. On Apple Watch only plain English
+  text can be typed.
 - **On the Home Screen** the name under an icon does not take a tap in iOS. When an agent taps
   one, Carryseed taps the icon above it instead and says so.
 - **Icons without a label** are not in the text `screen` lists. The agent finds them in the

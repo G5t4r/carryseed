@@ -34,7 +34,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SKILL = HERE.parent.parent / "skills/carryseed/SKILL.md"
-AGENT = 'claude -p {prompt} --allowedTools "Bash(carryseed:*),Bash(carryseed),Read,Skill" --model sonnet'
+# (The command by its name and by its path: an agent may call it either way.)
+AGENT = 'claude -p {prompt} --allowedTools "Bash(carryseed:*),Bash({carryseed}:*),Read,Skill" --model sonnet'
 
 
 def carryseed(command, *arguments):
@@ -64,7 +65,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("-n", type=int, default=1, help="runs of each task (default 1)")
     parser.add_argument("-t", action="append", help="only this task (may repeat)")
-    parser.add_argument("--agent", default=AGENT, help="the agent's command; {prompt} is the task")
+    parser.add_argument("--agent", default=AGENT,
+                        help="the agent's command; {prompt} is the task, {carryseed} the command's path")
     parser.add_argument("-v", action="store_true", help="after a failed run, print the end of the agent's answer")
     parser.add_argument("--timeout", type=int, default=420, help="seconds a run may take")
     options = parser.parse_args()
@@ -76,6 +78,7 @@ def main():
         sys.exit(devices.get("error") or "Turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
     tasks = [t for t in json.loads((HERE / "tasks.json").read_text()) if not options.t or t["name"] in options.t]
     environment = dict(os.environ, PATH=str(Path(command).parent) + os.pathsep + os.environ.get("PATH", ""))
+    environment.pop("CARRYSEED", None)  # the agent is to find `carryseed` on the PATH, as a user's would
     passed = {}
     for task in tasks:
         for run in range(options.n):
@@ -90,7 +93,8 @@ def main():
                 shutil.copy(SKILL, skill)
                 shutil.copy(SKILL, Path(folder) / "AGENTS.md")  # for agents without skills
                 prompt = task["prompt"].replace("{token}", token)
-                words = [prompt if word == "{prompt}" else word for word in shlex.split(options.agent)]
+                words = [prompt if word == "{prompt}" else word.replace("{carryseed}", command)
+                         for word in shlex.split(options.agent)]
                 # An agent that ends at once did not work on the task (its service refused it,
                 # say): that is not a run. It is started again, three times at most.
                 for attempt in range(3):
