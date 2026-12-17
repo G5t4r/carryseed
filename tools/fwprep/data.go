@@ -233,8 +233,15 @@ func markMigrated(root, v string) error {
 func makeDisk(root, ikernel string) error {
 	disks := filepath.Join(filepath.Dir(root), "disks")
 	image := filepath.Join(disks, "disk0s1")
-	if info, err := os.Stat(image); err == nil && info.Size() > 0 {
-		return nil
+	// Kept only if it holds a container: a run stopped while newfs_apfs formatted it leaves a
+	// sparse file of zeros, which the boot-time fsck rejects.
+	if g, err := os.Open(image); err == nil {
+		magic := make([]byte, 4)
+		g.ReadAt(magic, 32)
+		g.Close()
+		if string(magic) == "NXSB" {
+			return nil
+		}
 	}
 	if err := os.MkdirAll(disks, 0o755); err != nil {
 		return err
