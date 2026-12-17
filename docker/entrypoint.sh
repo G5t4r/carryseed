@@ -17,8 +17,16 @@ setup_stage() {
   python3 /opt/idroid/docker/setup_status.py "$1" "$DEVICE" "$FIRST_RUN"
 }
 
+# What the model table says of the device (tools/fwprep/devices.json, by devices.py): its
+# family, whether it takes packages, and its firmware's ExclaveOS image where it has one.
+if ! MODEL="$(python3 -I /opt/idroid/docker/devices.py shell "$DEVICE")"; then
+  echo "Unknown device $DEVICE" >&2
+  exit 1
+fi
+eval "$MODEL"
+
 WATCH=false
-if [[ "$DEVICE" == Watch* ]]; then
+if [ "$MODEL_FAMILY" = watch ]; then
   WATCH=true
   # Adapted from upstream tiann/iDroid 8122616. Avoid Nightstand until plugged in.
   export IDROID_BATTERY_CHARGING="${IDROID_BATTERY_CHARGING:-false}"
@@ -70,17 +78,16 @@ if [ "$FIRST_RUN" = true ]; then
     setup_stage prepare
     fwprep install -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}"
   fi
-elif [ "$DEVICE" = "iPhone19,4" ] && [ ! -d "$ROOT_DIR/private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit" ]; then
+elif [ -n "$MODEL_EXCLAVE" ] && [ ! -d "$ROOT_DIR/private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit" ]; then
   # Earlier Duo installs omitted the ExclaveOS volume containing SILManager's manifests.
-  # Only this firmware has an Ap,ExclaveOS member in our install table.
+  # Only its generation's firmwares have an Ap,ExclaveOS member in the model table.
   LOCAL_IPSW="$(find "$FW_DIR" -maxdepth 1 -name '*.ipsw' | head -n 1 || true)"
   repair=(fwprep install -exclave-only -firmware "$FW_DIR" -root "$ROOT_DIR" -device "$DEVICE")
   if [ -n "$LOCAL_IPSW" ]; then
     "${repair[@]}" -local-ipsw < "$LOCAL_IPSW"
   else
-    exclave=141-27521-110.dmg.aea
-    if [ ! -f "$FW_DIR/$exclave" ]; then
-      python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR" --member "$exclave"
+    if [ ! -f "$FW_DIR/$MODEL_EXCLAVE" ]; then
+      python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR" --member "$MODEL_EXCLAVE"
     fi
     if [ "${IDROID_KEEP_FIRMWARE:-0}" = "1" ]; then repair+=(-keep); fi
     "${repair[@]}"
@@ -113,14 +120,14 @@ if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-installd ]; then
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
 fi
 
-if [ "$DEVICE" = iPhone14,7 ] && [ -f /opt/idroid/guest/idroid-pkgclient ]; then
+if "$MODEL_PACKAGES" && [ -f /opt/idroid/guest/idroid-pkgclient ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-pkgclient "$ROOT_DIR/usr/libexec/idroid-pkgclient"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-pkgclient"
 fi
 
 # Before fwprep jb, so a rootless boot can copy it into /var/jb/usr/lib.
-if [ "$DEVICE" = iPhone14,7 ] && [ -f /opt/idroid/guest/libroot.dylib ]; then
+if "$MODEL_PACKAGES" && [ -f /opt/idroid/guest/libroot.dylib ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/libroot.dylib "$ROOT_DIR/usr/libexec/libroot.dylib"
   chmod 755 "$ROOT_DIR/usr/libexec/libroot.dylib"
@@ -223,8 +230,9 @@ python3 -I /opt/idroid/docker/volume-relay.py "$DATA/volume.sock" 27045 &
 # and which kind is installed, goes to $DATA/packages.json for the Mac app (GET /api/packages).
 # Safe mode (ikernel, after SpringBoard crashed twice with tweaks) ends with this boot, so its
 # notice of the boot before goes too.
+# Only on the models the table gives packages (its capabilities).
 PACKAGE_ARGS=()
-if [ "$DEVICE" = iPhone14,7 ]; then
+if "$MODEL_PACKAGES"; then
   rm -f "$ROOT_DIR/private/var/idroid/safe-mode.txt"
   packages_status() {  # sileo tweaks roothide error
     local installed

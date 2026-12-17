@@ -1,0 +1,201 @@
+{"SPDX-License-Identifier": "GPL-3.0-or-later",
+ "about": [
+  "The models Carryseed offers, and what each needs: the one table fwprep (devices.go, embedded),",
+  "the VM's scripts (docker/devices.py, from /opt/idroid/devices.json) and the Mac app (Models.swift,",
+  "from its Resources) all read. Nothing here is taken from a firmware image: the IPSW addresses,",
+  "sizes and chip and board numbers are those of Apple's update catalogue as ipsw.me lists them",
+  "(api.ipsw.me/v4/device/MODEL), the member names are the Info.Path entries of each IPSW's",
+  "BuildManifest.plist (OS, Cryptex1,SystemOS, Ap,ExclaveOS, DeviceTree), and the member sizes are",
+  "the IPSW's zip directory's (deviceTree.packed as stored, deviceTree.size inflated).",
+  "panel: Apple's published sizes; for iPhone19,2 and iPhone19,3 the height, scale and pixels an",
+  "inch are their device trees' (product/artwork-device-subtype, artwork-scale-factor, disp0's",
+  "dot-pitch-float) and the width that of Apple's screens of that height (1206 x 2622, 1320 x 2868),",
+  "which the widths of the trees' full-width ambient-light zones add up to.",
+  "generation: the architecture of the firmware's shared cache (the watch's counts with the plain",
+  "one: it needs nothing more of the Mac). cpuFeatures are the hw.optional.arm.* sysctls of",
+  "the Mac that must be 1: instructions the generation's cache uses throughout and",
+  "kernel/isa_compat.cpp has no fallback for (fw/isa_census.py counts them).",
+  "firstStart: gigabytes for the text of the first start (download: the members; disk: after setup).",
+  "memoryMB: the VM's default; 0 is the Mac app's own (half the Mac's memory, 4 to 8 GiB).",
+  "capabilities: what the Mac app and the VM offer on the model. packages is Sileo and tweaks.",
+  "homeSwipe: Home is a swipe up from the bottom edge, not the Home button's event."
+ ],
+ "generations": {
+  "arm64e": {
+   "name": "iPhone 14 generation",
+   "cpuFeatures": []
+  },
+  "arm64e_x1": {
+   "name": "iPhone 18 Pro generation",
+   "cpuFeatures": ["FEAT_CSSC", "FEAT_PAuth_LR"]
+  }
+ },
+ "devices": [
+  {
+   "identifier": "iPhone14,7",
+   "name": "iPhone 14",
+   "deviceName": "iPhone",
+   "family": "phone",
+   "symbol": "iphone",
+   "board": "D27AP",
+   "chipID": 33040,
+   "boardID": 24,
+   "os": {"name": "iOS", "version": "27.2.1", "build": "24B156"},
+   "generation": "arm64e",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw",
+    "size": 11435790353,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.d27ap.im4p", "packed": 51588, "size": 51568},
+    "system": {"name": "141-10327-223.dmg.aea", "size": 8388608000},
+    "cryptex": {"name": "141-09773-235.dmg.aea", "size": 2415919104}
+   },
+   "panel": {"width": 1170, "height": 2532, "ppi": 460, "scale": 3},
+   "firstStart": {"downloadGB": 11, "diskGB": 40},
+   "memoryMB": 0,
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": true, "homeSwipe": true}
+  },
+  {
+   "identifier": "iPhone14,8",
+   "name": "iPhone 14 Plus",
+   "deviceName": "iPhone 14 Plus",
+   "family": "phone",
+   "symbol": "iphone",
+   "board": "D28AP",
+   "chipID": 33040,
+   "boardID": 26,
+   "os": {"name": "iOS", "version": "27.2.1", "build": "24B156"},
+   "generation": "arm64e",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/0ec03e65-d2f4-4a62-9710-32e28e126e60/iPhone14,8_27.2.1_24B156_Restore.ipsw",
+    "size": 11434857900,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.d28ap.im4p", "packed": 49453, "size": 49433},
+    "system": {"name": "141-10147-223.dmg.aea", "size": 8388608000},
+    "cryptex": {"name": "141-10943-234.dmg.aea", "size": 2415919104}
+   },
+   "panel": {"width": 1284, "height": 2778, "ppi": 458, "scale": 3},
+   "firstStart": {"downloadGB": 11, "diskGB": 40},
+   "memoryMB": 0,
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": true}
+  },
+  {
+   "identifier": "iPhone19,2",
+   "name": "iPhone 18 Pro",
+   "deviceName": "iPhone 18 Pro",
+   "family": "phone",
+   "symbol": "iphone",
+   "board": "V63AP",
+   "chipID": 33120,
+   "boardID": 10,
+   "os": {"name": "iOS", "version": "27.2.1", "build": "24B156"},
+   "generation": "arm64e_x1",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/72981b11-802f-4be1-8345-01eecd9908fe/iPhone19,2,iPhone19,3,iPhone19,7_27.2.1_24B156_Restore.ipsw",
+    "size": 13722853603,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.v63ap.im4p", "packed": 69381, "size": 69442},
+    "system": {"name": "141-68953-112.dmg.aea", "size": 9529458688},
+    "cryptex": {"name": "141-68931-116.dmg.aea", "size": 2415919104},
+    "exclave": {"name": "141-68945-116.dmg.aea", "size": 553648128}
+   },
+   "panel": {"width": 1206, "height": 2622, "ppi": 460, "scale": 3},
+   "firstStart": {"downloadGB": 12, "diskGB": 36},
+   "memoryMB": 0,
+   "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": false}
+  },
+  {
+   "identifier": "iPhone19,3",
+   "name": "iPhone 18 Pro Max",
+   "deviceName": "iPhone 18 Pro Max",
+   "family": "phone",
+   "symbol": "iphone",
+   "board": "V64AP",
+   "chipID": 33120,
+   "boardID": 12,
+   "os": {"name": "iOS", "version": "27.2.1", "build": "24B156"},
+   "generation": "arm64e_x1",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/72981b11-802f-4be1-8345-01eecd9908fe/iPhone19,2,iPhone19,3,iPhone19,7_27.2.1_24B156_Restore.ipsw",
+    "size": 13722853603,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.v64ap.im4p", "packed": 69166, "size": 69192},
+    "system": {"name": "141-68953-112.dmg.aea", "size": 9529458688},
+    "cryptex": {"name": "141-68931-116.dmg.aea", "size": 2415919104},
+    "exclave": {"name": "141-68945-116.dmg.aea", "size": 553648128}
+   },
+   "panel": {"width": 1320, "height": 2868, "ppi": 460, "scale": 3},
+   "firstStart": {"downloadGB": 12, "diskGB": 36},
+   "memoryMB": 0,
+   "capabilities": {"rotation": true, "camera": false, "appInstall": true, "packages": false, "homeSwipe": false}
+  },
+  {
+   "identifier": "iPhone19,4",
+   "name": "iPhone Duo",
+   "deviceName": "iPhone Duo",
+   "detail": "Folded, on its outer screen",
+   "family": "phone",
+   "symbol": "rectangle.split.2x1",
+   "board": "V68AP",
+   "chipID": 33120,
+   "boardID": 14,
+   "os": {"name": "iOS", "version": "27.2.1", "build": "24B91034"},
+   "generation": "arm64e_x1",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/a553d457-a2b6-4b9d-86f9-2f9d67631fd6/iPhone19,4_27.2.1_24B91034_Restore.ipsw",
+    "size": 13445557143,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.v68ap.im4p", "packed": 74466, "size": 74522},
+    "system": {"name": "141-28898-100.dmg.aea", "size": 9529458688},
+    "cryptex": {"name": "141-28400-104.dmg.aea", "size": 2415919104},
+    "exclave": {"name": "141-27521-110.dmg.aea", "size": 553648128}
+   },
+   "panel": {"width": 1398, "height": 2034, "ppi": 460, "scale": 3},
+   "firstStart": {"downloadGB": 12, "diskGB": 36},
+   "memoryMB": 0,
+   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+  },
+  {
+   "identifier": "iPad14,1",
+   "name": "iPad mini",
+   "deviceName": "iPad",
+   "detail": "6th generation, Wi-Fi",
+   "family": "pad",
+   "symbol": "ipad",
+   "board": "J310AP",
+   "chipID": 33040,
+   "boardID": 4,
+   "os": {"name": "iPadOS", "version": "27.2.1", "build": "24B156"},
+   "generation": "arm64e",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/3817acb0-03ca-45b0-9e74-e37622c5d7a6/iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
+    "size": 11076975641,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.j310ap.im4p", "packed": 40094, "size": 40079},
+    "system": {"name": "141-10472-224.dmg.aea", "size": 8053063680},
+    "cryptex": {"name": "141-09336-234.dmg.aea", "size": 2415919104}
+   },
+   "panel": {"width": 1488, "height": 2266, "ppi": 326, "scale": 2},
+   "firstStart": {"downloadGB": 10, "diskGB": 35},
+   "memoryMB": 8192,
+   "capabilities": {"rotation": true, "camera": true, "appInstall": true, "packages": false, "homeSwipe": true}
+  },
+  {
+   "identifier": "Watch7,1",
+   "name": "Apple Watch Series 9",
+   "deviceName": "Apple Watch",
+   "detail": "41 mm",
+   "family": "watch",
+   "symbol": "applewatch",
+   "board": "N207sAP",
+   "chipID": 33552,
+   "boardID": 8,
+   "os": {"name": "watchOS", "version": "27.2", "build": "24S118"},
+   "generation": "arm64e",
+   "ipsw": {
+    "url": "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/Watch7,1_27.2_24S118_Restore.ipsw",
+    "size": 5578255034,
+    "deviceTree": {"name": "Firmware/all_flash/DeviceTree.n207sap.im4p", "packed": 39628, "size": 39613},
+    "system": {"name": "141-08453-168.dmg.aea", "size": 5033164800}
+   },
+   "panel": {"width": 352, "height": 430, "ppi": 326, "scale": 2},
+   "firstStart": {"downloadGB": 5, "diskGB": 18},
+   "memoryMB": 4096,
+   "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
+  }
+ ]
+}

@@ -18,15 +18,24 @@ const identityFile = "identity"
 
 const phoneModel = "iPhone14,7"
 
-// The built-in panels, in pixels and pixels an inch, by model (Apple's published sizes).
-var panels = map[string][3]int{
-	duoDevice:  {1398, 2034, 460},                            // iPhone Duo, outer display (disp0)
-	"Watch7,1": {352, 430, 326}, "Watch7,3": {352, 430, 326}, // Series 9, 41 mm
+// The built-in panels of models the table (devices.json) has not, in pixels and pixels an
+// inch (Apple's published sizes): trees `fwprep registry` can be given without a firmware
+// of theirs to install.
+var otherPanels = map[string][3]int{
+	"Watch7,3": {352, 430, 326},                              // Series 9, 41 mm
 	"Watch7,2": {396, 484, 326}, "Watch7,4": {396, 484, 326}, // Series 9, 45 mm
 	"Watch7,5":       {410, 502, 338},   // Ultra 2
 	"MacBookAir10,1": {2560, 1600, 227}, // MacBook Air 13" M1
-	// iPad mini (6th generation)
-	"iPad14,1": {1488, 2266, 326}, "iPad14,2": {1488, 2266, 326},
+	"iPad14,2":       {1488, 2266, 326}, // iPad mini (6th generation), cellular
+}
+
+// panelFor is the model's built-in panel (the iPhone Duo's is its outer display, disp0).
+func panelFor(model string) ([3]int, bool) {
+	if m := modelsByID[model]; m != nil {
+		return [3]int{m.Panel.Width, m.Panel.Height, m.Panel.PPI}, true
+	}
+	p, ok := otherPanels[model]
+	return p, ok
 }
 
 // writeIdentity writes or removes the identity beside the registry in dir, which is
@@ -62,7 +71,7 @@ func writeIdentity(dir string, dt *dtNode) error {
 			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
 		}
 	}
-	if p, ok := panels[model]; ok {
+	if p, ok := panelFor(model); ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),
 			fmt.Sprintf("panel_ppi=%d", p[2]))
 	}

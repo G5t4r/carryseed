@@ -42,6 +42,20 @@ func cameraProfileFor(root string) string {
 	return fallback
 }
 
+// cameraModel says whether the root is of a model the table (devices.json) gives a camera;
+// a root without an identity is the phone's.
+func cameraModel(root string) bool {
+	machine := phoneModel
+	data, _ := os.ReadFile(filepath.Join(root, "System/Library/Caches/idroid", identityFile))
+	for _, line := range strings.Split(string(data), "\n") {
+		if m, ok := strings.CutPrefix(line, "machine="); ok {
+			machine = m
+		}
+	}
+	m := modelsByID[machine]
+	return m != nil && m.Capabilities.Camera
+}
+
 // The lens names the app's inventory uses, and what the guest provider makes of each: the stream
 // byte its open of the kernel's device sends the app (iDroidStream) and the Fig port type its
 // stream answers (iDroidPortType). "Back Ultra Wide Camera" is the back camera at its widest zoom
@@ -127,9 +141,11 @@ func cameraCmd(args []string) error {
 	if err = writeCameraFile(path, profile); err != nil {
 		return err
 	}
-	// CMCapture reads J310, but guest/camera/provider.m reads D27 on every device.
-	if path == filepath.Join(root, padCameraProfile) {
-		provided := filepath.Join(root, cameraProfile)
+	// CMCapture reads the profile of the device's own target type (J310, D28), but
+	// guest/camera/provider.m reads D27 on every device: the models the table gives a
+	// camera have theirs there too.
+	if provided := filepath.Join(root, cameraProfile); path != provided &&
+		(path == filepath.Join(root, padCameraProfile) || cameraModel(root)) {
 		if err = os.MkdirAll(filepath.Dir(provided), 0755); err != nil {
 			return err
 		}

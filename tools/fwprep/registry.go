@@ -382,12 +382,13 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	if watch {
 		deviceFills, deviceAdded = watchFills, watchAdded
 	}
-	if cstr(m) == duoDevice {
-		// V68AP has zeroes without the placeholder flag in chosen. Hardware IDs
-		// from https://ipsw.me/iPhone19%2C4/info/ (T8160, board 14).
+	if x1 := x1Model(cstr(m)); x1 != nil {
+		// The trees of this generation (V68AP, V63AP, V64AP) have zeroes without the
+		// placeholder flag in chosen. The chip and board numbers are the table's
+		// (devices.json: T8160, and the board of each model).
 		chosen := append([]kv{}, phoneAdded["chosen"]...)
 		deviceAdded = map[string][]kv{"chosen": append(chosen,
-			kv{"chip-id", vData(u32(0x8160))}, kv{"board-id", vData(u32(0x0e))})}
+			kv{"chip-id", vData(u32(x1.ChipID))}, kv{"board-id", vData(u32(x1.BoardID))})}
 	}
 	pad := strings.HasPrefix(cstr(m), "iPad")
 	if pad {
@@ -809,7 +810,9 @@ func makeRegistry(devicetree, out string, camera bool) error {
 // next boot (refreshRegistry).
 const registryVersion = "7\n"
 
-const duoRegistryVersion = "duo-1\n"
+// The same for the x1 generation's trees (the iPhone Duo's, which was the first: its roots
+// carry this stamp, and the phones of its year).
+const x1RegistryVersion = "duo-1\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -824,8 +827,8 @@ const padRegistryVersion = "2\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {
-	if m, _ := dt.prop("model"); cstr(m) == duoDevice {
-		return duoRegistryVersion
+	if m, _ := dt.prop("model"); x1Model(cstr(m)) != nil {
+		return x1RegistryVersion
 	} else if strings.HasPrefix(cstr(m), "Watch") {
 		return watchRegistryVersion
 	} else if strings.HasPrefix(cstr(m), "Mac") {

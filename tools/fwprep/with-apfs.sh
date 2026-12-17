@@ -20,7 +20,7 @@ patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs.patch
 # Go records replacements in the executable even with -trimpath. Use a relative
 # path so the binary contains neither a local directory nor a random suffix.
 mkdir "$tmp/fwprep"
-cp -R go.mod go.sum *.go aea "$tmp/fwprep/"
+cp -R go.mod go.sum *.go devices.json aea "$tmp/fwprep/"
 # Tests run from a temporary source copy, away from local firmware fixtures.
 if [ "$command" = test ]; then
   export FWPREP_TEST_FW="$(pwd)/../../work/fw"

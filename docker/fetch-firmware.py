@@ -15,64 +15,16 @@ import time
 import urllib.request
 import zlib
 
+import devices
 from setup_status import publish
 
 CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
+# The models and the members of each one's IPSW: the table fwprep installs from
+# (tools/fwprep/devices.json, by devices.py).
 DEVICES = {
-    "iPhone14,7": {
-        "name": "iPhone 14 (iOS 27.2.1 / 24B156)",
-        "url": (
-            "https://updates.cdn-apple.com/2026FallFCS/"
-            "c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-            "iPhone14,7_27.2.1_24B156_Restore.ipsw"
-        ),
-        "members": {
-            "Firmware/all_flash/DeviceTree.d27ap.im4p": 51588,
-            "141-09773-235.dmg.aea": 2415919104,
-            "141-10327-223.dmg.aea": 8388608000,
-        },
-    },
-    "iPhone19,4": {
-        "name": "iPhone Duo (iOS 27.2.1 / 24B91034)",
-        "url": (
-            "https://updates.cdn-apple.com/2026FallFCS/"
-            "a553d457-a2b6-4b9d-86f9-2f9d67631fd6/"
-            "iPhone19,4_27.2.1_24B91034_Restore.ipsw"
-        ),
-        "members": {
-            "Firmware/all_flash/DeviceTree.v68ap.im4p": 74466,
-            "141-27521-110.dmg.aea": 553648128,
-            "141-28400-104.dmg.aea": 2415919104,
-            "141-28898-100.dmg.aea": 9529458688,
-        },
-    },
-    # Device.PAD in tiann/iDroid (c53c65e). The tree inflates to 40079 bytes.
-    "iPad14,1": {
-        "name": "iPad mini (6th generation) (iPadOS 27.2.1 / 24B156)",
-        "url": (
-            "https://updates.cdn-apple.com/2026FallFCS/"
-            "3817acb0-03ca-45b0-9e74-e37622c5d7a6/"
-            "iPad_Fall_2021_27.2.1_24B156_Restore.ipsw"
-        ),
-        "members": {
-            "Firmware/all_flash/DeviceTree.j310ap.im4p": 40094,
-            "141-09336-234.dmg.aea": 2415919104,
-            "141-10472-224.dmg.aea": 8053063680,
-        },
-    },
-    "Watch7,1": {
-        "name": "Apple Watch Series 9 (watchOS 27.2 / 24S118)",
-        "url": (
-            "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/"
-            "8300757E-0764-4393-ACB8-F3B486BF7D19/"
-            "Watch7,1_27.2_24S118_Restore.ipsw"
-        ),
-        "members": {
-            "Firmware/all_flash/DeviceTree.n207sap.im4p": 39628,
-            "141-08453-168.dmg.aea": 5033164800,
-        },
-    },
+    identifier: {"name": devices.title(d), "url": d["ipsw"]["url"], "members": devices.members(d)}
+    for identifier, d in devices.load().items()
 }
 
 
@@ -317,7 +269,7 @@ def fetch_member(url: str, out_dir: str, m: dict, report) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Fetch iDroid IPSW firmware members via HTTP Range.")
-    ap.add_argument("--device", default="iPhone14,7", choices=sorted(DEVICES))
+    ap.add_argument("--device", default=devices.DEFAULT, choices=sorted(DEVICES))
     ap.add_argument("--out", required=True, help="Destination directory for firmware files")
     ap.add_argument("--member", help="Fetch just this member for an existing root")
     args = ap.parse_args()

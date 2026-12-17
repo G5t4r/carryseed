@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Every model of the table has what install, the download and the Mac app read of it.
+func TestModelTable(t *testing.T) {
+	if len(models.Devices) != len(modelsByID) {
+		t.Fatal("a model is listed twice")
+	}
+	for _, m := range models.Devices {
+		gen, ok := models.Generations[m.Generation]
+		if !ok {
+			t.Errorf("%s: unknown generation %q", m.Identifier, m.Generation)
+		}
+		if !slices.Contains([]string{"phone", "pad", "watch"}, m.Family) {
+			t.Errorf("%s: family %q", m.Identifier, m.Family)
+		}
+		for family, prefix := range map[string]string{"phone": "iPhone", "pad": "iPad", "watch": "Watch"} {
+			if (m.Family == family) != strings.HasPrefix(m.Identifier, prefix) {
+				t.Errorf("%s: family %q does not match the identifier", m.Identifier, m.Family)
+			}
+		}
+		if m.Name == "" || m.Board == "" || m.OS.Name == "" || m.OS.Version == "" || m.OS.Build == "" {
+			t.Errorf("%s: a name is missing", m.Identifier)
+		}
+		if p := m.Panel; p.Width <= 0 || p.Height <= p.Width || p.PPI < 100 || (p.Scale != 2 && p.Scale != 3) {
+			t.Errorf("%s: panel %+v", m.Identifier, p)
+		}
+		tree := m.IPSW.DeviceTree
+		if !strings.HasPrefix(m.IPSW.URL, "https://updates.cdn-apple.com/") || !strings.HasSuffix(m.IPSW.URL, "_Restore.ipsw") {
+			t.Errorf("%s: IPSW address %q", m.Identifier, m.IPSW.URL)
+		}
+		if want := deviceTreeDir + "DeviceTree." + strings.ToLower(m.Board) + ".im4p"; tree.Name != want {
+			t.Errorf("%s: device tree %q, want %q for its board", m.Identifier, tree.Name, want)
+		}
+		if tree.Size == 0 || tree.Packed == 0 || tree.Size > 1<<20 {
+			t.Errorf("%s: device tree sizes %d, %d", m.Identifier, tree.Packed, tree.Size)
+		}
+		// The members are stored but for the tree, so the IPSW is larger than they are.
+		sum := tree.Packed + m.IPSW.System.Size
+		names := []string{m.IPSW.System.Name}
+		for _, part := range []*modelMember{m.IPSW.Cryptex, m.IPSW.Exclave} {
+			if part != nil {
+				sum += part.Size
+				names = append(names, part.Name)
+			}
+		}
+		for _, name := range names {
+			if !strings.HasSuffix(name, ".dmg.aea") || strings.Contains(name, "/") {
+				t.Errorf("%s: member %q", m.Identifier, name)
+			}
+		}
+		slices.Sort(names)
+		if len(slices.Compact(names)) != len(names) || m.IPSW.System.Size == 0 || int64(sum) >= m.IPSW.Size {
+			t.Errorf("%s: members %v of %d bytes in an IPSW of %d", m.Identifier, names, sum, m.IPSW.Size)
+		}
+		if (m.Family == "watch") != (m.IPSW.Cryptex == nil) {
+			t.Errorf("%s: only a watch has no OS cryptex", m.Identifier)
+		}
+		x1 := m.Generation == x1Generation
+		if x1 != (m.IPSW.Exclave != nil) || x1 != (len(gen.CPUFeatures) > 0) || (x1 && m.ChipID != 0x8160) {
+			t.Errorf("%s: the x1 generation's models, and only they, have an ExclaveOS image, T8160 and CPU features to ask for", m.Identifier)
+		}
+		if got := len(firmwares[m.Identifier].members()); got != len(names)+1 {
+			t.Errorf("%s: install reads %d members, the table has %d", m.Identifier, got, len(names)+1)
+		}
+		if c := m.Capabilities; c.Packages && m.Identifier != phoneDevice {
+			t.Errorf("%s: packages are the iPhone 14's until tested elsewhere", m.Identifier)
+		}
+	}
+	// Models that share an IPSW differ by the tree alone.
+	pro, max := modelsByID["iPhone19,2"], modelsByID["iPhone19,3"]
+	if pro.IPSW.URL != max.IPSW.URL || pro.IPSW.System != max.IPSW.System || pro.IPSW.DeviceTree == max.IPSW.DeviceTree ||
+		pro.BoardID == max.BoardID {
+		t.Error("iPhone19,2 and iPhone19,3 share an IPSW and differ by tree and board")
+	}
+}
+
+// What install read of each firmware before there was a table.
+func TestTableKeepsTheFirmwares(t *testing.T) {
+	for device, want := range map[string]firmwareSet{
+		phoneDevice: {11435790353, "141-10327-223.dmg.aea", 8388608000, "141-09773-235.dmg.aea", 2415919104, "", 0, "DeviceTree.d27ap.im4p", 51568, ipswMember{}},
+		duoDevice:   {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}},
+		"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}},
+		"iPad14,1":  {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079, ipswMember{}},
+	} {
+		if got := firmwares[device]; got != want {
+			t.Errorf("%s: %+v, want %+v", device, got, want)
+		}
+	}
+	for model, want := range map[string][3]int{
+		duoDevice: {1398, 2034, 460}, "Watch7,1": {352, 430, 326}, "iPad14,1": {1488, 2266, 326},
+		"iPad14,2": {1488, 2266, 326}, "Watch7,5": {410, 502, 338},
+	} {
+		if got, _ := panelFor(model); got != want {
+			t.Errorf("%s: panel %v, want %v", model, got, want)
+		}
+	}
+	// What the registry fills in for a watch and an iPad is the table's.
+	if w := modelsByID["Watch7,1"]; !bytes.Equal(watchFills["chip-id"], u32(w.ChipID)) || !bytes.Equal(watchFills["board-id"], u32(w.BoardID)) {
+		t.Error("the watch's chip and board differ from the table's")
+	}
+	if p := modelsByID["iPad14,1"]; !bytes.Equal(padFills["board-id"], u32(p.BoardID)) {
+		t.Error("the iPad's board differs from the table's")
+	}
+}
+
+// The phones of the iPhone Duo's generation get what the Duo's tree gets for its
+// generation: chip and board in chosen, the generation's stamp, an identity with a panel.
+func TestGenerationOfATree(t *testing.T) {
+	tree := func(model string) *dtNode {
+		return &dtNode{
+			props:    []dtProp{{name: "model", value: []byte(model + "\x00")}, {name: "target-type", value: []byte("T\x00")}},
+			children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("chosen\x00")}}}},
+		}
+	}
+	chosen := func(model string) vDict {
+		for _, n := range buildRegistry(tree(model), false).children[1].children {
+			if n.name == "chosen" {
+				return n.props
+			}
+		}
+		t.Fatalf("%s: no chosen", model)
+		return nil
+	}
+	for _, m := range models.Devices {
+		props := chosen(m.Identifier)
+		chip, i := props.get("chip-id")
+		board, _ := props.get("board-id")
+		x1 := m.Generation == x1Generation
+		if x1 != (i >= 0) {
+			t.Errorf("%s: chip-id in chosen: %v", m.Identifier, i >= 0)
+		}
+		if x1 && (!bytes.Equal([]byte(chip.(vData)), u32(m.ChipID)) || !bytes.Equal([]byte(board.(vData)), u32(m.BoardID))) {
+			t.Errorf("%s: chip %v, board %v", m.Identifier, chip, board)
+		}
+		want := map[string]string{"phone": registryVersion, "pad": padRegistryVersion, "watch": watchRegistryVersion}[m.Family]
+		if x1 {
+			want = "duo-1\n" // what the Duo's roots on disk carry
+		}
+		if got := stampFor(tree(m.Identifier)); got != want {
+			t.Errorf("%s: stamp %q, want %q", m.Identifier, got, want)
+		}
+
+		dir := t.TempDir()
+		if err := writeIdentity(dir, tree(m.Identifier)); err != nil {
+			t.Fatal(err)
+		}
+		identity, err := os.ReadFile(filepath.Join(dir, identityFile))
+		if m.Identifier == phoneModel {
+			if !os.IsNotExist(err) {
+				t.Errorf("%s: an identity was written", m.Identifier)
+			}
+			continue
+		}
+		lines := strings.Split(string(identity), "\n")
+		for _, line := range []string{"machine=" + m.Identifier, "panel_width=" + strconv.Itoa(m.Panel.Width),
+			"panel_height=" + strconv.Itoa(m.Panel.Height), "panel_ppi=" + strconv.Itoa(m.Panel.PPI)} {
+			if !slices.Contains(lines, line) {
+				t.Errorf("%s: identity lacks %s", m.Identifier, line)
+			}
+		}
+	}
+}
+
+// guest/camera/provider.m reads the D27 profile on every device: a model the table gives a
+// camera has its own profile's copy there, and a model without one (the Duo's generation) not.
+func TestCameraProfileCopyFollowsTheTable(t *testing.T) {
+	for model, want := range map[string]bool{"iPhone14,8": true, "iPhone19,2": false, duoDevice: false} {
+		root := t.TempDir()
+		own := filepath.Join(root, "System/Library/PrivateFrameworks/CMCapture.framework/T/AVCaptureSession.plist")
+		if err := os.MkdirAll(filepath.Dir(own), 0755); err != nil {
+			t.Fatal(err)
+		}
+		var devices []any
+		for _, name := range []string{"Back Camera", "Front Camera"} {
+			devices = append(devices, map[string]any{"uniqueName": name,
+				"MultiStream": map[string]any{"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}}}})
+		}
+		if err := writePlist(own, map[string]any{"AVCaptureDevices": devices}); err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Join(root, registryDir)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		dt := &dtNode{props: []dtProp{{name: "model", value: []byte(model)}, {name: "target-type", value: []byte("T")}}}
+		if err := writeRegistry(dir, dt, nil); err != nil {
+			t.Fatal(err)
+		}
+		module, caps := filepath.Join(t.TempDir(), "provider"), filepath.Join(t.TempDir(), "caps.json")
+		os.WriteFile(module, []byte("provider"), 0644)
+		os.WriteFile(caps, []byte(`{"Back Camera":{"width":1280,"height":720},"Front Camera":{"width":1280,"height":720}}`), 0644)
+		if err := cameraCmd([]string{root, module, caps}); err != nil {
+			t.Fatalf("%s: %v", model, err)
+		}
+		_, err := os.Stat(filepath.Join(root, cameraProfile))
+		if (err == nil) != want {
+			t.Errorf("%s: the provider's D27 copy: %v, want %v", model, err == nil, want)
+		}
+	}
+}

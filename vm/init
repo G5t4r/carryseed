@@ -71,9 +71,12 @@ shutdown() {
 trap shutdown EXIT TERM INT "$power_signal"
 mount -t proc proc /proc
 device=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^carryseed\.device=//p')
+# Which models there are is the model table's to say (tools/fwprep/devices.json, which
+# docker/entrypoint.sh asks, and stops at a model it has not): a name here only has to look
+# like one. Without a name, the first iPhone.
 case "$device" in
-    iPhone14,7|iPhone19,4|iPad14,1|Watch7,1) export IDROID_DEVICE="$device" ;;
-    *) export IDROID_DEVICE=iPhone14,7 ;;
+    ""|*[!A-Za-z0-9,]*) export IDROID_DEVICE=iPhone14,7 ;;
+    *) export IDROID_DEVICE="$device" ;;
 esac
 mount -t sysfs sysfs /sys
 mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev

@@ -47,6 +47,8 @@ COPY --from=fwprep-builder /build/NOTICES.txt /usr/share/doc/idroid/NOTICES.txt
 COPY LICENSE /usr/share/doc/idroid/LICENSE
 COPY tools/panel.py /opt/idroid/tools/panel.py
 COPY docker/ /opt/idroid/docker/
+# The model table, for docker/devices.py (fwprep has its own copy, embedded).
+COPY tools/fwprep/devices.json /opt/idroid/devices.json
 RUN chmod +x /opt/idroid/docker/entrypoint.sh /opt/idroid/docker/fetch-firmware.py /opt/idroid/docker/web-panel.py /opt/idroid/tools/panel.py
 
 ENV IDROID_DATA=/data \
