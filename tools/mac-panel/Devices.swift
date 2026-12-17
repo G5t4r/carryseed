@@ -65,6 +65,18 @@ final class Device {
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
+
+    // After a crash, krun-vm can still hold its flock on data.img while it flushes the disk.
+    static func lockDisk(_ folder: URL) throws -> FileHandle? {
+        let fd = open(folder.appendingPathComponent("data.img").path, O_RDONLY | O_EXLOCK | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 && errno == ENOENT { return nil }
+        if fd < 0 && errno == EWOULDBLOCK {
+            throw NSError(domain: "Carryseed", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "This iPhone is still shutting down. Try again in a few seconds."])
+        }
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
 }
 
 @MainActor
@@ -82,11 +94,15 @@ final class DeviceStore {
         }
         for folder in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             where UUID(uuidString: folder.lastPathComponent) != nil {
-            let data = try Data(contentsOf: folder.appendingPathComponent("device.plist"))
-            guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  values["name"] is String, values["created"] is Date, values["model"] as? String == "iPhone14,7"
-            else { throw CocoaError(.fileReadCorruptFile) }
-            devices.append(Device(folder: folder, values: values))
+            do {
+                let data = try Data(contentsOf: folder.appendingPathComponent("device.plist"))
+                guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                      values["name"] is String, values["created"] is Date, values["model"] as? String == "iPhone14,7"
+                else { throw CocoaError(.fileReadCorruptFile) }
+                devices.append(Device(folder: folder, values: values))
+            } catch {
+                fputs("Skipping device \(folder.lastPathComponent): \(error.localizedDescription)\n", stderr)
+            }
         }
         devices.sort { $0.created < $1.created }
     }
@@ -99,11 +115,15 @@ final class DeviceStore {
                 || files.fileExists(atPath: stage.path) else { return }
         let lock = try Device.lock(root)
         defer { try? lock.close() }
+        let diskLock = try Device.lockDisk(root)
+        defer { try? diskLock?.close() }
         guard !files.fileExists(atPath: directory.path) else { return }
         try files.createDirectory(at: stage, withIntermediateDirectories: true)
         let folder = try files.contentsOfDirectory(at: stage, includingPropertiesForKeys: nil)
             .first { UUID(uuidString: $0.lastPathComponent) != nil } ?? stage.appendingPathComponent(UUID().uuidString)
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stagedLock = try Device.lockDisk(folder)
+        defer { try? stagedLock?.close() }
         var values: [String: Any] = ["name": "iPhone", "model": "iPhone14,7", "created": Date()]
         // Never save transient command-line overrides into the migrated device.
         let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
@@ -143,6 +163,8 @@ final class DeviceStore {
     func duplicate(_ source: Device) throws -> Device {
         let lock = try Device.lock(source.folder)
         defer { try? lock.close() }
+        let diskLock = try Device.lockDisk(source.folder)
+        defer { try? diskLock?.close() }
         return try add(name: source.name + " copy", source: source)
     }
 
@@ -176,6 +198,8 @@ final class DeviceStore {
     func delete(_ device: Device) throws {
         let lock = try Device.lock(device.folder)
         defer { try? lock.close() }
+        let diskLock = try Device.lockDisk(device.folder)
+        defer { try? diskLock?.close() }
         try files.trashItem(at: device.folder, resultingItemURL: nil)
         devices.removeAll { $0 === device }
     }

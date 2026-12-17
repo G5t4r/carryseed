@@ -226,6 +226,9 @@ final class GuestVM: NSObject {
         let directory = disk.deletingLastPathComponent()
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         diskLock = try Device.lock(directory)
+        // Probe before changing the disk or logs. krun-vm takes this lock itself at launch.
+        let probe = try Device.lockDisk(directory)
+        defer { try? probe?.close() }
         if reset && files.fileExists(atPath: disk.path) { try files.removeItem(at: disk) }
         let fd = open(disk.path, O_CREAT | O_EXCL | O_RDWR, 0o600)
         if fd < 0 && errno == EEXIST { return }

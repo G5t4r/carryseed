@@ -2635,7 +2635,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         location.changed = { [weak self] in self?.settings?.refreshLocation() }
         vm.shouldStart = { [weak self] in
             guard let self, !self.closing else { return false }
-            return self.app.allowStart(self.vm)
+            return self.app.allowStart(self.vm) && !self.closing
         }
         view.wake = { [weak self] in
             guard let self, self.wasDark, self.view.session != nil else { return false }
@@ -3014,6 +3014,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     // Files join a queue and install one at a time, in order; a failure does not stop the rest.
     func install(_ files: [URL]) {
+        guard !closing else { return }
         let new = files.filter { file in !installQueue.contains(file) }
         guard !new.isEmpty else { return }
         installQueue += new
@@ -3481,7 +3482,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         alert.informativeText = "Starting \(vm.device.name) would leave less than 6 GiB for macOS and other apps."
         alert.addButton(withTitle: "Start Anyway")
         alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        // The device can close or the app can quit while the alert runs.
+        return alert.runModal() == .alertFirstButtonReturn && !quitting && controllers[vm.device.id]?.closing == false
     }
 
     func closed(_ controller: DeviceController) {
@@ -3551,6 +3553,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     private func presentSettings(_ controller: DeviceController?, activate: Bool) {
         let previous = settings?.window ?? placeholder
         if editing !== controller {
+            guard previous?.attachedSheet == nil else { return }
             previous?.orderOut(nil)
             editing?.settings = nil
             editing = controller
@@ -3568,24 +3571,27 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard !quitting else { return }
         let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" }
         guard !files.isEmpty else { return }
         guard launched else { pendingFiles += files; return }
         if let target = keyDevice ?? (controllers.count == 1 ? controllers.values.first : nil), !target.closing {
             target.install(files)
-        } else if let store, !store.devices.isEmpty {
+        } else if let store {
+            let devices = store.devices.filter { controllers[$0.id]?.closing != true }
+            guard !devices.isEmpty else { return }
             let alert = NSAlert()
             alert.messageText = "Choose a device to install the apps on"
             let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
-            for device in store.devices {
+            for device in devices {
                 picker.menu?.addItem(withTitle: device.name, action: nil, keyEquivalent: "")
             }
             picker.selectItem(at: 0)
             alert.accessoryView = picker
             alert.addButton(withTitle: "Install")
             alert.addButton(withTitle: "Cancel")
-            if alert.runModal() == .alertFirstButtonReturn {
-                let device = store.devices[picker.indexOfSelectedItem]
+            if alert.runModal() == .alertFirstButtonReturn, !quitting {
+                let device = devices[picker.indexOfSelectedItem]
                 open(device, start: false)
                 controllers[device.id]?.install(files)
             }
