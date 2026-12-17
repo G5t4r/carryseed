@@ -139,6 +139,15 @@ if [ "$TARGET" = local ] && [ ! -x build/host/workqtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -fno-stack-protector -static \
     tests/host/workqtest.cpp kernel/entry.S $sources -o build/host/workqtest
 fi
+# bsdthread_create's suspended start, the same way.
+if [ "$TARGET" = local ] && [ ! -x build/host/suspendtest ]; then
+  sources=
+  for src in kernel/*.cpp; do
+    [ "$src" = kernel/main.cpp ] || sources="$sources $src"
+  done
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -fno-stack-protector -static \
+    tests/host/suspendtest.cpp kernel/entry.S $sources -o build/host/suspendtest
+fi
 [ "$1" = build ] && exit 0
 if [ "$TARGET" = local ]; then
   . scripts/device.sh
@@ -163,6 +172,7 @@ if [ "$TARGET" = local ]; then
   build/host/regiontest
   build/host/commpagetest
   build/host/workqtest
+  build/host/suspendtest
   exec build/host/locktest
 fi
 adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host/waittest build/host/socktest build/host/stattest build/host/xattrtest build/host/pkgspawntest build/host/torchtest build/host/fileporttest build/host/machotest build/host/msgtest build/host/memobjtest build/host/iokittest build/host/signtest build/host/framehinttest build/host/iosurfacetest build/host/plainformtest build/host/regiontest build/host/commpagetest /data/local/tmp/idroid/ >/dev/null
