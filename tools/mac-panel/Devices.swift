@@ -2,71 +2,7 @@
 
 import AppKit
 
-// Adapted from upstream tiann/iDroid 73a2caa. Panel sizes match tools/fwprep/identity.go.
-enum DeviceModel: String, CaseIterable {
-    case phone = "iPhone14,7"
-    case duo = "iPhone19,4"
-    case pad = "iPad14,1"
-    case watch = "Watch7,1"
-
-    var name: String {
-        switch self {
-        case .phone: return "iPhone"
-        case .duo: return "iPhone Duo"
-        case .pad: return "iPad"
-        case .watch: return "Apple Watch"
-        }
-    }
-    var symbol: String { self == .pad ? "ipad" : self == .watch ? "applewatch" : "iphone" }
-    var os: String { self == .pad ? "iPadOS" : self == .watch ? "watchOS" : "iOS" }
-    var subtitle: String {
-        switch self {
-        case .phone: return "iPhone 14 · iOS 27.2.1"
-        case .duo: return "iPhone Duo · iOS 27.2.1"
-        case .pad: return "iPad mini · iPadOS 27.2.1"
-        case .watch: return "Apple Watch Series 9 · watchOS 27.2"
-        }
-    }
-    /// The model alone, for the New Device cards.
-    var short: String {
-        switch self {
-        case .phone: return "iPhone 14"
-        case .duo: return "Folded"
-        case .pad: return "iPad mini"
-        case .watch: return "Series 9"
-        }
-    }
-    var cardSymbol: String { self == .duo ? "rectangle.split.2x1" : symbol }
-    /// What the first start downloads from Apple and the disk the device then needs (docs/user-guide.md).
-    var firstStart: String {
-        switch self {
-        case .phone: return "Downloads about 11 GB from Apple on its first start and needs about 40 GB of disk."
-        case .duo: return "Downloads about 12 GB from Apple on its first start and needs about 36 GB of disk."
-        case .pad: return "Downloads about 10 GB from Apple on its first start and needs about 35 GB of disk."
-        case .watch: return "Downloads about 5 GB from Apple on its first start and needs about 18 GB of disk."
-        }
-    }
-    var pixels: CGSize {
-        switch self {
-        case .phone: return CGSize(width: 1170, height: 2532)
-        case .duo: return CGSize(width: 1398, height: 2034)
-        case .pad: return CGSize(width: 1488, height: 2266)
-        case .watch: return CGSize(width: 352, height: 430)
-        }
-    }
-    var scale: CGFloat { self == .watch || self == .pad ? 2 : 3 }
-    var supportsRotation: Bool { self == .phone || self == .pad }
-    var supportsCamera: Bool { self == .phone || self == .pad }
-    var supportsAppInstall: Bool { self == .phone || self == .pad }
-    @MainActor var defaultMemory: Int {
-        switch self {
-        case .pad: return 8192
-        case .watch: return 4096
-        case .phone, .duo: return GuestVM.defaultMemory
-        }
-    }
-}
-
+// The models themselves are Models.swift's (the table, tools/fwprep/devices.json).
 @MainActor
 final class Device {
     let folder: URL
@@ -79,7 +15,7 @@ final class Device {
     fileprivate var values: [String: Any]
     private var plist: URL { folder.appendingPathComponent("device.plist") }
 
-    init(folder: URL, model: DeviceModel = .phone, values: [String: Any] = [:], legacy: Bool = false) {
+    init(folder: URL, model: DeviceModel = .first, values: [String: Any] = [:], legacy: Bool = false) {
         self.folder = folder
         self.model = model
         self.legacy = legacy
@@ -169,7 +105,7 @@ final class DeviceStore {
                 let data = try Data(contentsOf: folder.appendingPathComponent("device.plist"))
                 guard let values = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
                       values["name"] is String, values["created"] is Date,
-                      let id = values["model"] as? String, let model = DeviceModel(rawValue: id)
+                      let id = values["model"] as? String, let model = DeviceModel.named(id)
                 else { throw CocoaError(.fileReadCorruptFile) }
                 devices.append(Device(folder: folder, model: model, values: values))
             } catch {
@@ -233,7 +169,7 @@ final class DeviceStore {
         return name
     }
 
-    func create(model: DeviceModel = .phone, name: String? = nil) throws -> Device {
+    func create(model: DeviceModel = .first, name: String? = nil) throws -> Device {
         try add(name: name ?? freeName(for: model), model: model, source: nil)
     }
 
@@ -250,7 +186,7 @@ final class DeviceStore {
         let stage = directory.appendingPathComponent("." + folder.lastPathComponent)
         try files.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: stage) }
-        var values = source?.values ?? ["model": model.rawValue]
+        var values = source?.values ?? ["model": model.identifier]
         values["name"] = name
         values["created"] = Date()
         try Device(folder: stage, model: model).save(values)

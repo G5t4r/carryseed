@@ -211,7 +211,7 @@ final class GuestVM: NSObject {
     // Settings holds the other back while iOS is not running to say.
     nonisolated static let installedKey = "packagesInstalled"
     var packages: String? {
-        guard device.model == .phone else { return nil }
+        guard device.model.capabilities.packages else { return nil }
         if device.bool(forKey: Self.roothideKey) { return "roothide" }
         guard device.bool(forKey: Self.sileoKey) else { return device.bool(forKey: Self.removeKey) ? "remove" : nil }
         return device.bool(forKey: Self.tweaksKey) ? "sileo,tweaks" : "sileo"
@@ -267,6 +267,12 @@ final class GuestVM: NSObject {
 
     func start(reset: Bool = false) {
         guard !active, shouldStart?() != false else { return }
+        // A model this Mac's processor cannot run (Models.swift) is not started: its windows
+        // say why in place of Start, and so does whatever else asks.
+        if let reason = device.model.unavailable {
+            report("Failed", reason)
+            return
+        }
         cpu = device.cpu
         memory = device.memory
         guard complete, let gpuBin, let resources else {
@@ -346,7 +352,7 @@ private final class GPUBoot {
             env["CARRYSEED_GVPROXY"] = bin.appendingPathComponent("gvproxy").path
             // The screen straight from gpu-host's layer into the window (main.swift's HostDisplay).
             env["CARRYSEED_DISPLAY"] = "\(sockets)/display.sock"
-            env["CARRYSEED_DEVICE"] = model.rawValue
+            env["CARRYSEED_DEVICE"] = model.identifier
             env["CARRYSEED_MODE"] = "\(Int(model.pixels.width))x\(Int(model.pixels.height))"
             if env["CARRYSEED_REFRESH"] == nil { env["CARRYSEED_REFRESH"] = String(GuestVM.refresh) }
             // (Set already: a test's choice, which leaves Settings' as they are.)

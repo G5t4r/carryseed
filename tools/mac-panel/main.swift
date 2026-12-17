@@ -822,7 +822,7 @@ private final class SetupView: NSView {
         state = newState
         if newState != .ready { seed.plant() }  // Start iOS: the seed sprouts
         content?.removeFromSuperview()
-        let watch = vm.device.model == .watch
+        let watch = vm.device.model.family == .watch
         let stack = column(watch ? [] : [seed], spacing: watch ? 10 : 16)
         content = stack
         addSubview(stack)
@@ -858,11 +858,15 @@ private final class SetupView: NSView {
             switch newState {
             case .ready:
                 add(label(vm.device.model.subtitle, size: 14, weight: .semibold))
+                if let reason = vm.device.model.unavailable {
+                    add(label(reason, size: 12, color: .secondaryLabelColor))
+                    return
+                }
                 let button = NSButton(title: "Start watchOS", target: self, action: #selector(pressedStart))
                 button.keyEquivalent = "\r"
                 stack.addArrangedSubview(button)
                 if !vm.device.installed {
-                    add(label("The first start downloads about 5 GB from Apple.", size: 12, color: .secondaryLabelColor))
+                    add(label("The first start downloads about \(vm.device.model.download.downloadGB) GB from Apple.", size: 12, color: .secondaryLabelColor))
                 }
             case .starting, .stopping:
                 stack.addArrangedSubview(spinner())
@@ -896,6 +900,17 @@ private final class SetupView: NSView {
 
         switch newState {
         case .ready:
+            // A model this Mac cannot run (Models.swift): why, in place of the Start button.
+            if let reason = vm.device.model.unavailable {
+                let heading = NSStackView(views: [
+                    symbol("exclamationmark.triangle.fill", size: 15, color: .systemOrange),
+                    label("Not available on this Mac", size: 15, weight: .semibold),
+                ])
+                heading.spacing = 8
+                stack.addArrangedSubview(heading)
+                add(label(reason, size: 12, color: .secondaryLabelColor))
+                return
+            }
             let button = NSButton(title: "Start \(os)", target: self, action: #selector(pressedStart))
             button.bezelStyle = .push
             button.controlSize = .extraLarge
@@ -967,7 +982,7 @@ private final class SetupView: NSView {
                 ]))
                 return
             }
-            add(label("The first start downloads about 11 GB and takes a while. Later starts take seconds.",
+            add(label("The first start downloads about \(vm.device.model.download.downloadGB) GB and takes a while. Later starts take seconds.",
                       size: 12, color: .secondaryLabelColor))
         }
     }
@@ -1063,7 +1078,7 @@ private final class PanelView: NSView {
     }
 
     init(link: PanelLink, vm: GuestVM) {
-        watch = vm.device.model == .watch
+        watch = vm.device.model.family == .watch
         setup = SetupView(vm: vm)
         self.link = link
         super.init(frame: .zero)
@@ -1699,7 +1714,7 @@ private final class Settings: NSObject {
         path.isSelectable = true
         path.widthAnchor.constraint(equalToConstant: 295).isActive = true
         reset.title = "Reset \(vm.device.model.os)…"
-        if vm.device.model == .watch {
+        if vm.device.model.family == .watch {
             charging.title = "On Charger"
         }
         reset.target = self
@@ -1764,7 +1779,7 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, mapButton],
             [NSGridCell.emptyContentView, placeStatus],
         ])
-        if vm.device.model == .watch { device.cell(for: camera)?.row?.isHidden = true }
+        if !vm.device.model.supportsCamera { device.cell(for: camera)?.row?.isHidden = true }
         tabs.addTab("Device", symbol: vm.device.model.symbol, content: device, height: 446)
         mapButton.target = self
         mapButton.action = #selector(openMap)
@@ -1789,7 +1804,7 @@ private final class Settings: NSObject {
         placeStatus.widthAnchor.constraint(equalToConstant: 270).isActive = true
         refreshLocation()
 
-        if vm.device.model == .phone { addPackagesTab() }
+        if vm.device.model.capabilities.packages { addPackagesTab() }
         tabs.addAbout()
         tabs.selectedTabViewItemIndex = 0
         tabs.preferredContentSize = tabs.tabViewItems[0].viewController?.preferredContentSize ?? .zero
@@ -1981,7 +1996,7 @@ private final class Settings: NSObject {
 
     // What the switches say, and what iOS was started with (GET /api/packages).
     func refreshPackages() {
-        guard vm.device.model == .phone else { return }
+        guard vm.device.model.capabilities.packages else { return }
         let defaults = vm.device
         let kind = chosenKind
         packagesKind.selectItem(at: kind)
@@ -2603,7 +2618,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         self.panel = panel
         view = PanelView(link: panel, vm: vm)
         let pixels = device.model.pixels
-        let initialSize = device.model == .watch ? pixels : CGSize(width: 320, height: 320 * pixels.height / pixels.width)
+        let initialSize = device.model.family == .watch ? pixels : CGSize(width: 320, height: 320 * pixels.height / pixels.width)
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
@@ -2641,7 +2656,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.contentMinSize = minimumSize(for: initialSize)
         let frame = device.legacy ? "CarryseedMain" : "CarryseedDevice-" + device.id
         if !window.setFrameUsingName(frame) {
-            resizeWindow(width: device.model == .watch ? pixels.width : pixels.width / device.model.scale)
+            resizeWindow(width: device.model.family == .watch ? pixels.width : pixels.width / device.model.scale)
             window.center()
             if let other = NSApp.windows.first(where: { $0 is PanelWindow && $0.isVisible }) {
                 let point = NSPoint(x: other.frame.minX + 26, y: other.frame.maxY - 26)
@@ -2695,7 +2710,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     // iOS starts when asked: the Start iOS button, or an app to install.
     private func startVM() {
-        guard !closing, !vm.active else { return }
+        // (A model this Mac cannot run stays at its page, which says why.)
+        guard !closing, !vm.active, vm.device.model.unavailable == nil else { return }
         vm.start()
     }
 
@@ -2959,7 +2975,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func minimumSize(for size: CGSize) -> CGSize {
-        let width = vm.device.model == .watch ? size.width / vm.device.model.scale : 300
+        let width = vm.device.model.family == .watch ? size.width / vm.device.model.scale : 300
         return CGSize(width: width, height: width * size.height / size.width)
     }
 
@@ -3131,7 +3147,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         startVM()
         let deadline = ProcessInfo.processInfo.systemUptime + 60
         showInstall("Waiting for Linux…")
-        guard vm.active else { return fail(vm.failure ?? "Start cancelled.") }
+        guard vm.active else { return fail(vm.failure ?? vm.device.model.unavailable ?? "Start cancelled.") }
         while !Task.isCancelled && vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
             if let base = vm.webPanelURL {
                 let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
@@ -3342,7 +3358,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                                     action: #selector(pressButton(_:)), tag: 0x30)
 
     private var toolbarCommands: [Command] {
-        guard vm.device.model == .watch else { return Self.commands }
+        guard vm.device.model.family == .watch else { return Self.commands }
         return [Self.home, Self.sideButton]
     }
 
@@ -3414,7 +3430,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func press(_ tag: Int) {
-        if tag == 0x40 && [.phone, .pad].contains(vm.device.model) {
+        if tag == 0x40 && vm.device.model.capabilities.homeSwipe {
             view.homeSwipe()
             return
         }
@@ -3482,6 +3498,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     private var keyDevice: DeviceController? { NSApp.keyWindow?.delegate as? DeviceController }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Without the model table (Resources/devices.json) no device can be told from another.
+        guard !DeviceModel.all.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = "This copy of Carryseed is incomplete."
+            alert.informativeText = "Its list of device models is missing. Download Carryseed again from its releases."
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         let initial: [Device]
         do {
             if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {
@@ -3627,7 +3652,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     }
 
     func focus(_ controller: DeviceController?) {
-        let watch = controller?.vm.device.model == .watch
+        let watch = controller?.vm.device.model.family == .watch
         for item in deviceActions {
             item.target = controller
             if item.tag == 0x30 {
@@ -3856,4 +3881,8 @@ private func runApplication() {
     withExtendedLifetime(delegate) { app.run() }
 }
 
+// `--check-models` (Models.swift) answers and ends without starting the app.
+if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--check-models" {
+    exit(checkModels(CommandLine.arguments))
+}
 MainActor.assumeIsolated { runApplication() }

@@ -27,6 +27,7 @@ class ModelTableTests(unittest.TestCase):
         self.assertEqual(devices.table_path(), REPO / "tools/fwprep/devices.json")
         self.assertIn("//go:embed devices.json", (REPO / "tools/fwprep/devices.go").read_text())
         self.assertIn("COPY tools/fwprep/devices.json /opt/idroid/devices.json", (REPO / "Dockerfile").read_text())
+        self.assertIn("tools/fwprep/devices.json", (REPO / "tools/mac-panel/build.sh").read_text())
         self.assertIn("devices.json", (REPO / "tools/fwprep/with-apfs.sh").read_text())
 
     def test_models(self):
