@@ -82,6 +82,8 @@ Also known:
 - An iPhone Duo (since 0.6.6) runs folded, on its outer screen only: the inner screen, the
   hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
   firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
+- An iPad (since 0.6.7) is an iPad mini (6th generation), Wi-Fi only. Sileo and tweaks are for the
+  iPhone 14 only.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.

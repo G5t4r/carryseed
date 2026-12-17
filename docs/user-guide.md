@@ -57,6 +57,14 @@ needs about 36 GB of disk. It is used folded: its outer screen (1398×2034) show
 iOS and takes touches, as on an iPhone. The inner screen and folding are not
 there yet, and it has no camera.
 
+### iPad
+
+Choose **iPad** after **+** for an iPad mini (6th generation) with iPadOS
+27.2.1. Its first start downloads about 10 GB from Apple and needs about 35 GB
+of disk. Its window (1488×2266) turns with **Device > Rotate Left** and
+**Rotate Right**, and iPadOS lays out apps for landscape. Sileo and its
+packages are for the iPhone only.
+
 ## Use it
 
 | On the Mac | On the iPhone |
