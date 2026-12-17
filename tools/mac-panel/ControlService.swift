@@ -374,7 +374,7 @@ private func differ(_ a: ControlLink.Frame, _ b: ControlLink.Frame) -> Bool {
 final class ControlService: @unchecked Sendable {
     static let enabledKey = "AgentAccess"   // agents may see devices' screens
     static let actionsKey = "AgentControl"  // and act on them
-    static let confirmKey = "AgentConfirm"  // risky (the default), always or never: when the user is asked
+    static let confirmKey = "AgentConfirm"  // risky (the default) or never: when the user is asked
     static let blockedKey = "AgentBlockedApps"  // bundle identifiers agents may not see or use
     static let longSide = 1568.0
     static let shared = ControlService()
@@ -395,7 +395,8 @@ final class ControlService: @unchecked Sendable {
 
     static var confirm: String {
         let value = UserDefaults.standard.string(forKey: confirmKey) ?? "risky"
-        return ["risky", "always", "never"].contains(value) ? value : "risky"
+        // ("always", of 0.8.0 and 0.8.1, asked before every action: too much to live with.)
+        return value == "never" ? "never" : "risky"
     }
     /// Passwords and Wallet until the user says otherwise.
     static var blocked: Set<String> {
@@ -725,8 +726,8 @@ final class ControlService: @unchecked Sendable {
         return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }()
 
-    /// Asks the user when the action is one to ask about (Settings > Agents: risky ones, every
-    /// one, or none), and throws when they do not allow it. An action is risky when the agent
+    /// Asks the user when the action is one to ask about (Settings > Agents: risky ones, or
+    /// none), and throws when they do not allow it. An action is risky when the agent
     /// says so ("risk") or when the control it touches reads like one that pays, sends or deletes.
     private func permit(_ device: ControlDevice, _ what: String, _ request: [String: Any], label: String?) throws {
         let mode = Self.confirm
@@ -738,15 +739,12 @@ final class ControlService: @unchecked Sendable {
         if let label, Self.risky.firstMatch(in: label, range: NSRange(label.startIndex..., in: label)) != nil {
             reasons.append("What it touches reads \u{201C}\(label.prefix(80))\u{201D}.")
         }
-        guard mode == "always" || !reasons.isEmpty else { return }
+        guard !reasons.isEmpty else { return }
         let done = DispatchSemaphore(value: 0)
         final class Box: @unchecked Sendable { var allowed = false; var dismiss: (() -> Void)? }
         let box = Box()
         let title = "Let the agent \(what) on \(device.name)?"
-        let why = mode == "always"
-            ? "Carryseed asks before every action of an agent (Settings > Agents)."
-            : "Carryseed asks before an agent does what may pay, send or delete (Settings > Agents)."
-        let detail = (reasons + [why]).joined(separator: "\n\n")
+        let detail = (reasons + ["Carryseed asks before an agent does what may pay, send or delete (Settings > Agents)."]).joined(separator: "\n\n")
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 guard let host = self.host else { done.signal(); return }

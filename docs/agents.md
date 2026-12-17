@@ -117,7 +117,7 @@ Text is read on the Mac by macOS's own text recognition.
   agent says the action is risky (the skill and the tools tell it to), and when the control it
   touches reads like one of those ("Delete", "Send", "Pay", "Reset", "删除", "发送", "付款" and
   the like). It errs on the side of asking: a row named "Transfer or Reset iPhone" asks too.
-  **Settings > Agents > Ask me** changes this to every action, or never.
+  **Settings > Agents > Ask me** turns this off.
 - **You can keep apps from agents.** Settings > Agents lists the apps (by bundle identifier)
   agents may not see or use: Passwords and Wallet to begin with. While one of them is in front
   an agent gets neither its picture nor its text, and can only press Home.

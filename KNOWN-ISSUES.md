@@ -89,7 +89,15 @@ Also known:
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
   asks you before an agent's action that looks risky (since 0.8) by the words on the control and
   by what the agent says of it: a control without a label, or with an unusual one, is not
-  recognized. An iPad and a watch were not tried with an agent.
+  recognized. Tried on an iPhone 14, an iPad Air and an iPhone Duo (0.8.1): a watch was not.
+- On an iPad, while Maps is in front the device takes no input: clicks, the Home and Lock
+  buttons and an agent's actions all do nothing (seen on the iPad Air, 0.8.1). The picture goes
+  on. Opening another app from outside (`carryseed open bundle=…`, or restarting the device)
+  gets out of it. Not yet understood.
+- On an iPhone Duo the Home Screen's icons, its pages and iOS's own questions ("Allow … to use
+  your location?") take no touch (seen in 0.8.1; they did in 0.6.6): inside apps touch works, and
+  so does a tap on a widget. Apps can be opened with `carryseed open bundle=…`. Not yet
+  understood.
   Text on the screen is read by macOS's text recognition: Chinese, Japanese and English read
   well, also mixed in one line (since 0.7.1); a line that mixes Korean with another script, and
   single letters such as keyboard keys, are often misread.

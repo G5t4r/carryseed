@@ -1909,11 +1909,11 @@ private final class SettingsTabs: NSTabViewController {
         }
         // When Carryseed asks before an agent acts, and the apps agents are kept from.
         let ask = NSPopUpButton()
-        for (title, value) in [("Before what may pay, send or delete", "risky"), ("Before every action", "always"), ("Never", "never")] {
+        for (title, value) in [("Before what may pay, send or delete", "risky"), ("Never", "never")] {
             ask.addItem(withTitle: title)
             ask.lastItem?.representedObject = value
         }
-        ask.selectItem(at: ["risky", "always", "never"].firstIndex(of: ControlService.confirm) ?? 0)
+        ask.selectItem(at: ["risky", "never"].firstIndex(of: ControlService.confirm) ?? 0)
         ask.target = self
         ask.action = #selector(changeAgentConfirm(_:))
         let askRow = NSStackView(views: [NSTextField(labelWithString: "Ask me:"), ask])

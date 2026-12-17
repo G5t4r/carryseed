@@ -99,9 +99,12 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
 - **Finish an edit** with the app's own Done or checkmark button before leaving, so it is saved.
 - **Scroll** with a swipe inside the list. **Go back** with the back button at the top left of
   the picture, or a swipe from the left edge (`x=2`) to the right.
-- **Unlock** a device showing the Lock Screen, and **go Home** on a device without a Home
-  button, with a swipe from the very bottom edge upward (`y` = height - 5 to about a third of
-  the height), or `key name=home`.
+- **Go Home** with `key name=home`. **Unlock** a device showing the Lock Screen with
+  `key name=home` too, and if it still shows the Lock Screen, a swipe from the very bottom
+  edge upward (`y` = height - 5 to about a third of the height). Inside an app on an iPad that
+  swipe opens the app switcher, not the Home Screen.
+- If the Home Screen does not answer a tap on an icon (an iPhone Duo's does not yet), open the
+  app with `open bundle=…`.
 - **To submit a field**, end the text with a newline (`type text=$'lighthouse\n'`) or use
   `key name=return`.
 
