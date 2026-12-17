@@ -45,6 +45,21 @@ protocol ControlHost: AnyObject {
     func controlStart(_ id: String) -> String?
     /// Shuts a device down; its window stays. false: it was not running.
     func controlStop(_ id: String) -> Bool
+    /// Shows on a device's window what an agent does there.
+    func controlShow(_ id: String, _ mark: ControlMark)
+    /// Agents were stopped, or may go on: the windows say so.
+    func controlStoppedChanged()
+    /// Asks the user, on the device's window, whether an agent may do something. `answer` is
+    /// called once, on the main queue. Returns what takes the question away unanswered.
+    func controlAsk(_ id: String, title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void
+}
+
+/// What an agent does on a device, for its window: a few words, and where on the screen
+/// (0...1 of the picture as the window shows it, from its top left).
+struct ControlMark {
+    var text: String
+    var from: CGPoint?
+    var to: CGPoint?
 }
 
 private let frameWord: UInt32 = 0x42464449     // IDFB
@@ -359,6 +374,8 @@ private func differ(_ a: ControlLink.Frame, _ b: ControlLink.Frame) -> Bool {
 final class ControlService: @unchecked Sendable {
     static let enabledKey = "AgentAccess"   // agents may see devices' screens
     static let actionsKey = "AgentControl"  // and act on them
+    static let confirmKey = "AgentConfirm"  // risky (the default), always or never: when the user is asked
+    static let blockedKey = "AgentBlockedApps"  // bundle identifiers agents may not see or use
     static let longSide = 1568.0
     static let shared = ControlService()
 
@@ -376,11 +393,49 @@ final class ControlService: @unchecked Sendable {
         forced == "control" || (forced == nil && enabled && UserDefaults.standard.bool(forKey: actionsKey))
     }
 
+    static var confirm: String {
+        let value = UserDefaults.standard.string(forKey: confirmKey) ?? "risky"
+        return ["risky", "always", "never"].contains(value) ? value : "risky"
+    }
+    /// Passwords and Wallet until the user says otherwise.
+    static var blocked: Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: blockedKey) ?? ["com.apple.Passwords", "com.apple.Passbook"])
+    }
+
     private weak var host: ControlHost?
     private let lock = NSLock()
     private var listener: Int32 = -1
     private var links: [String: ControlLink] = [:]
     private var frontSilent: [String: Double] = [:]  // devices that did not say their front app, and when
+    private var halted = false                       // the user stopped agents
+    private var userTouched: [String: Double] = [:]  // when the user last used each device themself
+
+    /// The user stopped agents (the Stop button on a device's window, Device > Stop Agents):
+    /// every action is refused until they let them go on. Not kept across launches.
+    var stopped: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return halted
+    }
+
+    @MainActor
+    func setStopped(_ value: Bool) {
+        lock.lock()
+        let changed = halted != value
+        halted = value
+        lock.unlock()
+        if changed {
+            log(value ? "stopped by the user" : "let go on by the user", [:], ["state": ""])
+            host?.controlStoppedChanged()
+        }
+    }
+
+    /// The user touched or typed on a device's window: an agent waits its turn.
+    func userActed(_ id: String) {
+        lock.lock()
+        userTouched[id] = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+    }
     private var texts: [String: (frame: Int, turn: Int, items: [TextItem])] = [:]
     private let acting = NSLock()  // one action at a time, across agents
     private var failure: String?
@@ -618,6 +673,7 @@ final class ControlService: @unchecked Sendable {
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
+            guard !stopped else { throw ControlError(message: Self.stoppedMessage) }
             acting.lock()
             defer { acting.unlock() }
             let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
@@ -626,6 +682,87 @@ final class ControlService: @unchecked Sendable {
         default:
             throw ControlError(message: "Unknown op \"\(op)\".")
         }
+    }
+
+    // MARK: What the user allows
+
+    private static let stoppedMessage = "The user stopped agents in Carryseed. Do nothing more on the device, and tell the user: they let agents go on with the Resume button on the device's window."
+
+    /// Refuses when the app in front is one the user keeps from agents.
+    private func checkApp(_ device: ControlDevice, _ front: String?) throws {
+        guard let front, Self.blocked.contains(front) else { return }
+        throw ControlError(message: "\(front) is in front, an app the user keeps from agents: its screen is not shown and nothing is done in it. `key name=home` leaves it. To use it, ask the user (Carryseed's Settings > Agents).")
+    }
+
+    private func show(_ device: ControlDevice, _ mark: ControlMark) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.host?.controlShow(device.id, mark) } }
+    }
+
+    /// While the user is using the device themself, an agent waits.
+    private func yieldToUser(_ device: ControlDevice) throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + 20
+        while true {
+            lock.lock()
+            let last = userTouched[device.id]
+            lock.unlock()
+            guard let last, ProcessInfo.processInfo.systemUptime - last < 1.5 else { return }
+            guard ProcessInfo.processInfo.systemUptime < deadline else {
+                throw ControlError(message: "The user is using \(device.name) themself. Nothing was done: wait, then look again with `screen`.")
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
+    // Words on a control that pays, sends, publishes or destroys. Wide on purpose: a question
+    // too many costs a click, one too few something that cannot be undone.
+    private static let risky: NSRegularExpression = {
+        let latin = ["pay", "buy", "purchase", "subscribe", "send", "post", "publish", "delete", "remove", "erase",
+                     "reset", "clear", "transfer", "confirm", "submit", "uninstall", "donate", "checkout",
+                     "check out", "sign out", "log out", "place order", "order now"]
+        let other = ["付款", "支付", "购买", "下单", "订阅", "发送", "发布", "发表", "删除", "移除", "抹掉", "还原", "重置",
+                     "清除", "清空", "退出登录", "转账", "确认", "提交", "卸载", "送信", "削除", "購入", "支払"]
+        let pattern = "\\b(" + latin.joined(separator: "|") + ")\\b|" + other.joined(separator: "|")
+        return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }()
+
+    /// Asks the user when the action is one to ask about (Settings > Agents: risky ones, every
+    /// one, or none), and throws when they do not allow it. An action is risky when the agent
+    /// says so ("risk") or when the control it touches reads like one that pays, sends or deletes.
+    private func permit(_ device: ControlDevice, _ what: String, _ request: [String: Any], label: String?) throws {
+        let mode = Self.confirm
+        guard mode != "never" else { return }
+        var reasons: [String] = []
+        if let declared = request["risk"] as? String, !declared.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            reasons.append("The agent says: \(declared.prefix(300))")
+        }
+        if let label, Self.risky.firstMatch(in: label, range: NSRange(label.startIndex..., in: label)) != nil {
+            reasons.append("What it touches reads \u{201C}\(label.prefix(80))\u{201D}.")
+        }
+        guard mode == "always" || !reasons.isEmpty else { return }
+        let done = DispatchSemaphore(value: 0)
+        final class Box: @unchecked Sendable { var allowed = false; var dismiss: (() -> Void)? }
+        let box = Box()
+        let title = "Let the agent \(what) on \(device.name)?"
+        let detail = (reasons + ["Carryseed asks before an agent does what may pay, send or delete (Settings > Agents)."]).joined(separator: "\n\n")
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let host = self.host else { done.signal(); return }
+                box.dismiss = host.controlAsk(device.id, title: title, detail: detail) { allowed in
+                    box.allowed = allowed
+                    done.signal()
+                }
+            }
+        }
+        if done.wait(timeout: .now() + 120) == .timedOut {
+            DispatchQueue.main.sync { box.dismiss?() }
+            log("asked", ["what": what], ["state": "no answer"])
+            throw ControlError(message: "The user was asked whether you may \(what) and did not answer in two minutes. Nothing was done. Do not try it another way: tell the user.")
+        }
+        log("asked", ["what": what], ["state": box.allowed ? "allowed" : "not allowed"])
+        guard box.allowed else {
+            throw ControlError(message: "The user did not allow you to \(what). Nothing was done. Do not try it another way: tell the user.")
+        }
+        // (The user clicked on the Mac, not on the device: the agent need not wait for them.)
     }
 
     // MARK: Devices and their apps
@@ -641,6 +778,7 @@ final class ControlService: @unchecked Sendable {
             if let wanted = request["device"] as? String, !wanted.isEmpty { device = try self.device(request) }
             else if all.count == 1 { device = all[0] }
             else { throw ControlError(message: all.isEmpty ? "There is no device: make one in Carryseed." : "`start` needs \"device\" (`devices` lists them).") }
+            show(device, ControlMark(text: "Start", from: nil, to: nil))
             if device.panelPort == nil {
                 let problem: String? = DispatchQueue.main.sync {
                     MainActor.assumeIsolated { host.map { $0.controlStart(device.id) } ?? "Carryseed is not ready." }
@@ -692,6 +830,8 @@ final class ControlService: @unchecked Sendable {
         guard FileManager.default.isReadableFile(atPath: file.path) else { throw ControlError(message: "Cannot read \(file.path).") }
         guard device.family != "watch" else { throw ControlError(message: "Apps cannot be installed on Apple Watch.") }
         guard let base = device.web else { throw ControlError(message: "\(device.name) is not running: `start` it first.") }
+        try permit(device, "install \(file.lastPathComponent)", request, label: nil)
+        show(device, ControlMark(text: "Install \(file.lastPathComponent)", from: nil, to: nil))
         let url = base.appendingPathComponent("api/install")
         var upload = URLRequest(url: url, timeoutInterval: 300)
         upload.httpMethod = "POST"
@@ -825,7 +965,9 @@ final class ControlService: @unchecked Sendable {
         var answer: [String: Any] = ["device": device.id, "name": device.name, "frame": frame.id,
                                      "width": size.width, "height": size.height]
         if try link(device).dark { answer["dark"] = true }
-        if let app = frontApp(device) { answer["app"] = app }
+        let front = frontApp(device)
+        try checkApp(device, front)
+        if let front { answer["app"] = front }
         if request["text"] as? Bool ?? true { answer["texts"] = describe(text(device, frame), size) }
         if request["image"] as? Bool ?? true {
             guard let picture = Self.turned(frame.image, turn: device.turn, scale: size.scale),
@@ -890,6 +1032,7 @@ final class ControlService: @unchecked Sendable {
         guard let wanted = request["text"] as? String, !wanted.isEmpty else { throw ControlError(message: "`wait` needs \"text\".") }
         let gone = request["gone"] as? Bool ?? false
         let limit = min(60, max(0.5, (request["timeout"] as? NSNumber)?.doubleValue ?? 10))
+        try checkApp(device, frontApp(device))
         let start = ProcessInfo.processInfo.systemUptime
         var seen = -1
         while true {
@@ -975,16 +1118,20 @@ final class ControlService: @unchecked Sendable {
     private func act(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)
         let link = try link(device)
+        try yieldToUser(device)
         let before = try frame(device)
         let size = Self.shown(before, turn: device.turn)
         var answer: [String: Any] = ["device": device.id]
+        // An app the user keeps from agents: nothing but leaving it.
+        let front = frontApp(device)
+        if !(op == "key" && request["name"] as? String == "home") { try checkApp(device, front) }
 
-        // Where an action that points at the screen points, and that the screen there is still
-        // what the agent decided on.
+        // Where an action that points at the screen points (in the picture, and on the panel),
+        // and that the screen there is still what the agent decided on.
         var aimed: TextItem?
-        func target() throws -> CGPoint {
+        func target() throws -> (shown: CGPoint, panel: CGPoint) {
             var x = number(request, "x"), y = number(request, "y")
-            if let wanted = request["text"] as? String, !wanted.isEmpty, op != "type" {
+            if let wanted = request["text"] as? String, !wanted.isEmpty {
                 let found = matches(text(device, before), wanted)
                 guard !found.isEmpty else {
                     throw ControlError(message: "No text \"\(wanted)\" on the screen (frame \(before.id)). Look again with `screen`.")
@@ -1011,28 +1158,52 @@ final class ControlService: @unchecked Sendable {
                     throw ControlError(message: "The screen changed there since frame \(basis) (now frame \(before.id)): nothing was done. Look again with `screen`.")
                 }
             }
-            return p
+            return (CGPoint(x: x / Double(size.width), y: y / Double(size.height)), p)
         }
-
-        let watching = link.watch()
-        switch op {
-        case "tap":
-            let p = try target()
-            try touch(link, 0, p)
-            Thread.sleep(forTimeInterval: 0.07)
-            try touch(link, 2, p)
-        case "press":
-            let p = try target()
-            let held = min(10, max(0.3, number(request, "duration") ?? 0.8))
+        // What the control at a point reads, as far as the screen's text tells.
+        func label(at p: CGPoint) -> String? {
+            if let aimed { return aimed.text }
+            guard Self.confirm != "never" else { return nil }
+            return text(device, before).first { $0.box.insetBy(dx: -0.01, dy: -0.008).contains(p) }?.text
+        }
+        func quoted(_ text: String?) -> String { text.map { " \u{201C}\($0.prefix(40))\u{201D}" } ?? "" }
+        func tap(_ p: CGPoint, held: Double = 0.07) throws {
             try touch(link, 0, p)
             Thread.sleep(forTimeInterval: held)
             try touch(link, 2, p)
+        }
+        func chord(_ modifier: UInt32?, page: UInt32 = 7, _ usage: UInt32) throws {
+            if let modifier { try key(link, page: 7, usage: modifier, down: true); Thread.sleep(forTimeInterval: 0.03) }
+            try key(link, page: page, usage: usage, down: true)
+            Thread.sleep(forTimeInterval: 0.06)
+            try key(link, page: page, usage: usage, down: false)
+            if let modifier { Thread.sleep(forTimeInterval: 0.03); try key(link, page: 7, usage: modifier, down: false) }
+        }
+
+        var watching = 0
+        // Each case: work out what is asked, ask the user where that is called for, show it on
+        // the device's window, and only then do it.
+        switch op {
+        case "tap", "press":
+            let (shown, p) = try target()
+            let name = label(at: shown)
+            let verb = op == "tap" ? "tap" : "touch and hold"
+            try permit(device, verb + (name.map { quoted($0) } ?? " the screen"), request, label: name)
+            show(device, ControlMark(text: (op == "tap" ? "Tap" : "Touch and hold") + quoted(name), from: shown, to: nil))
+            watching = link.watch()
+            try tap(p, held: op == "tap" ? 0.07 : min(10, max(0.3, number(request, "duration") ?? 0.8)))
         case "swipe", "drag":
-            let from = try target()
+            let (shown, from) = try target()
             guard let x1 = number(request, "x1"), let y1 = number(request, "y1") else {
                 throw ControlError(message: "`\(op)` needs x1 and y1, where it ends.")
             }
             let to = try panelPoint(x1, y1, size, turn: device.turn)
+            let end = CGPoint(x: x1 / Double(size.width), y: y1 / Double(size.height))
+            // (A slider's knob or a "slide to" control is named by the text it starts on.)
+            let name = label(at: shown)
+            try permit(device, op + (name.map { " from" + quoted($0) } ?? " across the screen"), request, label: name)
+            show(device, ControlMark(text: op == "swipe" ? "Swipe" : "Drag", from: shown, to: end))
+            watching = link.watch()
             let duration = min(10, max(0.05, number(request, "duration") ?? (op == "drag" ? 0.8 : 0.3)))
             let steps = max(4, Int(duration * 60))
             try touch(link, 0, from)
@@ -1050,38 +1221,72 @@ final class ControlService: @unchecked Sendable {
             guard let name = request["name"] as? String, let (page, usage) = Self.keys[name] else {
                 throw ControlError(message: "`key` needs \"name\": one of \(Self.keys.keys.sorted().joined(separator: ", ")).")
             }
+            try permit(device, "press the key \(name)", request, label: nil)
+            show(device, ControlMark(text: "Key \(name)", from: nil, to: nil))
+            watching = link.watch()
             // next_keyboard: Control-Space, which on iOS turns a connected keyboard to the next
             // of the device's keyboard languages.
-            let control = name == "next_keyboard"
-            if control { try key(link, page: 7, usage: 0xE0, down: true); Thread.sleep(forTimeInterval: 0.03) }
-            try key(link, page: page, usage: usage, down: true)
-            Thread.sleep(forTimeInterval: 0.06)
-            try key(link, page: page, usage: usage, down: false)
-            if control { Thread.sleep(forTimeInterval: 0.03); try key(link, page: 7, usage: 0xE0, down: false) }
+            try chord(name == "next_keyboard" ? 0xE0 : nil, page: page, usage)
         case "type":
             guard let string = request["text"] as? String, !string.isEmpty else { throw ControlError(message: "`type` needs \"text\".") }
+            // Text a US keyboard has is typed key by key, as a connected keyboard would. Any
+            // other (Chinese, accents, emoji), or all of it with "paste", goes in whole: iOS's
+            // pasteboard gets it (idroid-installd, which also lets the app in front paste it
+            // unasked), and Command-V pastes it. A Return at the end is pressed after it.
             let unknown = Set(string.filter { Self.characters[$0] == nil })
-            guard unknown.isEmpty else {
-                throw ControlError(message: "`type` sends the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed. For other characters tap the on-screen keyboard.")
+            let pasting = !unknown.isEmpty || request["paste"] as? Bool == true
+            guard !pasting || device.family != "watch" else {
+                throw ControlError(message: "On Apple Watch `type` sends only the keys of a US keyboard, which has no \(unknown.sorted().map { "\"\($0)\"" }.joined(separator: ", ")). Nothing was typed.")
             }
-            for character in string {
-                let (usage, shift) = Self.characters[character]!
-                if shift { try key(link, page: 7, usage: 0xE1, down: true); Thread.sleep(forTimeInterval: 0.012) }
-                try key(link, page: 7, usage: usage, down: true)
-                Thread.sleep(forTimeInterval: 0.02)
-                try key(link, page: 7, usage: usage, down: false)
-                Thread.sleep(forTimeInterval: 0.012)
-                if shift { try key(link, page: 7, usage: 0xE1, down: false); Thread.sleep(forTimeInterval: 0.012) }
+            try permit(device, "type \(string.count) characters", request, label: nil)
+            show(device, ControlMark(text: "Type" + quoted(string.replacingOccurrences(of: "\n", with: "\u{23CE}")), from: nil, to: nil))
+            watching = link.watch()
+            if pasting {
+                var body = Substring(string)
+                var returns = 0
+                while body.last == "\n" { body.removeLast(); returns += 1 }
+                if !body.isEmpty {
+                    let result = try fetch(device, "api/paste", post: ["text": String(body)])["result"] as? String ?? ""
+                    guard result.hasPrefix("ok") else {
+                        throw ControlError(message: "The text could not be put on the device's pasteboard (\(result)). Nothing was typed.")
+                    }
+                    if result != "ok" { answer["note"] = "iOS may ask whether to allow the paste: look, and tap Allow Paste." }
+                    try chord(0xE3, 0x19)  // Command-V
+                    answer["pasted"] = true
+                }
+                for _ in 0..<returns {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    try chord(nil, 0x28)
+                }
+            } else {
+                for character in string {
+                    let (usage, shift) = Self.characters[character]!
+                    if shift { try key(link, page: 7, usage: 0xE1, down: true); Thread.sleep(forTimeInterval: 0.012) }
+                    try key(link, page: 7, usage: usage, down: true)
+                    Thread.sleep(forTimeInterval: 0.02)
+                    try key(link, page: 7, usage: usage, down: false)
+                    Thread.sleep(forTimeInterval: 0.012)
+                    if shift { try key(link, page: 7, usage: 0xE1, down: false); Thread.sleep(forTimeInterval: 0.012) }
+                }
             }
         case "rotate":
             let turns = ["portrait": 0, "left": 1, "right": -1]
             guard let to = request["to"] as? String, let turn = turns[to] else {
                 throw ControlError(message: "`rotate` needs \"to\": portrait, left or right.")
             }
+            try permit(device, "turn the device", request, label: nil)
+            show(device, ControlMark(text: "Rotate \(to)", from: nil, to: nil))
+            watching = link.watch()
             let turned = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlTurn(device.id, to: turn) ?? false } }
             guard turned else { throw ControlError(message: "\(device.name) does not turn.") }
         case "open":
             guard let bundle = request["bundle"] as? String, !bundle.isEmpty else { throw ControlError(message: "`open` needs \"bundle\" (`apps` lists them).") }
+            guard !Self.blocked.contains(bundle) else {
+                throw ControlError(message: "\(bundle) is an app the user keeps from agents. To use it, ask the user (Carryseed's Settings > Agents).")
+            }
+            try permit(device, "open \(bundle)", request, label: nil)
+            show(device, ControlMark(text: "Open \(bundle)", from: nil, to: nil))
+            watching = link.watch()
             _ = try fetch(device, "api/open", post: ["bundle": bundle])
         default:
             throw ControlError(message: "Unknown op \"\(op)\".")
@@ -1089,13 +1294,13 @@ final class ControlService: @unchecked Sendable {
 
         var (after, still) = link.settle(since: watching, first: op == "open" ? 3 : 1.2)
         // On the Home Screen the name under an icon does not take a tap; the icon above it does.
-        if op == "tap", let aimed, !(after.map { differ(before, $0) } ?? false), frontApp(device) == "" {
+        if op == "tap", let aimed, !(after.map { differ(before, $0) } ?? false), front == "" {
             let above = (aimed.box.midY - 3.2 * aimed.box.height) * Double(size.height)
             if above > 0, let p = try? panelPoint(aimed.box.midX * Double(size.width), above, size, turn: device.turn) {
                 let watching = link.watch()
-                try touch(link, 0, p)
-                Thread.sleep(forTimeInterval: 0.07)
-                try touch(link, 2, p)
+                show(device, ControlMark(text: "Tap the icon above" + quoted(aimed.text),
+                                         from: CGPoint(x: aimed.box.midX, y: above / Double(size.height)), to: nil))
+                try tap(p)
                 (after, still) = link.settle(since: watching)
                 answer["y"] = Int(above.rounded())
                 answer["note"] = "The text did not take the tap, so the icon above it was tapped."
@@ -1119,6 +1324,7 @@ final class ControlService: @unchecked Sendable {
         var said = request
         said["op"] = nil
         if op == "type", let text = said["text"] as? String { said["text"] = "(\(text.count) characters)" }
+        if let risk = said["risk"] as? String { said["risk"] = String(risk.prefix(80)) }
         let result = answer["frame"].map { "frame \($0)" } ?? "\(answer["state"] ?? "done")"
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(op) \(said) -> \(result)\n"
         let file = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed/agent.log")

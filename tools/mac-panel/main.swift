@@ -683,6 +683,79 @@ private final class Banner: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+// What an agent is doing on the device (ControlService), over the top of the screen while it
+// works, with the button that stops agents; while they are stopped it stays, and lets them go on.
+private final class AgentBar: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private let button = NSButton(title: "Stop", target: nil, action: nil)
+    private var hide: DispatchWorkItem?
+    private var stopped = false
+    var toggle: (() -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.94).cgColor
+        layer?.cornerRadius = 10
+        layer?.borderColor = NSColor.systemOrange.cgColor
+        layer?.borderWidth = 1.5
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.target = self
+        button.action = #selector(pressed)
+        let row = NSStackView(views: [label, button])
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+        ])
+        setAccessibilityLabel("Agent")
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func pressed() { toggle?() }
+
+    func show(_ text: String) {
+        guard !stopped else { return }
+        label.stringValue = "Agent: " + text
+        button.title = "Stop"
+        isHidden = false
+        hide?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.isHidden = true
+        }
+        hide = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+    }
+
+    func setStopped(_ value: Bool) {
+        stopped = value
+        hide?.cancel()
+        label.stringValue = "Agents are stopped"
+        button.title = "Resume"
+        isHidden = !value
+    }
+
+    // Only the button takes clicks: the rest of the bar lets them through to the screen.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let inside = superview.map({ convert(point, from: $0) }) else { return nil }
+        let frame = button.convert(button.bounds, to: self)
+        return frame.contains(inside) ? button : nil
+    }
+}
+
 private final class SetupView: NSView {
     private struct Status: Decodable {
         let stage: String
@@ -1047,6 +1120,9 @@ private final class PanelView: NSView {
     let hud = Banner()
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
+    let agentBar = AgentBar()
+    /// The user touched, scrolled or typed here themself (an agent then waits its turn).
+    var userActed: (() -> Void)?
     private let watch: Bool
     private let setup: SetupView
     var dropIPAs: (([URL]) -> Bool)?
@@ -1104,11 +1180,12 @@ private final class PanelView: NSView {
             NSLayoutConstraint(item: volume, attribute: .centerY, relatedBy: .equal, toItem: self,
                                attribute: .bottom, multiplier: 0.36, constant: 0),
         ])
-        for banner in [hud, installStatus, confirmation, dropTarget] {
+        for banner in [hud, installStatus, confirmation, dropTarget, agentBar] {
             addSubview(banner)
             banner.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
             banner.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24).isActive = true
         }
+        agentBar.topAnchor.constraint(equalTo: topAnchor, constant: 10).isActive = true
         NSLayoutConstraint.activate([
             setup.leadingAnchor.constraint(equalTo: leadingAnchor),
             setup.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1122,6 +1199,42 @@ private final class PanelView: NSView {
             dropTarget.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             dropTarget.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
+    }
+
+    // What an agent does, drawn over the screen for the person watching (the agent's pictures
+    // come from the panel link and do not have it): a ring where it touches, a line where it
+    // swipes, and the bar that names the action.
+    func showAgent(_ mark: ControlMark) {
+        agentBar.show(mark.text)
+        guard let from = mark.from, panelSize != .zero, let layer else { return }
+        let rect = AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
+        func place(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: rect.minX + p.x * rect.width, y: rect.maxY - p.y * rect.height)
+        }
+        let path = CGMutablePath()
+        let a = place(from)
+        path.addEllipse(in: CGRect(x: a.x - 15, y: a.y - 15, width: 30, height: 30))
+        if let to = mark.to {
+            let b = place(to)
+            path.move(to: a)
+            path.addLine(to: b)
+            path.addEllipse(in: CGRect(x: b.x - 7, y: b.y - 7, width: 14, height: 14))
+        }
+        let shape = CAShapeLayer()
+        shape.path = path
+        shape.fillColor = NSColor.systemOrange.withAlphaComponent(0.3).cgColor
+        shape.strokeColor = NSColor.systemOrange.cgColor
+        shape.lineWidth = 3
+        layer.addSublayer(shape)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.beginTime = CACurrentMediaTime() + 0.6
+        fade.duration = 0.6
+        fade.fillMode = .both
+        fade.isRemovedOnCompletion = false
+        shape.add(fade, forKey: "fade")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { shape.removeFromSuperlayer() }
     }
 
     func showSetup(_ visible: Bool) {
@@ -1254,6 +1367,7 @@ private final class PanelView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        userActed?()
         guard !event.isARepeat else { return }
         if event.modifierFlags.contains(.command) {
             for code in [kVK_Command, kVK_RightCommand] {
@@ -1305,6 +1419,7 @@ private final class PanelView: NSView {
     var pinchDrags = false
 
     override func mouseDown(with event: NSEvent) {
+        userActed?()
         // A click on a screen that is off wakes it, as the side button does.
         if wake?() == true { return }
         guard swipe == nil, let session, let point = position(event, clamp: false) else { return }
@@ -1316,6 +1431,7 @@ private final class PanelView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        userActed?()
         guard var gesture, let point = position(event, clamp: true) else { return }
         gesture.point = point
         self.gesture = sendTouch(gesture, phase: 1) ? gesture : nil
@@ -1365,6 +1481,7 @@ private final class PanelView: NSView {
     private var swipeSpread: CGFloat = 0
 
     override func scrollWheel(with event: NSEvent) {
+        userActed?()
         guard let session else { return }
         // Adapted from upstream tiann/iDroid 4d6d72d. The Crown has one axis.
         if watch {
@@ -1643,10 +1760,33 @@ private final class SettingsTabs: NSTabViewController {
             label.textColor = .secondaryLabelColor
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        for view in [how, path, note, status] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
-        let content = column([see, act, how, path, note, status], spacing: 8)
+        // When Carryseed asks before an agent acts, and the apps agents are kept from.
+        let ask = NSPopUpButton()
+        for (title, value) in [("Before what may pay, send or delete", "risky"), ("Before every action", "always"), ("Never", "never")] {
+            ask.addItem(withTitle: title)
+            ask.lastItem?.representedObject = value
+        }
+        ask.selectItem(at: ["risky", "always", "never"].firstIndex(of: ControlService.confirm) ?? 0)
+        ask.target = self
+        ask.action = #selector(changeAgentConfirm(_:))
+        let askRow = NSStackView(views: [NSTextField(labelWithString: "Ask me:"), ask])
+        askRow.spacing = 8
+        let keepLabel = NSTextField(wrappingLabelWithString: "Apps agents may not see or use (bundle identifiers, separated by spaces):")
+        let keep = NSTextField(string: ControlService.blocked.sorted().joined(separator: " "))
+        keep.placeholderString = "com.apple.Passwords com.apple.Passbook"
+        keep.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        keep.target = self
+        keep.action = #selector(changeAgentBlocked(_:))
+        keep.setAccessibilityLabel("Apps agents may not see or use")
+        let stop = NSTextField(wrappingLabelWithString: "While an agent works, the device's window shows what it does. Stop agents with the Stop button there, or Device > Stop Agents (Command-period).")
+        for label in [keepLabel, stop] {
+            label.textColor = .secondaryLabelColor
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        for view in [how, path, note, status, keepLabel, keep, stop] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
+        let content = column([see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
         content.alignment = .leading
-        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 250)
+        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 380)
         agentControls = (see, act, status)
         refreshAgents()
     }
@@ -1661,6 +1801,16 @@ private final class SettingsTabs: NSTabViewController {
         agentControls.act.state = on && defaults.bool(forKey: ControlService.actionsKey) ? .on : .off
         agentControls.act.isEnabled = on
         agentControls.status.stringValue = on ? (ControlService.shared.status.map { "Not serving agents: \($0)" } ?? "") : ""
+    }
+
+    @objc private func changeAgentConfirm(_ sender: NSPopUpButton) {
+        UserDefaults.standard.set(sender.selectedItem?.representedObject as? String ?? "risky", forKey: ControlService.confirmKey)
+    }
+
+    @objc private func changeAgentBlocked(_ sender: NSTextField) {
+        let bundles = sender.stringValue.split(whereSeparator: { " ,;\n\t".contains($0) }).map(String.init)
+        UserDefaults.standard.set(Array(Set(bundles)).sorted(), forKey: ControlService.blockedKey)
+        sender.stringValue = ControlService.blocked.sorted().joined(separator: " ")
     }
 
     @objc private func toggleAgents(_ sender: NSButton) {
@@ -2686,6 +2836,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
         hostDisplay.start(display: vm.displaySocket)
         panel.changed = { [weak self] in self?.present() }
+        let id = vm.device.id
+        view.userActed = { ControlService.shared.userActed(id) }
+        view.agentBar.toggle = { ControlService.shared.setStopped(!ControlService.shared.stopped) }
+        view.agentBar.setStopped(ControlService.shared.stopped)
         view.dropIPAs = { [weak self] files in
             self?.install(files)
             return self != nil
@@ -2760,6 +2914,42 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                              family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
                              panelPort: on ? vm.ports[0] : nil, web: on ? vm.webPanelURL : nil,
                              turn: view.turn, front: window.isMainWindow)
+    }
+
+    // An agent's side of the window (ControlService): what it does, whether agents are stopped,
+    // and the question whether it may do something.
+    func showAgent(_ mark: ControlMark) {
+        guard !closing else { return }
+        view.showAgent(mark)
+    }
+
+    func agentsStopped(_ stopped: Bool) { view.agentBar.setStopped(stopped) }
+
+    @objc func toggleAgentsStopped(_ sender: Any?) {
+        ControlService.shared.setStopped(!ControlService.shared.stopped)
+    }
+
+    func askAgent(title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        // Return, and a click that was meant for something else, do not allow.
+        alert.addButton(withTitle: "Don\u{2019}t Allow")
+        alert.addButton(withTitle: "Allow")
+        var answered = false
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        alert.beginSheetModal(for: window) { response in
+            guard !answered else { return }
+            answered = true
+            answer(response == .alertSecondButtonReturn)
+        }
+        return { [weak window] in
+            guard !answered else { return }
+            answered = true
+            window?.endSheet(alert.window)
+        }
     }
 
     func open(start: Bool) {
@@ -3386,6 +3576,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             if item.representedObject as? String == LocationSync.Mode.custom.rawValue, let c = location.custom {
                 item.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
             }
+        case #selector(toggleAgentsStopped(_:)):
+            item.title = ControlService.shared.stopped ? "Let Agents Continue" : "Stop Agents"
+            return ControlService.actions
         case #selector(rotateDevice(_:)): return vm.device.model.supportsRotation
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
         case #selector(restartSpringBoard): return vm.device.model.supportsAppInstall && vm.webPanelURL != nil
@@ -3622,6 +3815,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     func controlTurn(_ id: String, to turn: Int) -> Bool {
         guard let controller = controllers[id], !controller.closing else { return false }
         return controller.turnDevice(to: turn)
+    }
+
+    func controlShow(_ id: String, _ mark: ControlMark) { controllers[id]?.showAgent(mark) }
+
+    func controlStoppedChanged() {
+        let stopped = ControlService.shared.stopped
+        for controller in controllers.values { controller.agentsStopped(stopped) }
+    }
+
+    func controlAsk(_ id: String, title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void {
+        guard let controller = controllers[id], !controller.closing else {
+            answer(false)
+            return {}
+        }
+        return controller.askAgent(title: title, detail: detail, answer: answer)
     }
 
     func controlStart(_ id: String) -> String? {
@@ -3920,6 +4128,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         }
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
                        keyEquivalent: "")
+        device.addItem(.separator())
+        // Command-period, the Mac's "stop what you are doing".
+        device.addItem(withTitle: "Stop Agents", action: #selector(DeviceController.toggleAgentsStopped(_:)), keyEquivalent: ".")
+            .image = NSImage(systemSymbolName: "hand.raised", accessibilityDescription: "Stop Agents")
         device.addItem(.separator())
         let place = NSMenu(title: "Location")
         for (title, mode) in [("None", LocationSync.Mode.none), ("This Mac's Location", .mac),

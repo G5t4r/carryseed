@@ -85,6 +85,13 @@ sends one request. `cli/test_mcp.py` checks the server against a stand-in for th
 agents' skills folders. `tests/agent/run.py` measures how often an agent with the skill gets a
 set of tasks done on a running device (by hand: it spends the agent's model).
 
+What the user keeps in hand (since 0.8) is the service's too: it refuses actions while agents
+are stopped (`setStopped`, from the bar on the device's window or Device > Stop Agents), waits
+while the user touches the window (`userActed`), asks before an action that the agent calls
+risky or whose control reads like one (`permit`, a sheet on the device's window through
+`ControlHost.controlAsk`), keeps the apps of `AgentBlockedApps` from agents, and shows each
+action on the window (`controlShow`: `PanelView.showAgent` and `AgentBar`).
+
 What the service asks of iOS itself goes through the web panel to `idroid-installd`
 (`guest/installer`): `/api/front` (the app in front), `/api/ready` (the Home Screen is up) and
 `/api/paste` (text for the pasteboard).
