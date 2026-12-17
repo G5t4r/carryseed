@@ -75,6 +75,10 @@ Also known:
   has the same serial number and identifiers as the one it was copied from. Each running
   iPhone takes its own memory (its setting, 8 GB on a Mac with 16 GB or more, plus 2 GB for
   graphics), so two at the default settings need about 20 GB.
+- An Apple Watch (since 0.6.4) runs on its own: it is not paired with an iPhone, so apps that
+  need the phone (Messages, Phone, syncing) have nothing to talk to, and it has no heart,
+  motion or wrist sensors. Its screen is composited on the CPU (its apps still draw on the
+  GPU), as upstream iDroid does; with the compositor on the GPU the face never shows.
 - There is no GPS: iOS gets its position from the Mac app (this Mac's location, or one you
   type in Settings > Device), as a simulated location. It does not move unless the Mac does.
 - No Apple Account sign-in: App Store purchases, iCloud, FaceTime and iMessage do not work.

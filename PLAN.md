@@ -535,6 +535,15 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] 测试：迁移真实数据的克隆；两台同时开机、各自解锁、一台开地图一台开相机；`CARRYSEED_DATA_DIR` 单设备旧模式。
 - [ ] 复制出来的设备序列号相同（`tools/fwprep/registry.go` 固定），日后每台给自己的序列号。
 
+0.6.4（Apple Watch，2026-12-16）：
+
+- [x] 型号从 device.plist 一路传到虚拟机（krun-vm 的 carryseed.device=，vm/init 只认 iPhone14,7 和 Watch7,1）；磁盘里装的系统和型号不符就不启动。
+- [x] 固件：首次启动在虚拟机里从 Apple 按需下载（约 5 GB），fwprep install 做 watchOS 根。fwprep、内核、表冠协议、watchOS 的 Metal 驱动包上游都已在树里，这次没动。
+- [x] 手表窗口：352×430（@2x），表冠 = 滚轮，Home = 按表冠，加侧键；手机专用的按钮和旋转对手表关掉。新设备时可选 iPhone 或 Apple Watch。
+- [x] backboardd 走 CPU 合成（--gpu-not backboardd，和上游一样）：放在 GPU 上时 Carousel 切显示状态卡住、被背光看门狗杀掉，表盘出不来。应用仍走 GPU。
+- [x] 测试：从 Apple 下载安装、进表盘、应用网格、天气、表冠转动和按下、侧键、点按；手表和 iPhone 同时运行。
+- [ ] 不和 iPhone 配对；没有心率、运动、手腕传感器；表壳和表带外观（上游 4d6d72d）没做。
+
 #### 0.6.x 补丁（随时发）
 
 - [ ] Wi-Fi 调研：wifid 要哪些驱动接口（IO80211 的 IOKit 服务、Apple80211 ioctl：开关、SSID、BSSID、信号、扫描）才能报"已连接"；先出方案和工作量，可控就排进 0.6.x。
@@ -668,6 +677,6 @@ Mac 版这一侧：
 
 1. **0.6.2**：DCO 签名检查的 CI，以及定位弹窗的地图（地图没修好，查到的原因记在 0.6.2 下；locationd 重启丢位置修了）。
 2. **0.6.3 多设备的地基**（已发布）：设备目录、老数据迁移、设备窗口、每台一个窗口、多台同时运行；这一版只有 iPhone，可以复制出第二台、第三台。
-3. **0.6.4 Apple Watch**。
+3. **0.6.4 Apple Watch**（已发布）。
 4. **0.6.5 iPhone Duo**：从零开始，风险最大，放在最后。
 5. iPad：先不做（原定 0.6.4，2026-12-16 跳过）。Mac guest：不做（见 9.1）。

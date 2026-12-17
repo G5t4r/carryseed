@@ -32,6 +32,23 @@ apps, files and settings.
 Each running iPhone uses its memory setting plus 2 GiB for graphics. If your
 Mac runs low on memory, stop an iPhone or lower its memory for the next start.
 
+### Apple Watch
+
+Click **+** in the Devices window and choose **Apple Watch** for an Apple Watch
+Series 9 (41 mm) with watchOS 27.2. Its first start downloads about 5 GB from
+Apple and needs about 18 GB of disk. It runs on its own, not paired with an
+iPhone, and uses 4 GiB of memory plus 2 GiB for graphics.
+
+| On the Mac | On the watch |
+| --- | --- |
+| Click, drag | Tap, swipe |
+| Scroll wheel or two-finger scroll | Turn the Digital Crown |
+| **Home** (toolbar) | Press the Digital Crown |
+| **Side Button** (toolbar) | Press the side button |
+
+Like a real watch, the screen goes dark when idle; press **Home** or **Side
+Button** to wake it.
+
 ## Use it
 
 | On the Mac | On the iPhone |
