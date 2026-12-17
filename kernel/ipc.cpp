@@ -178,6 +178,13 @@ struct Task {
   bool ever_used;               // slot has been allocated at least once
 };
 
+// Registry entries that have one port each. A node id is an index into the registry, and
+// the table is the port table's size: a registry with more entries than the port space
+// could ever give ports is not one this kernel can serve anyway. Every entry must be
+// here, not just the first few thousand: an entry past the table gets a new port at
+// every lookup, which is the leak of #1524 over again.
+constexpr uint32_t kMaxIoObjects = kMaxPorts;
+
 struct Ipc {
   shm::Lock lock;
   uint32_t port_hi;             // one past highest port id ever allocated (1..kMaxPorts)
@@ -186,6 +193,7 @@ struct Ipc {
   uint32_t task_hi;             // one past highest task slot ever allocated
   uint32_t host_port, host_priv_port, clock_port;
   uint32_t host_special[64];  // host special ports set by launchd (port ids, a send right each)
+  uint64_t io_object[kMaxIoObjects];  // the port of each registry entry, by its node: a port_key (0: none yet)
   uint32_t port_free_q[kMaxPorts];  // O(1) FIFO reuse maximizes reuse distance (avoids send-once/queued ABA)
   Port ports[kMaxPorts];
   Task tasks[kMaxTasks];
@@ -345,15 +353,17 @@ uint32_t alloc_port(Kind kind) {
     return id;
   }
   // Who holds the table: ports by kind and kernel-object type, and those nobody can name.
-  uint32_t by[4][16] = {}, orphans = 0;
+  constexpr int kKobjCount = static_cast<int>(mig::Kobj::kProcessorSet) + 1;
+  uint32_t by[4][kKobjCount] = {}, orphans = 0;
   for (uint32_t pid = 1; pid < kMaxPorts; ++pid) {
     const Port& p = g->ports[pid];
     if (!p.used) continue;
-    by[static_cast<int>(p.kind) & 3][static_cast<int>(p.kobj) & 15]++;
+    const int o = static_cast<int>(p.kobj);
+    if (o >= 0 && o < kKobjCount) by[static_cast<int>(p.kind) & 3][o]++;
     if (p.srights == 0 && p.recv_task < 0) ++orphans;
   }
   for (int k = 0; k < 4; ++k)
-    for (int o = 0; o < 16; ++o)
+    for (int o = 0; o < kKobjCount; ++o)
       if (by[k][o]) logf("ikernel: ports kind %d kobj %d: %u", k, o, by[k][o]);
   logf("ikernel: ports without a receiver or send rights: %u", orphans);
   fatal("ipc: out of ports");
@@ -619,10 +629,33 @@ void drop_io_callbacks(uint32_t wake, uint64_t key) {
 // Kernel objects that exist only as the handle a task holds (the kernel keeps no id of
 // its own to them): the port goes with its last send right.
 bool handle_object(mig::Kobj k) {
-  return k == mig::Kobj::kProcessorSet || k == mig::Kobj::kIoObject || k == mig::Kobj::kIoIterator || k == mig::Kobj::kIoConnect ||
-         k == mig::Kobj::kIoInterest || k == mig::Kobj::kFileport || k == mig::Kobj::kTaskInfo ||
-         k == mig::Kobj::kIoMain || k == mig::Kobj::kMemEntry || k == mig::Kobj::kIoSurface ||
-         k == mig::Kobj::kVoucher || k == mig::Kobj::kEventlink || k == mig::Kobj::kTaskIdentityToken;
+  switch (k) {
+    case mig::Kobj::kNone:
+    case mig::Kobj::kTask:
+    case mig::Kobj::kHost:
+    case mig::Kobj::kHostPriv:
+    case mig::Kobj::kThread:
+    case mig::Kobj::kClock:
+    case mig::Kobj::kSemaphore:
+      return false;
+    case mig::Kobj::kIoMain:
+    case mig::Kobj::kMemEntry:
+    case mig::Kobj::kIoObject:
+    case mig::Kobj::kIoIterator:
+    case mig::Kobj::kIoConnect:
+    case mig::Kobj::kFileport:
+    case mig::Kobj::kIoSurface:
+    case mig::Kobj::kVoucher:
+    case mig::Kobj::kWorkInterval:
+    case mig::Kobj::kIoInterest:
+    case mig::Kobj::kEventlink:
+    case mig::Kobj::kTaskIdentityToken:
+    case mig::Kobj::kAuditSession:
+    case mig::Kobj::kTaskInfo:
+    case mig::Kobj::kProcessorSet:
+      return true;
+  }
+  return false;
 }
 
 // The other end of eventlink end `p`, while it is alive.
@@ -1914,6 +1947,27 @@ uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
   return insert(id, R_SEND);
 }
 
+// A registry entry has one port, as on XNU (iokit_make_object_port), for whoever asks and
+// however often: a task that looks one up again gets the name it has, with one more reference.
+// Apps look the same services up over and over and forget IOObjectRelease; with a new port for
+// each lookup one such app used up the port table, which is the whole system's.
+static uint32_t io_object_id(uint64_t node) {
+  uint32_t id = node < kMaxIoObjects ? port_for_key(g->io_object[node]) : 0;
+  if (!id) {  // the first holder, or the last one before gave it up and the port went
+    id = alloc_port(Kind::kKobj);
+    g->ports[id].kobj = mig::Kobj::kIoObject;
+    g->ports[id].kobj_data = node;
+    if (node < kMaxIoObjects) g->io_object[node] = port_key(id);
+  }
+  g->ports[id].srights++;  // the caller's
+  return id;
+}
+
+uint32_t io_object_port(uint32_t node) {
+  IpcHold h;
+  return insert(io_object_id(node), R_SEND);
+}
+
 // The kernel object `name` stands for is gone (a thread ended, a semaphore was destroyed):
 // its port dies, and the names tasks have for it become dead names.
 void kobject_destroy(uint32_t name) {
@@ -2593,10 +2647,7 @@ uint64_t io_interest_create(uint32_t wake_port, uint64_t service_node) {
   if (!wake || wake->dead_urefs || (!wake->recv && !wake->send_urefs) ||
       g->ports[wake->port].kind != Kind::kNormal) return 0;
   g->ports[wake->port].srights++;
-  const uint32_t service = alloc_port(Kind::kKobj);
-  g->ports[service].kobj = mig::Kobj::kIoObject;
-  g->ports[service].kobj_data = service_node;
-  g->ports[service].srights = 1;
+  const uint32_t service = io_object_id(service_node);
   const uint32_t id = alloc_port(Kind::kKobj);
   Port& notifier = g->ports[id];
   notifier.kobj = mig::Kobj::kIoInterest;
