@@ -692,7 +692,7 @@ var macCodePatches = []codePatch{
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
-// every other cache gets codePatches, which fail on a cache they were not made for.
+// only the original arm64e family falls back to the phone's codePatches.
 var patchesByCache = map[string][]codePatch{
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
@@ -704,13 +704,54 @@ var restoreForGPUByCache = map[string]bool{
 	"5d2c3c24243038ad87c8de1e45cab89c": true,
 }
 
-// selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
-func selectCodePatches(dir string) {
-	activePatches = codePatches
+const arm64eCache = "dyld_shared_cache_arm64e"
+
+var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(_x1)?(\.[0-9]+(\.dyld[a-z]+)?)?$`)
+
+// Match ikernel's preference if both families are present.
+func cacheMain(dir string) (string, error) {
+	for _, name := range []string{arm64eCache, arm64eCache + "_x1"} {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil {
+			if info.Mode().IsRegular() {
+				return path, nil
+			}
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("no arm64e or arm64e_x1 shared cache in %s", dir)
+}
+
+// Return the main file first, followed only by its own subcaches and sidecars.
+func cacheFiles(dir string) ([]string, error) {
+	main, err := cacheMain(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := []string{main}
+	prefix := filepath.Base(main) + "."
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
+}
+
+func selectCodePatches(main string) {
+	activePatches = nil
+	if filepath.Base(main) == arm64eCache {
+		activePatches = codePatches
+	}
 	replaced.Lock()
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.Unlock()
-	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	f, err := os.Open(main)
 	if err != nil {
 		return
 	}
@@ -946,7 +987,7 @@ func hostHWCap(bit uint64) bool {
 // An install can leave these out before unpacking. The standalone cache command
 // also accepts a directory that already contains them.
 func discardCacheFile(name string) bool {
-	if !strings.HasPrefix(name, "dyld_shared_cache_arm64e") {
+	if !cacheFileName.MatchString(strings.TrimSuffix(name, filepath.Ext(name))) {
 		return false
 	}
 	switch filepath.Ext(name) {
@@ -959,19 +1000,18 @@ func discardCacheFile(name string) bool {
 // prepareCache prepares the cache files in dir in place and deletes what the device has no
 // use for (the symbols, the atlas).
 func prepareCache(dir string, o Options, progress func(done, total int)) error {
-	selectCodePatches(dir)
-	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
+	all, err := cacheFiles(dir)
 	if err != nil {
 		return err
 	}
-	sort.Strings(all)
+	selectCodePatches(all[0])
 	var files []string
 	for _, p := range all {
 		if discardCacheFile(filepath.Base(p)) {
 			if err := os.Remove(p); err != nil {
 				return err
 			}
-		} else {
+		} else if cacheFileName.MatchString(filepath.Base(p)) {
 			files = append(files, p)
 		}
 	}
@@ -1084,10 +1124,13 @@ func mapFile(path string, fn func(b []byte) error) error {
 
 // patchCache makes the code patches alone, in a prepared cache: for a patch added since.
 func patchCache(dir string) error {
-	selectCodePatches(dir)
-	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
+	all, err := cacheFiles(dir)
 	if err != nil {
 		return err
+	}
+	selectCodePatches(all[0])
+	if len(activePatches) == 0 {
+		return nil
 	}
 	for _, p := range all {
 		if !cacheFileName.MatchString(filepath.Base(p)) {
@@ -1117,7 +1160,7 @@ func refreshWatchCachePatches(root string) error {
 		return nil
 	}
 	dir := filepath.Join(root, "System/Library/Caches/com.apple.dyld")
-	if _, err := os.Stat(filepath.Join(dir, "dyld_shared_cache_arm64e")); err != nil {
+	if _, err := cacheMain(dir); err != nil {
 		return nil // no cache yet: an install prepares it with this list
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
@@ -1145,7 +1188,7 @@ func refreshMacCachePatches(root string) error {
 		"System/Library/dyld",
 	} {
 		cand := filepath.Join(root, rel)
-		if _, err := os.Stat(filepath.Join(cand, "dyld_shared_cache_arm64e")); err == nil {
+		if _, err := cacheMain(cand); err == nil {
 			dir = cand
 			break
 		}
@@ -1173,15 +1216,10 @@ func refreshMacCachePatches(root string) error {
 // system has them (APFS: only the blocks the preparation changes take space), for
 // prepareCache to prepare: the main file and its subcaches, not the symbols, the atlas or
 // what other tools leave beside them (ipsw's .a2s).
-var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(\.[0-9]+(\.dyld[a-z]+)?)?$`)
-
 func cloneCache(src, dir string) error {
-	all, err := filepath.Glob(filepath.Join(src, "dyld_shared_cache_arm64e*"))
+	all, err := cacheFiles(src)
 	if err != nil {
 		return err
-	}
-	if len(all) == 0 {
-		return fmt.Errorf("no dyld_shared_cache_arm64e* in %s", src)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err

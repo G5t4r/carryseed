@@ -51,12 +51,15 @@ struct WrMap {
   int file_idx;
 };
 
+constexpr char kArm64e[] = "dyld_shared_cache_arm64e";
+constexpr char kArm64eX1[] = "dyld_shared_cache_arm64e_x1";
+const char* g_cache_name = kArm64e;
 char g_cache_dir[256];
 
 // The cache's main file as the guest names it: in g_cache_dir, wherever that is.
 const char* cache_guest_path() {
   static char p[320];
-  snprintf(p, sizeof p, "%s/dyld_shared_cache_arm64e", g_cache_dir);
+  snprintf(p, sizeof p, "%s/%s", g_cache_dir, g_cache_name);
   return p;
 }
 char g_wr_files[kMaxWrFiles][path::kMax];
@@ -78,13 +81,17 @@ T rd(const uint8_t* p) {
 uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
 uint64_t be64(const uint8_t* p) { return (uint64_t(be32(p)) << 32) | be32(p + 4); }
 
-bool is_cache_file(const char* name) {
-  static const char kPrefix[] = "dyld_shared_cache_arm64e";
-  if (strncmp(name, kPrefix, sizeof kPrefix - 1) != 0) return false;
-  const char* dot = strrchr(name, '.');
-  if (!dot) return true;
-  return strcmp(dot, ".atlas") != 0 && strcmp(dot, ".symbols") != 0 &&
-         strcmp(dot, ".map") != 0 && strcmp(dot, ".json") != 0;
+bool is_subcache(const char* name) {
+  size_t n = strlen(g_cache_name);
+  if (strncmp(name, g_cache_name, n) != 0 || name[n] != '.') return false;
+  const char* suffix = name + n + 1;
+  size_t digits = strspn(suffix, "0123456789");
+  if (!digits) return false;
+  suffix += digits;
+  if (!*suffix) return true;
+  if (strncmp(suffix, ".dyld", 5) != 0) return false;
+  suffix += 5;
+  return *suffix && !suffix[strspn(suffix, "abcdefghijklmnopqrstuvwxyz")];
 }
 
 int to_host_prot(uint32_t p) {
@@ -582,8 +589,13 @@ const char* shared_cache_dir() {
   if (found) return found;
   for (const char* d : kDirs) {
     char guest[path::kMax], host[path::kMax];
-    snprintf(guest, sizeof guest, "%s/dyld_shared_cache_arm64e", d);
-    if (path::resolve(guest, true, host) == 0 && access(host, R_OK) == 0) return found = d;
+    for (const char* name : {kArm64e, kArm64eX1}) {
+      snprintf(guest, sizeof guest, "%s/%s", d, name);
+      if (path::resolve(guest, true, host) == 0 && access(host, R_OK) == 0) {
+        g_cache_name = name;
+        return found = d;
+      }
+    }
   }
   return found = kDirs[0];
 }
@@ -602,23 +614,24 @@ void map_shared_cache(const char* guest_dir) {
   DIR* d = opendir(host);
   if (!d) fatal("cache dir %s: %s", host, strerror(errno));
   char main_path[path::kMax];
-  snprintf(main_path, sizeof main_path, "%s/dyld_shared_cache_arm64e", host);
+  snprintf(main_path, sizeof main_path, "%s/%s", host, g_cache_name);
   map_cache_file(main_path, true);
   if (!g_cache.base) fatal("no shared cache at %s", main_path);
   while (dirent* e = readdir(d)) {
-    if (!is_cache_file(e->d_name) || strcmp(e->d_name, "dyld_shared_cache_arm64e") == 0) continue;
+    if (!is_subcache(e->d_name)) continue;
     char p[path::kMax];
     snprintf(p, sizeof p, "%s/%s", host, e->d_name);
     map_cache_file(p, false);
   }
   closedir(d);
-  if (gpu::present()) {
+  // The phone's fixed QuartzCore and counter addresses do not describe the x1 cache.
+  if (g_cache_name == kArm64e && gpu::present()) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
     // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
     if (identity::ios()) restore_metal_compositor();
     else if (!identity::mac()) restore_replaced_words(host);
   }
-  if (identity::phone()) set_counter_rate();
+  if (g_cache_name == kArm64e && identity::phone()) set_counter_rate();
   patch_shared_cache_fast_svc();
   make_dynamic_region(guest_dir);
   if (g_cache.dynamic_offset && g_cache.dynamic_size) {

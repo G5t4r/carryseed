@@ -541,3 +541,49 @@ func TestLockClockPatch(t *testing.T) {
 		t.Errorf("trampoline %#x-%#x leaves the padding", p[1].addr, end)
 	}
 }
+
+func TestX1Cache(t *testing.T) {
+	old := activePatches
+	defer func() { activePatches = old }()
+	const main = "dyld_shared_cache_arm64e_x1"
+	const sub = main + ".78.dyldreadonly"
+	src, dir := t.TempDir(), t.TempDir()
+	b := patchCacheFile(0x1000)
+	copy(b, "dyld_v1 arm64ex1")
+	for _, name := range []string{main, sub, main + ".01", main + ".symbols", main + ".atlas", main + ".a2s", arm64eCache + ".02"} {
+		if err := os.WriteFile(filepath.Join(src, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cloneCache(src, dir); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, []string{main, main + ".01", sub}) {
+		t.Fatalf("cloned %v", names)
+	}
+	if err := prepareCache(dir, Options{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(activePatches) != 0 {
+		t.Fatal("unknown x1 UUID inherited phone patches")
+	}
+	if err := os.WriteFile(filepath.Join(dir, arm64eCache), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := cacheFiles(dir)
+	if err != nil || !slices.Equal(files, []string{filepath.Join(dir, arm64eCache)}) {
+		t.Fatalf("mixed cache families: %v, %v", files, err)
+	}
+	selectCodePatches(files[0])
+	if len(activePatches) != len(codePatches) {
+		t.Fatal("phone patches not restored")
+	}
+}
