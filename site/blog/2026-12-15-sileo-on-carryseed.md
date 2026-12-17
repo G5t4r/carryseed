@@ -94,9 +94,8 @@ data alone. To start over completely, **Reset iOS…** in Settings erases all of
 
 ## Limits
 
-Only rootless packages are supported here; rootful ones are not. (Since 0.5, RootHide packages are a second choice: see [Carryseed 0.5](/blog/roothide-on-carryseed).) Carryseed adds no way to
-hide tweaks from apps that look for them, and its default sources are open ones. Tweaks that need
-hardware Carryseed does not have (cellular, Face ID) do not work.
+Only rootless packages are supported here; rootful ones are not. (Since 0.5, RootHide packages are a second choice: see [Carryseed 0.5](/blog/roothide-on-carryseed).) The default sources are open
+ones. Tweaks that need hardware Carryseed does not have (cellular, Face ID) do not work.
 
 The full guide is [Packages and tweaks](/docs/packages/), and the 0.4.0 release is
 [on GitHub](https://github.com/everettjf/carryseed/releases/tag/v0.4.0).

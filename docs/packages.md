@@ -149,7 +149,6 @@ jailbreak parts.
 ## Limits
 
 - Rootless and RootHide packages are supported, one kind at a time. Rootful packages are not.
-- Carryseed has no feature to hide tweaks or the packages from apps that look for them.
 - The default sources are open ones. Add any others yourself.
 - iOS is not a phone here: tweaks that need hardware Carryseed does not have (cellular, Face ID,
   the Secure Enclave) do not work.
