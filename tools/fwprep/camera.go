@@ -120,7 +120,7 @@ func cameraCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	profile, err := configureCameraProfile(source, lenses)
+	profile, err := configureCameraProfileIn(source, lenses, filepath.Dir(path))
 	if err != nil {
 		return err
 	}
@@ -159,12 +159,44 @@ func cameraCmd(args []string) error {
 	return publishCameraServices(filepath.Join(root, registryDir, registryFile))
 }
 
+// A folding phone's profile (V68) has no "Front Camera": each screen has cameras of its own,
+// and the device above the outer screen, the one that runs here, is this one. Its entry holds
+// only the name of a file beside the profile (deviceInfoBase) that has the rest.
+const outerFrontCamera = "Outer Wide Camera"
+
 func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte, error) {
+	return configureCameraProfileIn(source, lenses, "")
+}
+
+// configureCameraProfileIn is configureCameraProfile for a profile in dir, where the files its
+// devices name are ("" for none).
+func configureCameraProfileIn(source []byte, lenses map[string]cameraLens, dir string) ([]byte, error) {
 	var profile map[string]any
 	if _, err := plist.Unmarshal(source, &profile); err != nil {
 		return nil, err
 	}
 	devices, _ := profile["AVCaptureDevices"].([]any)
+	for _, entry := range devices {
+		device, _ := entry.(map[string]any)
+		base, _ := device["deviceInfoBase"].(string)
+		if device["uniqueName"] != outerFrontCamera || base == "" || dir == "" || base != filepath.Base(base) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, base))
+		if err != nil {
+			return nil, err
+		}
+		var rest map[string]any
+		if _, err := plist.Unmarshal(data, &rest); err != nil {
+			return nil, fmt.Errorf("%s: %v", base, err)
+		}
+		for key, value := range rest {
+			if _, own := device[key]; !own {
+				device[key] = value
+			}
+		}
+		delete(device, "deviceInfoBase")
+	}
 	var active []any
 	seen := map[string]bool{}
 	// The back camera's preset names, which the ultra wide device takes where it has none.
@@ -184,13 +216,15 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		device, _ := entry.(map[string]any)
 		unique, _ := device["uniqueName"].(string)
 		name := profileLensName(unique)
-		if unique == padFrontCamera && !hasFront {
+		if (unique == padFrontCamera || unique == outerFrontCamera) && !hasFront && !seen["Front Camera"] {
 			// Presented as the phone's front camera: under its own name, with the phone's port
 			// type, iPadOS never opened it. Its distortion correction is the Apple ISP's.
 			name = "Front Camera"
 			device["uniqueName"] = name
 			delete(device, "geometricDistortionCorrection")
 			delete(device, "GeometricDistortionCorrectionExpandsImageDimensions")
+			delete(device, "geometricDistortionCorrectionForSmartCropEnabled")
+			delete(device, "cameraSensorOrientationCompensationDegreesCWByPortType")
 		}
 		lens, ok := lenses[name]
 		if !ok || seen[name] {
