@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	apfs "github.com/blacktop/go-apfs"
@@ -42,6 +43,7 @@ type firmwareSet struct {
 	appCryptexSize  uint64
 	deviceTree      string
 	deviceTreeSize  uint64
+	exclave         ipswMember // Ap,ExclaveOS in the IPSW BuildManifest, when present
 }
 
 const (
@@ -52,20 +54,23 @@ const (
 
 // The firmwares install knows, by device. Device.java lists the same IPSW members.
 var firmwares = map[string]firmwareSet{
-	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, "", 0, deviceTree, deviceTreeSize},
+	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, "", 0, deviceTree, deviceTreeSize, ipswMember{}},
 	// iPhone Duo (V68AP), iOS 27.2.1 (24B91034).
-	duoDevice:  {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522},
-	"Watch7,1": {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613},
+	duoDevice:  {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}},
+	"Watch7,1": {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}},
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
-	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208},
+	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, ipswMember{}},
 	// iPad mini (6th generation), Wi-Fi: iPadOS 27.2.1 (24B156), laid out as the phone's.
-	"iPad14,1": {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079},
+	"iPad14,1": {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079, ipswMember{}},
 }
 
 // members are what install reads of the firmware's IPSW, the device tree first; the
 // large AEA images are read in place, so they must be stored, not compressed.
 func (f firmwareSet) members() []ipswMember {
 	m := []ipswMember{{deviceTreeDir + f.deviceTree, f.deviceTreeSize, false}}
+	if f.exclave.name != "" {
+		m = append(m, f.exclave)
+	}
 	if f.appCryptexImage != "" {
 		m = append(m, ipswMember{f.appCryptexImage, f.appCryptexSize, false})
 	}
@@ -131,10 +136,11 @@ func install(args []string) error {
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
 	local := fl.Bool("local-ipsw", false, "read a seekable IPSW on stdin or a passed descriptor")
 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
+	exclaveOnly := fl.Bool("exclave-only", false, "add the ExclaveOS cryptex to an existing root")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	fl.Parse(args)
-	if *firmware == "" || *root == "" || *ikernel == "" {
+	if *firmware == "" || *root == "" || (!*exclaveOnly && *ikernel == "") {
 		usage()
 	}
 	fw, ok := firmwares[*device]
@@ -160,15 +166,17 @@ func install(args []string) error {
 		if err != nil {
 			return err
 		}
-		tree, err := archive.tree()
-		if err != nil {
-			return err
+		if !*exclaveOnly {
+			tree, err := archive.tree()
+			if err != nil {
+				return err
+			}
+			// Keep the tiny device tree separate; large AEA members are never copied.
+			if err := os.WriteFile(img(fw.deviceTree)+".local", tree, 0600); err != nil {
+				return err
+			}
+			defer os.Remove(img(fw.deviceTree) + ".local")
 		}
-		// Keep the tiny device tree separate; large AEA members are never copied.
-		if err := os.WriteFile(img(fw.deviceTree)+".local", tree, 0600); err != nil {
-			return err
-		}
-		defer os.Remove(img(fw.deviceTree) + ".local")
 		open = func(name string) (*image, error) {
 			if !archive.isStored(name) {
 				tmp := img(name) + ".local"
@@ -185,6 +193,19 @@ func install(args []string) error {
 			}
 			return openImageSource(img(name), r, size)
 		}
+	}
+	if *exclaveOnly {
+		if fw.exclave.name == "" {
+			return fmt.Errorf("no ExclaveOS image for %s", *device)
+		}
+		if err := installExclave(*root, fw.exclave.name, open); err != nil {
+			return err
+		}
+		if !*keep && !*local {
+			os.Remove(img(fw.exclave.name))
+			os.Remove(img(fw.exclave.name) + ".key")
+		}
+		return nil
 	}
 	if err := os.RemoveAll(*root); err != nil {
 		return err
@@ -277,6 +298,13 @@ func install(args []string) error {
 		}
 	}
 
+	if fw.exclave.name != "" {
+		step("exclave")
+		if err := installExclave(*root, fw.exclave.name, open); err != nil {
+			return err
+		}
+	}
+
 	step("cache")
 	if err := patchCache(cacheDir); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
@@ -309,7 +337,7 @@ func install(args []string) error {
 		}
 	}
 	if !*keep && !*local {
-		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage} {
+		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage, fw.exclave.name} {
 			if name == "" {
 				continue
 			}
@@ -319,6 +347,47 @@ func install(args []string) error {
 	}
 	step("done")
 	return nil
+}
+
+// SILManager builds its indicator manifest from the ExclaveOS cryptex. Publish
+// the volume only after extraction finishes so an interrupted upgrade can retry.
+func installExclave(root, name string, open func(string) (*image, error)) error {
+	return stageExclave(root, func(stage string) error {
+		im, err := open(name)
+		if err != nil {
+			return err
+		}
+		defer im.Close()
+		return extract(im, "", stage, extractOptions{}, progressBytes)
+	})
+}
+
+func stageExclave(root string, unpack func(string) error) error {
+	dest := filepath.Join(root, "private/preboot/Cryptexes/ExclaveOS")
+	if info, err := os.Stat(filepath.Join(dest, "System/ExclaveKit")); err == nil && info.IsDir() {
+		return nil
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	parent := filepath.Dir(dest)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(parent, ".exclave-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	stage := filepath.Join(tmp, "ExclaveOS")
+	if err := unpack(stage); err != nil {
+		return fmt.Errorf("ExclaveOS: %w", err)
+	}
+	if info, err := os.Stat(filepath.Join(stage, "System/ExclaveKit")); err != nil || !info.IsDir() {
+		return fmt.Errorf("ExclaveOS image is missing System/ExclaveKit")
+	}
+	// Unlike os.Rename, rename(2) accepts an empty mount point but still
+	// refuses to replace a populated directory.
+	return syscall.Rename(stage, dest)
 }
 
 func progressBytes(files, bytes int64) { fmt.Printf("progress %d %d\n", bytes, files) }

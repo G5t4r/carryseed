@@ -42,6 +42,7 @@ DEVICES = {
         ),
         "members": {
             "Firmware/all_flash/DeviceTree.v68ap.im4p": 74466,
+            "141-27521-110.dmg.aea": 553648128,
             "141-28400-104.dmg.aea": 2415919104,
             "141-28898-100.dmg.aea": 9529458688,
         },
@@ -304,12 +305,18 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Fetch iDroid IPSW firmware members via HTTP Range.")
     ap.add_argument("--device", default="iPhone14,7", choices=sorted(DEVICES))
     ap.add_argument("--out", required=True, help="Destination directory for firmware files")
+    ap.add_argument("--member", help="Fetch just this member for an existing root")
     args = ap.parse_args()
 
     dev = DEVICES[args.device]
     os.makedirs(args.out, exist_ok=True)
     print(f"[fetch] planning firmware download for {dev['name']}...", flush=True)
-    plan = parse_zip_plan(dev["url"], dev["members"])
+    members = dev["members"]
+    if args.member:
+        if args.member not in members:
+            ap.error(f"unknown member for {args.device}: {args.member}")
+        members = {args.member: members[args.member]}
+    plan = parse_zip_plan(dev["url"], members)
     total = sum(m["csize"] for m in plan)
     completed = 0
     next_update = 0.0

@@ -218,3 +218,60 @@ func TestExtractFailedWriteDoesNotLink(t *testing.T) {
 		t.Fatalf("linked an incomplete file: %v", err)
 	}
 }
+
+func TestExclaveInstall(t *testing.T) {
+	member := ipswMember{"141-27521-110.dmg.aea", 553648128, true}
+	if !slices.Contains(firmwares[duoDevice].members(), member) {
+		t.Fatal("missing Duo Ap,ExclaveOS member")
+	}
+	if got := firmwares[phoneDevice].members(); len(got) != 3 || slices.Contains(got, member) {
+		t.Fatalf("unexpected phone members: %v", got)
+	}
+
+	root := t.TempDir()
+	dest := filepath.Join(root, "private/preboot/Cryptexes/ExclaveOS")
+	if err := os.MkdirAll(dest, 0755); err != nil {
+		t.Fatal(err)
+	}
+	unpack := func(stage string) error {
+		return os.MkdirAll(filepath.Join(stage, "System/ExclaveKit"), 0755)
+	}
+	if err := stageExclave(root, func(stage string) error {
+		if err := unpack(stage); err != nil {
+			return err
+		}
+		return io.ErrUnexpectedEOF
+	}); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("interrupted extraction: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "System")); !os.IsNotExist(err) {
+		t.Fatal("partial volume published")
+	}
+	if err := stageExclave(root, unpack); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "System/ExclaveKit")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageExclave(root, func(string) error { return errors.New("unexpected reinstall") }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExclaveRepairPreservesRoot(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "private/var/.data-volume")
+	if err := os.MkdirAll(filepath.Dir(data), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(data, []byte("installed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := install([]string{"-device", duoDevice, "-root", root, "-firmware", t.TempDir(), "-exclave-only"})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing image: %v", err)
+	}
+	if got, err := os.ReadFile(data); err != nil || string(got) != "installed" {
+		t.Fatalf("existing data changed: %v", err)
+	}
+}

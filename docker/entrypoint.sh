@@ -70,6 +70,21 @@ if [ "$FIRST_RUN" = true ]; then
     setup_stage prepare
     fwprep install -firmware "$FW_DIR" -root "$ROOT_DIR" -ikernel /usr/local/bin/ikernel -device "$DEVICE" "${KEEP_FLAG[@]}"
   fi
+elif [ "$DEVICE" = "iPhone19,4" ] && [ ! -d "$ROOT_DIR/private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit" ]; then
+  # Earlier Duo installs omitted the ExclaveOS volume containing SILManager's manifests.
+  # Only this firmware has an Ap,ExclaveOS member in our install table.
+  LOCAL_IPSW="$(find "$FW_DIR" -maxdepth 1 -name '*.ipsw' | head -n 1 || true)"
+  repair=(fwprep install -exclave-only -firmware "$FW_DIR" -root "$ROOT_DIR" -device "$DEVICE")
+  if [ -n "$LOCAL_IPSW" ]; then
+    "${repair[@]}" -local-ipsw < "$LOCAL_IPSW"
+  else
+    exclave=141-27521-110.dmg.aea
+    if [ ! -f "$FW_DIR/$exclave" ]; then
+      python3 /opt/idroid/docker/fetch-firmware.py --device "$DEVICE" --out "$FW_DIR" --member "$exclave"
+    fi
+    if [ "${IDROID_KEEP_FIRMWARE:-0}" = "1" ]; then repair+=(-keep); fi
+    "${repair[@]}"
+  fi
 fi
 
 # Refresh existing iOS cryptexes too. Already applied code patches are skipped.
