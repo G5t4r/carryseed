@@ -98,7 +98,7 @@ class MCP(unittest.TestCase):
         self.assertEqual(sorted(listed), ["tools"])
         names = [tool["name"] for tool in listed["tools"]]
         self.assertEqual(names, ["devices", "screen", "tap", "press", "swipe", "drag", "type", "key", "open",
-                                 "rotate", "apps", "wait"])
+                                 "rotate", "start", "stop", "install", "apps", "wait"])
         for tool in listed["tools"]:
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(set(tool["inputSchema"]["required"]) <= set(tool["inputSchema"]["properties"]))

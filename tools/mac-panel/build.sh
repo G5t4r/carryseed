@@ -26,6 +26,9 @@ cp "$source_dir/Info.plist" "$app/Info.plist"
 # which the binary just built must be able to read (Models.swift).
 mkdir -p "$app/Resources"
 cp "$repo_dir/tools/fwprep/devices.json" "$app/Resources/devices.json"
+# The skill for coding agents, which `carryseed skill` prints and installs.
+mkdir -p "$app/Resources/skills/carryseed"
+cp "$repo_dir/skills/carryseed/SKILL.md" "$app/Resources/skills/carryseed/SKILL.md"
 "$output_dir/mac-panel" --check-models "$app/Resources/devices.json" >/dev/null
 # The icon, from icon.svg.
 icon="$app/Resources/Carryseed.icns"

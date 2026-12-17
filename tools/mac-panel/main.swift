@@ -3624,6 +3624,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         return controller.turnDevice(to: turn)
     }
 
+    func controlStart(_ id: String) -> String? {
+        guard !quitting, let device = store?.devices.first(where: { $0.id == id }) else { return "There is no such device." }
+        if let why = device.model.unavailable { return why }
+        guard device.installed else { return "\(device.name) is not set up yet: finish its setup in Carryseed." }
+        open(device, start: true)
+        return nil
+    }
+
+    // (The window stays, at its Start page: with one device, closing it would quit the app,
+    // and the agent could not start the device again.)
+    func controlStop(_ id: String) -> Bool {
+        guard let controller = controllers[id], !controller.closing, controller.vm.active else { return false }
+        controller.vm.stop { _ in }
+        return true
+    }
+
     private func open(_ device: Device, start: Bool) {
         guard !quitting else { return }
         let controller = controllers[device.id] ?? DeviceController(device: device, app: self)

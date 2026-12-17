@@ -6,6 +6,7 @@
 //
 //   carryseed mcp                 an MCP server on stdin and stdout, for agents
 //   carryseed OP [KEY=VALUE...]   one request, its answer printed as JSON (carryseed help)
+//   carryseed skill [install]     the skill that teaches a coding agent the command
 //
 // The MCP server speaks JSON-RPC, a message a line, and offers tools only. It answers clients
 // of both of the protocol's eras: those that open with `initialize` (2025-11-25 and before),
@@ -14,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.7.0"
+let serverVersion = "0.7.1"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -106,11 +107,11 @@ let tools: [[String: Any]] = [
          "The iPhones, iPads and Apple Watches in Carryseed (iOS running on this Mac), and which are running. Also says whether actions are allowed.",
          readOnly: true),
     tool("screen", "Look at the screen",
-         "A picture of a running device's screen, its frame number, its size in pixels, and the text on it with each piece's center (x, y) and size (w, h). Every coordinate the other tools take is a pixel of this picture. Icons without a label are not in the text: find those in the picture.",
+         "A picture of a running device's screen, its frame number, its size in pixels, the app in front (`app`, its bundle identifier; empty on the Home or Lock Screen), and the text on it with each piece's center (x, y) and size (w, h). Every coordinate the other tools take is a pixel of this picture. Icons without a label are not in the text: find those in the picture.",
          ["image": ["type": "boolean", "description": "Include the picture (default true). false: only the text, which is smaller."] as [String: Any],
           "text": ["type": "boolean", "description": "Include the text (default true)."] as [String: Any]],
          readOnly: true),
-    tool("tap", "Tap", "Tap a point of the screen, or a piece of text on it. Answers once the screen stands still, with the new frame number and whether anything changed. On the Home Screen tap an app's icon, not the name under it (or use `open`).", point),
+    tool("tap", "Tap", "Tap a point of the screen, or a piece of text on it. Answers once the screen stands still, with the new frame number and whether anything changed. To start an app, `open` is surer than tapping its icon.", point),
     tool("press", "Touch and hold", "Touch and hold a point (a long press), for context menus and for making Home Screen icons jiggle.",
          point.merging(["duration": ["type": "number", "description": "Seconds, 0.3 to 10 (default 0.8)."] as [String: Any]]) { a, _ in a }),
     tool("swipe", "Swipe", "A finger moved from (x, y) to (x1, y1): scrolls (swipe up to move down a page), turns pages, pulls down sheets. From the very bottom edge upward goes to the Home Screen on devices without a Home button; from the top right corner downward opens Control Center.",
@@ -132,6 +133,11 @@ let tools: [[String: Any]] = [
          ["bundle": ["type": "string", "description": "The app's bundle identifier."] as [String: Any]], required: ["bundle"]),
     tool("rotate", "Turn the device", "Turn the device to portrait, or a quarter turn to the left or right (landscape), as a person turns a phone: for an app that shows sideways. The screen's width and height change, and so do coordinates: look again with `screen`. Apple Watch does not turn.",
          ["to": ["type": "string", "enum": ["portrait", "left", "right"]] as [String: Any]], required: ["to"]),
+    tool("start", "Start a device", "Start a device that is stopped (`devices` lists them) and wait until iOS shows its Lock or Home Screen, which takes about a minute. Then look with `screen`.",
+         ["timeout": ["type": "number", "description": "Seconds to wait, up to 900 (default 300)."] as [String: Any]]),
+    tool("stop", "Shut a device down", "Shut a running device down. What is on it is kept; `start` starts it again."),
+    tool("install", "Install an app", "Install an .ipa file of this Mac on a running iPhone or iPad, and answer with the app's bundle identifier for `open`. Apps from the App Store, which are encrypted, do not run.",
+         ["file": ["type": "string", "description": "The .ipa file's path on this Mac."] as [String: Any]], required: ["file"]),
     tool("apps", "List apps", "The apps on a running device: name, bundle identifier, and whether it is iOS's own or installed.", readOnly: true),
     tool("wait", "Wait for text", "Wait until a piece of text is on the screen (or, with gone, no longer on it), then answer with the frame number and where the text is. Fails after the timeout.",
          ["text": ["type": "string", "description": "The text to wait for."] as [String: Any],
@@ -251,12 +257,71 @@ func serveMCP() {
     }
 }
 
+// MARK: The skill
+
+/// The skill (skills/carryseed/SKILL.md of the repository), which the app carries in its
+/// Resources so that it is the one written for this version of the command.
+func skill(_ arguments: [String]) -> Never {
+    func fail(_ message: String) -> Never {
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+        exit(1)
+    }
+    let program = URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]).resolvingSymlinksInPath()
+    let source = program.deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Resources/skills/carryseed/SKILL.md")
+    guard let text = try? Data(contentsOf: source) else { fail("This copy of Carryseed has no skill (\(source.path)).") }
+    guard let verb = arguments.first else {
+        FileHandle.standardOutput.write(text)
+        exit(0)
+    }
+    guard verb == "install" else { usage() }
+    let home = URL(fileURLWithPath: NSHomeDirectory())
+    // Where each agent looks for a person's own skills: a folder of its own in the home folder.
+    let agents = ["claude": ".claude", "codex": ".codex", "cursor": ".cursor", "gemini": ".gemini", "agents": ".agents"]
+    var folders: [URL] = []
+    for argument in arguments.dropFirst() {
+        guard let equals = argument.firstIndex(of: "=") else { usage() }
+        let key = String(argument[..<equals]), value = String(argument[argument.index(after: equals)...])
+        switch key {
+        case "dir": folders.append(URL(fileURLWithPath: (value as NSString).expandingTildeInPath))
+        case "for":
+            guard let folder = agents[value] else { fail("`for` is one of \(agents.keys.sorted().joined(separator: ", ")); or give dir=FOLDER.") }
+            folders.append(home.appendingPathComponent(folder).appendingPathComponent("skills"))
+        default: usage()
+        }
+    }
+    if folders.isEmpty {
+        folders = agents.values.sorted().map { home.appendingPathComponent($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .map { $0.appendingPathComponent("skills") }
+        if folders.isEmpty { folders = [home.appendingPathComponent(".agents/skills")] }
+    }
+    var failed = false
+    for folder in folders {
+        let file = folder.appendingPathComponent("carryseed/SKILL.md")
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, options: .atomic)
+            print("Installed \(file.path)")
+        } catch {
+            FileHandle.standardError.write(Data("Cannot write \(file.path): \(error.localizedDescription)\n".utf8))
+            failed = true
+        }
+    }
+    if !failed { print("Start a new session of the agent for it to find the skill, or read the file now and follow it.") }
+    exit(failed ? 1 : 0)
+}
+
 // MARK: The command line
 
 func usage() -> Never {
     print("""
     carryseed mcp                  An MCP server on stdin and stdout, for agents.
     carryseed OP [KEY=VALUE...]    One request to a device in Carryseed; the answer is JSON.
+    carryseed skill                Print the skill that teaches a coding agent this command.
+    carryseed skill install [for=claude|codex|cursor|gemini|agents] [dir=FOLDER]
+                                   Save it where the agent finds its skills. Without `for`:
+                                   for each agent this Mac has, else in ~/.agents/skills.
 
     Looking (needs "Let agents see devices' screens" in Carryseed's Settings > Agents):
       devices
@@ -272,6 +337,9 @@ func usage() -> Never {
       key name=home|lock|volume_up|volume_down|return|escape|delete|tab|space|left|right|up|down|next_keyboard
       rotate to=portrait|left|right
       open bundle=BUNDLE
+      start [device=NAME] [timeout=SECONDS]     start a stopped device, wait for its Home Screen
+      stop [device=NAME]                        shut a device down
+      install file=APP.ipa                      install an app on a running iPhone or iPad
     Every one takes device=ID or NAME where several devices are running. Coordinates are
     pixels of the picture `screen` gives.
     """)
@@ -289,10 +357,11 @@ if command == "--version" || command == "version" {
     print(serverVersion)
     exit(0)
 }
+if command == "skill" { skill(Array(arguments.dropFirst())) }
 var request: [String: Any] = ["op": command]
 var out: String?
 // Values that are text whatever they look like.
-let textual: Set<String> = ["text", "device", "bundle", "name", "to"]
+let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file"]
 for argument in arguments.dropFirst() {
     guard let equals = argument.firstIndex(of: "=") else { usage() }
     let key = String(argument[..<equals]), value = String(argument[argument.index(after: equals)...])

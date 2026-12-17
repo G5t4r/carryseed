@@ -80,6 +80,14 @@ of its own to each device (`kernel/hostlink.h`) and asks for pictures only while
 `cli/main.swift` is the `carryseed` command in `Contents/MacOS`: `carryseed mcp` is an MCP
 server on stdin and stdout that passes tool calls to the socket, and `carryseed OP KEY=VALUE…`
 sends one request. `cli/test_mcp.py` checks the server against a stand-in for the app.
+`carryseed skill` prints the skill for coding agents (`skills/carryseed/SKILL.md`, which
+`build.sh` copies into the app's Resources) and `carryseed skill install` saves it into the
+agents' skills folders. `tests/agent/run.py` measures how often an agent with the skill gets a
+set of tasks done on a running device (by hand: it spends the agent's model).
+
+What the service asks of iOS itself goes through the web panel to `idroid-installd`
+(`guest/installer`): `/api/front` (the app in front), `/api/ready` (the Home Screen is up) and
+`/api/paste` (text for the pasteboard).
 `CARRYSEED_AGENT=see` or `=control` turns the service on for one run, whatever Settings says
 (scripts and tests).
 

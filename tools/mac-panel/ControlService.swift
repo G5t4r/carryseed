@@ -41,6 +41,10 @@ protocol ControlHost: AnyObject {
     func controlDevices() -> [ControlDevice]
     /// Turns a device: 0 portrait, 1 a quarter left, -1 a quarter right. false: it does not turn.
     func controlTurn(_ id: String, to turn: Int) -> Bool
+    /// Opens a device's window and starts it. nil: it is starting; else why it cannot.
+    func controlStart(_ id: String) -> String?
+    /// Shuts a device down; its window stays. false: it was not running.
+    func controlStop(_ id: String) -> Bool
 }
 
 private let frameWord: UInt32 = 0x42464449     // IDFB
@@ -376,6 +380,7 @@ final class ControlService: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: Int32 = -1
     private var links: [String: ControlLink] = [:]
+    private var frontSilent: [String: Double] = [:]  // devices that did not say their front app, and when
     private var texts: [String: (frame: Int, turn: Int, items: [TextItem])] = [:]
     private let acting = NSLock()  // one action at a time, across agents
     private var failure: String?
@@ -568,7 +573,7 @@ final class ControlService: @unchecked Sendable {
         let running = all.filter { $0.panelPort != nil }
         if let front = running.first(where: { $0.front }) { return front }
         guard let only = running.first else {
-            throw ControlError(message: "No device is running. Start one in Carryseed; `devices` lists them.")
+            throw ControlError(message: "No device is running: `start` one (`devices` lists them).")
         }
         guard running.count == 1 else {
             throw ControlError(message: "Several devices are running: say which with \"device\" (`devices` lists them).")
@@ -578,7 +583,7 @@ final class ControlService: @unchecked Sendable {
 
     private func link(_ device: ControlDevice) throws -> ControlLink {
         guard let port = device.panelPort else {
-            throw ControlError(message: "\(device.name) is not running (\(device.state)). Start it in Carryseed.")
+            throw ControlError(message: "\(device.name) is not running (\(device.state)): `start` it.")
         }
         lock.lock()
         defer { lock.unlock() }
@@ -609,18 +614,140 @@ final class ControlService: @unchecked Sendable {
         case "screen": return try screen(request)
         case "apps": return try apps(request)
         case "wait": return try wait(request)
-        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate":
+        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "start", "stop", "install":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
             acting.lock()
             defer { acting.unlock() }
-            let answer = try act(op, request)
+            let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
             log(op, request, answer)
             return answer
         default:
             throw ControlError(message: "Unknown op \"\(op)\".")
         }
+    }
+
+    // MARK: Devices and their apps
+
+    private func manage(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
+        func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
+        func now(_ id: String) -> ControlDevice? { devices().first { $0.id == id } }
+        switch op {
+        case "start":
+            // Which: the one named, else the only device there is.
+            let all = devices()
+            let device: ControlDevice
+            if let wanted = request["device"] as? String, !wanted.isEmpty { device = try self.device(request) }
+            else if all.count == 1 { device = all[0] }
+            else { throw ControlError(message: all.isEmpty ? "There is no device: make one in Carryseed." : "`start` needs \"device\" (`devices` lists them).") }
+            if device.panelPort == nil {
+                let problem: String? = DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { host.map { $0.controlStart(device.id) } ?? "Carryseed is not ready." }
+                }
+                if let problem { throw ControlError(message: problem) }
+            }
+            // Started is: iOS shows its Home or Lock Screen (SpringBoard is up).
+            let limit = min(900, max(10, number(request, "timeout") ?? 300))
+            let deadline = uptime() + limit
+            var seen = false
+            while uptime() < deadline {
+                guard let d = now(device.id) else { break }
+                if d.state != "Stopped" { seen = true } else if seen || uptime() > deadline - limit + 5 {
+                    throw ControlError(message: "\(device.name) stopped while starting. Its window in Carryseed says why.")
+                }
+                // (An Apple Watch has no helper to say so: there, that it shows a picture.)
+                if d.web != nil, (try? fetch(d, d.family == "watch" ? "api/setup" : "api/ready"))?["ready"] as? Bool == true,
+                   (try? frame(d)) != nil {
+                    return ["device": d.id, "name": d.name, "state": d.state, "running": true]
+                }
+                Thread.sleep(forTimeInterval: 1)
+            }
+            throw ControlError(message: "\(device.name) is not up after \(Int(limit)) seconds (\(now(device.id)?.state ?? "gone")). It may still be starting: try `devices`, then `screen`.")
+        case "stop":
+            let device = try device(request)
+            guard DispatchQueue.main.sync(execute: { MainActor.assumeIsolated { host?.controlStop(device.id) ?? false } }) else {
+                throw ControlError(message: "\(device.name) is not running.")
+            }
+            lock.lock()
+            links.removeValue(forKey: device.id)?.close()
+            lock.unlock()
+            let deadline = uptime() + 120
+            while uptime() < deadline {
+                if now(device.id)?.state ?? "Stopped" == "Stopped" { return ["device": device.id, "name": device.name, "state": "Stopped", "running": false] }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            throw ControlError(message: "\(device.name) is still shutting down.")
+        default:
+            return try install(request)
+        }
+    }
+
+    /// Installs an .ipa file of this Mac on a running device, as dropping it on the window does.
+    private func install(_ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        guard let path = request["file"] as? String, !path.isEmpty else { throw ControlError(message: "`install` needs \"file\": the path of an .ipa file.") }
+        let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        guard file.pathExtension.lowercased() == "ipa" else { throw ControlError(message: "`install` takes an .ipa file.") }
+        guard FileManager.default.isReadableFile(atPath: file.path) else { throw ControlError(message: "Cannot read \(file.path).") }
+        guard device.family != "watch" else { throw ControlError(message: "Apps cannot be installed on Apple Watch.") }
+        guard let base = device.web else { throw ControlError(message: "\(device.name) is not running: `start` it first.") }
+        let url = base.appendingPathComponent("api/install")
+        var upload = URLRequest(url: url, timeoutInterval: 300)
+        upload.httpMethod = "POST"
+        upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        final class Box: @unchecked Sendable { var data: Data?; var status = 0 }
+        func send(_ task: (Box, DispatchSemaphore) -> URLSessionTask) -> (Int, [String: Any]) {
+            let box = Box(), done = DispatchSemaphore(value: 0)
+            task(box, done).resume()
+            done.wait()
+            return (box.status, (box.data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:])
+        }
+        let (status, job) = send { box, done in
+            URLSession.shared.uploadTask(with: upload, fromFile: file) { data, response, _ in
+                box.data = data
+                box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                done.signal()
+            }
+        }
+        guard status == 200, let entry = job["entry"] as? String else {
+            throw ControlError(message: job["error"] as? String ?? (status == 0 ? "\(device.name) does not answer." : "The device refused the file (\(status))."))
+        }
+        let app = job["app"] as? String ?? file.deletingPathExtension().lastPathComponent
+        let deadline = ProcessInfo.processInfo.systemUptime + 120
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            let (status, receipt) = send { box, done in
+                URLSession.shared.dataTask(with: URLRequest(url: url.appendingPathComponent(entry), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)) { data, response, _ in
+                    box.data = data
+                    box.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    done.signal()
+                }
+            }
+            guard status == 200 else { throw ControlError(message: "Cannot read how the installation of \(app) goes.") }
+            let state = receipt["state"] as? String ?? "", detail = receipt["detail"] as? String ?? ""
+            if receipt["done"] as? Bool == true {
+                guard state == "installed" else { throw ControlError(message: "\(app): \(state)" + (detail.isEmpty ? "" : " (\(detail))")) }
+                var answer: [String: Any] = ["device": device.id, "app": app, "state": state]
+                if let bundle = job["bundle"] as? String { answer["bundle"] = bundle }
+                return answer
+            }
+            Thread.sleep(forTimeInterval: 1)
+        }
+        throw ControlError(message: "\(app) was not installed within two minutes.")
+    }
+
+    /// The bundle identifier of the app in front ("" on the Home or Lock Screen); nil where the
+    /// device does not tell (an Apple Watch, iOS still starting).
+    private func frontApp(_ device: ControlDevice) -> String? {
+        lock.lock()
+        let silent = frontSilent[device.id].map { ProcessInfo.processInfo.systemUptime - $0 < 30 } ?? false
+        lock.unlock()
+        guard !silent, device.family != "watch" else { return nil }
+        if let bundle = (try? fetch(device, "api/front"))?["bundle"] as? String { return bundle }
+        lock.lock()
+        frontSilent[device.id] = ProcessInfo.processInfo.systemUptime
+        lock.unlock()
+        return nil
     }
 
     // MARK: Seeing
@@ -652,7 +779,11 @@ final class ControlService: @unchecked Sendable {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
+        // Each line's language is detected; the list says which to prefer, and with Chinese
+        // first a line that mixes Chinese and Latin text is read whole (measured: without the
+        // list such a line's Chinese came out as symbols; English pages read the same).
         request.automaticallyDetectsLanguage = true
+        request.recognitionLanguages = ["zh-Hans", "zh-Hant", "ja-JP", "ko-KR", "en-US"]
         guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return [] }
         return (request.results ?? []).compactMap { observation in
             guard let best = observation.topCandidates(1).first else { return nil }
@@ -694,6 +825,7 @@ final class ControlService: @unchecked Sendable {
         var answer: [String: Any] = ["device": device.id, "name": device.name, "frame": frame.id,
                                      "width": size.width, "height": size.height]
         if try link(device).dark { answer["dark"] = true }
+        if let app = frontApp(device) { answer["app"] = app }
         if request["text"] as? Bool ?? true { answer["texts"] = describe(text(device, frame), size) }
         if request["image"] as? Bool ?? true {
             guard let picture = Self.turned(frame.image, turn: device.turn, scale: size.scale),
@@ -849,6 +981,7 @@ final class ControlService: @unchecked Sendable {
 
         // Where an action that points at the screen points, and that the screen there is still
         // what the agent decided on.
+        var aimed: TextItem?
         func target() throws -> CGPoint {
             var x = number(request, "x"), y = number(request, "y")
             if let wanted = request["text"] as? String, !wanted.isEmpty, op != "type" {
@@ -864,6 +997,7 @@ final class ControlService: @unchecked Sendable {
                 guard found.indices.contains(index) else { throw ControlError(message: "No match \(index) for \"\(wanted)\".") }
                 x = found[index].box.midX * Double(size.width)
                 y = found[index].box.midY * Double(size.height)
+                aimed = found[index]
                 answer["x"] = Int(x!.rounded())
                 answer["y"] = Int(y!.rounded())
             }
@@ -953,7 +1087,20 @@ final class ControlService: @unchecked Sendable {
             throw ControlError(message: "Unknown op \"\(op)\".")
         }
 
-        let (after, still) = link.settle(since: watching, first: op == "open" ? 3 : 1.2)
+        var (after, still) = link.settle(since: watching, first: op == "open" ? 3 : 1.2)
+        // On the Home Screen the name under an icon does not take a tap; the icon above it does.
+        if op == "tap", let aimed, !(after.map { differ(before, $0) } ?? false), frontApp(device) == "" {
+            let above = (aimed.box.midY - 3.2 * aimed.box.height) * Double(size.height)
+            if above > 0, let p = try? panelPoint(aimed.box.midX * Double(size.width), above, size, turn: device.turn) {
+                let watching = link.watch()
+                try touch(link, 0, p)
+                Thread.sleep(forTimeInterval: 0.07)
+                try touch(link, 2, p)
+                (after, still) = link.settle(since: watching)
+                answer["y"] = Int(above.rounded())
+                answer["note"] = "The text did not take the tap, so the icon above it was tapped."
+            }
+        }
         if op == "rotate", let after {
             // The picture has another shape now, and so have its coordinates.
             let turn = devices().first { $0.id == device.id }?.turn ?? device.turn
@@ -972,7 +1119,8 @@ final class ControlService: @unchecked Sendable {
         var said = request
         said["op"] = nil
         if op == "type", let text = said["text"] as? String { said["text"] = "(\(text.count) characters)" }
-        let line = "\(ISO8601DateFormatter().string(from: Date())) \(op) \(said) -> frame \(answer["frame"] ?? "?")\n"
+        let result = answer["frame"].map { "frame \($0)" } ?? "\(answer["state"] ?? "done")"
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(op) \(said) -> \(result)\n"
         let file = URL.homeDirectory.appendingPathComponent("Library/Logs/Carryseed/agent.log")
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let handle = try? FileHandle(forWritingTo: file) {
