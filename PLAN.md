@@ -701,6 +701,13 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] iPad：地图在前台时设备不收任何输入。**不是 bug**（2026-12-17 查清）：是地图的定位权限询问挡在前面。系统弹窗在时 Home 键和底边上滑都不起作用，iPhone（Duo）上一样（没有和真机对比过）；点弹窗上的按钮（如 Don't Allow）后一切恢复。当时点的位置没落在按钮上。skill 里补了一条：按 Home 没反应先读屏，有系统询问就先回答。
 - [x] iPhone Duo：主屏的图标、翻页、锁屏上滑和系统弹的权限询问不收触摸（App 内和小组件正常）。**不是回归**：0.6.6 同样如此（当时没测到主屏点击，之前写"0.6.6 是好的"有误）。原因：SpringBoard 从 CoreMotion 读铰链姿态，我们没有铰链传感器，它判定两块屏都不是当前主屏，在外屏上盖了一层"辅助内容窗口"（SBWindowSceneAuxiliaryContentWindow），触摸全被它接走。修法：fwprep 给 Duo 的共享缓存加一条补丁，让"完全合上"这条显示策略恒生效（一条指令），外屏成为主屏。已有的 Duo 设备下次启动时自动补上。以后要做内屏和开合时，改成模拟铰链传感器并撤掉这条补丁。
 
+**0.8.3（2026-12-17）**：机型精简（用户定）。只提供并在发版前测试六个型号：iPhone 14、iPhone 18 Pro、iPhone Duo、iPad mini、iPad Air、Apple Watch Series 9。iPhone 14 Plus 和 iPhone 18 Pro Max 在表里标 `retired`：新建设备的列表里不再出现，已有的这两种设备照常启动，但不再测试、不再修。另：skill 补了"按 Home 没反应先回答系统询问"，"iPad 地图不收输入"查清不是 bug。
+
+之后分批发 patch 版（用户定：修好一项发一版）：
+- [ ] iPhone Duo 内屏和开合：上游 tiann/iDroid#2456（未合并）已做了两块屏、铰链角度（HID 传感器页 0xE4，事件类型 44）和设备状态，移植到我们的内核和 Mac 窗口；做完撤掉 `duoCodePatches` 那条"恒为合上"。
+- [ ] iPhone Duo / 18 Pro 的相机：采集配置已能匹配（本地分支 `wip/duo-camera`：外屏上方的 "Outer Wide Camera" 当前置），但这一代的 cameracaptured 不加载 `ISP.mediacapture`，而是打开 `AppleCamera` 服务（type 42）直接调驱动接口，预览是黑的。要么找到它加载插件的条件，要么在内核里答这套接口。
+- [ ] iPad 相机（着色器让 Mac 的 Metal 编译器崩）；Wi-Fi 显示已连接；卫星图；权限弹窗小地图；退出后几秒内重开。
+
 0.9 内置助手（说话就能用）：
 
 - [ ] App 里的助手：用户填自己的模型 key；模型用"一行一个动作"的纯文本流式回答，到一行执行一行。

@@ -88,7 +88,7 @@ Also known:
   over the outer one. Fixed in 0.8.2: iOS is told the phone is closed. A device set up
   before gets the fix the next time it starts.
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
-  Wi-Fi only. Sileo and tweaks are for the iPhone 14 and (since 0.6.10) the iPhone 14 Plus.
+  Wi-Fi only. Sileo and tweaks are for the iPhone 14.
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
@@ -106,14 +106,18 @@ Also known:
   service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
   iPad mini sent it back to the Lock Screen: one of iPadOS's camera shaders crashes the Mac's
   Metal compiler, and that took iOS's display server down with it. Until that shader is handled
-  the camera service gets no GPU on an iPad. The iPhone 14 and 14 Plus cameras are not affected.
-- The iPhone 18 Pro, iPhone 18 Pro Max (both since 0.6.10) and iPhone Duo need a Mac whose
-  processor has the instructions their iOS is built with (the CSSC and PAuth_LR extensions); on
-  other Macs New Device shows them as unavailable. They have no camera and no Sileo: Sileo opens
-  on the iPhone 18 Pro, but loading a tweak there is not verified. On these models the search
-  service crashes repeatedly during the first start (not on later ones), and on the iPhone 18
-  Pro Max the GPS service crashes about fifteen times at each start and then stays down; neither
-  gets in the way of using the device.
+  the camera service gets no GPU on an iPad. The iPhone 14's camera is not affected.
+- The iPhone 18 Pro (since 0.6.10) and iPhone Duo need a Mac whose processor has the
+  instructions their iOS is built with (the CSSC and PAuth_LR extensions); on other Macs New
+  Device shows them as unavailable. They have no camera and no Sileo: Sileo opens on the iPhone
+  18 Pro, but loading a tweak there is not verified. On these models the search service crashes
+  repeatedly during the first start (not on later ones), which does not get in the way.
+- Since 0.8.3 the iPhone 14 Plus and iPhone 18 Pro Max (both added in 0.6.10) are no longer
+  offered in New Device, to keep the list to models that are tried before each release: iPhone
+  14, iPhone 18 Pro, iPhone Duo, iPad mini, iPad Air and Apple Watch Series 9. A device of
+  either model that you already have keeps starting, as it is: fixes are no longer tried on it
+  (on the iPhone 18 Pro Max the GPS service crashes about fifteen times at each start and then
+  stays down).
 - Before 0.6.9 a non-English keyboard froze after a few letters (Russian at the third) until iOS
   was restarted, and a system app deleted from the Home Screen (TV, for one) came back at the next
   start. Both are fixed in 0.6.9, with other fixes taken from upstream iDroid. On its first start
