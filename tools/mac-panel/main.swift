@@ -698,8 +698,8 @@ private final class AgentBar: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.94).cgColor
         layer?.cornerRadius = 10
-        layer?.borderColor = NSColor.systemOrange.cgColor
-        layer?.borderWidth = 1.5
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
+        layer?.borderWidth = 1
         label.textColor = .white
         label.font = .systemFont(ofSize: 12, weight: .medium)
         label.lineBreakMode = .byTruncatingTail
@@ -745,6 +745,8 @@ private final class AgentBar: NSView {
         hide?.cancel()
         label.stringValue = "Agents are stopped"
         button.title = "Resume"
+        layer?.borderColor = (value ? NSColor.systemOrange : NSColor.white.withAlphaComponent(0.35)).cgColor
+        layer?.borderWidth = value ? 1.5 : 1
         isHidden = !value
     }
 
@@ -1216,111 +1218,156 @@ private final class PanelView: NSView {
             showAgentSwipe(from: a, to: place(to), on: layer)
             return
         }
-        let shape = CAShapeLayer()
-        shape.path = CGPath(ellipseIn: CGRect(x: a.x - 15, y: a.y - 15, width: 30, height: 30), transform: nil)
-        shape.fillColor = NSColor.systemOrange.withAlphaComponent(0.3).cgColor
-        shape.strokeColor = NSColor.systemOrange.cgColor
-        shape.lineWidth = 3
-        layer.addSublayer(shape)
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        fade.beginTime = CACurrentMediaTime() + 0.6
-        fade.duration = 0.6
-        fade.fillMode = .both
-        fade.isRemovedOnCompletion = false
-        shape.add(fade, forKey: "fade")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { shape.removeFromSuperlayer() }
+        // A tap: a ring that spreads a little and fades.
+        let ring = agentRing(radius: 15, width: 3.5)
+        ring.position = a
+        layer.addSublayer(ring)
+        let start = ring.convertTime(CACurrentMediaTime(), from: nil)
+        let spread = CABasicAnimation(keyPath: "transform.scale")
+        spread.fromValue = 0.6
+        spread.toValue = 1.25
+        spread.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1, 1, 0]
+        fade.keyTimes = [0, 0.5, 1]
+        let both = CAAnimationGroup()
+        both.animations = [spread, fade]
+        both.beginTime = start
+        both.duration = 1.1
+        both.fillMode = .both
+        both.isRemovedOnCompletion = false
+        ring.add(both, forKey: "tap")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { ring.removeFromSuperlayer() }
     }
 
-    // A swipe, shown as a dot that flies from where the finger went down to where it lifted,
-    // with a tail that thins out behind it: which way it went is seen at a glance. (A line
-    // between two circles, as before 0.8.1, did not say which end was the start.)
+    // The colors of an agent's marks, from where a swipe came from to where the finger is:
+    // rose, violet, blue, green, and white at the finger. (Colors of our own choosing.)
+    private static let agentColors: [NSColor] = [
+        NSColor(srgbRed: 1.00, green: 0.22, blue: 0.37, alpha: 1),
+        NSColor(srgbRed: 0.66, green: 0.33, blue: 0.97, alpha: 1),
+        NSColor(srgbRed: 0.23, green: 0.51, blue: 0.96, alpha: 1),
+        NSColor(srgbRed: 0.20, green: 0.83, blue: 0.60, alpha: 1),
+    ]
+
+    // A ring in those colors, going around; its center is the layer's position.
+    private func agentRing(radius: CGFloat, width: CGFloat) -> CALayer {
+        let side = (radius + width) * 2
+        let ring = CAGradientLayer()
+        ring.type = .conic
+        ring.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        ring.startPoint = CGPoint(x: 0.5, y: 0.5)
+        ring.endPoint = CGPoint(x: 0.5, y: 0)
+        let colors = Self.agentColors.reversed() + [Self.agentColors.last!]
+        ring.colors = colors.map(\.cgColor)
+        let mask = CAShapeLayer()
+        mask.path = CGPath(ellipseIn: CGRect(x: width, y: width, width: radius * 2, height: radius * 2), transform: nil)
+        mask.fillColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        mask.strokeColor = NSColor.white.cgColor
+        mask.lineWidth = width
+        ring.mask = mask
+        // (A thin dark edge, so that the ring shows on a white page too.)
+        ring.shadowColor = NSColor.black.cgColor
+        ring.shadowOpacity = 0.35
+        ring.shadowRadius = 1.5
+        ring.shadowOffset = .zero
+        return ring
+    }
+
+    // A swipe, shown as a comet that flies from where the finger went down to where it
+    // lifted: a white dot with a tail that narrows behind it and changes color along its
+    // length, so which way it went is seen at a glance. It lands as a ring that spreads.
     private func showAgentSwipe(from a: CGPoint, to b: CGPoint, on layer: CALayer) {
         let flight = 0.5, landing = 0.45
-        let orange = NSColor.systemOrange
         let box = CALayer()
         box.frame = layer.bounds
         layer.addSublayer(box)
         let start = box.convertTime(CACurrentMediaTime(), from: nil)
         let ease = CAMediaTimingFunction(name: .easeOut)
+        let distance = hypot(b.x - a.x, b.y - a.y)
+        let length = min(max(distance * 0.5, 36), 240)
         let line = CGMutablePath()
         line.move(to: a)
         line.addLine(to: b)
 
-        // Where it began: a faint ring that stays until the dot has landed.
-        let origin = CAShapeLayer()
-        origin.path = CGPath(ellipseIn: CGRect(x: a.x - 9, y: a.y - 9, width: 18, height: 18), transform: nil)
-        origin.fillColor = nil
-        origin.strokeColor = orange.withAlphaComponent(0.7).cgColor
-        origin.lineWidth = 2
+        // Where it began: a small ring that stays until the comet has landed.
+        let origin = agentRing(radius: 8, width: 2)
+        origin.position = a
         origin.opacity = 0
         box.addSublayer(origin)
-        let originFade = CABasicAnimation(keyPath: "opacity")
-        originFade.fromValue = 1
-        originFade.toValue = 0
+        let originFade = CAKeyframeAnimation(keyPath: "opacity")
+        originFade.values = [0.9, 0.9, 0]
+        originFade.keyTimes = [0, NSNumber(value: flight / (flight + landing)), 1]
         originFade.beginTime = start
         originFade.duration = flight + landing
         originFade.fillMode = .backwards
         origin.add(originFade, forKey: "fade")
 
-        // The tail: three strokes of the same line, each ending at the dot and beginning
-        // further behind it the thinner it is.
-        for (width, lag, alpha) in [(8.0, 0.10, 0.9), (5.0, 0.22, 0.7), (2.5, 0.38, 0.5)] {
-            let tail = CAShapeLayer()
-            tail.path = line
-            tail.fillColor = nil
-            tail.strokeColor = orange.withAlphaComponent(alpha).cgColor
-            tail.lineWidth = width
-            tail.lineCap = .round
-            tail.strokeStart = 1
-            tail.strokeEnd = 1
-            box.addSublayer(tail)
-            let front = CABasicAnimation(keyPath: "strokeEnd")
-            front.fromValue = 0
-            front.toValue = 1
-            front.beginTime = start
-            front.duration = flight
-            front.timingFunction = ease
-            front.fillMode = .backwards
-            tail.add(front, forKey: "front")
-            let back = CABasicAnimation(keyPath: "strokeStart")
-            back.fromValue = 0
-            back.toValue = 1
-            back.beginTime = start + flight * lag
-            back.duration = flight
-            back.timingFunction = ease
-            back.fillMode = .backwards
-            tail.add(back, forKey: "back")
-        }
-
-        // The dot, which lands as a ring that spreads and fades.
+        // The comet: `arm` is at the finger and turned the way it goes; the tail is behind it.
+        let arm = CALayer()
+        arm.position = b
+        arm.setAffineTransform(CGAffineTransform(rotationAngle: atan2(b.y - a.y, b.x - a.x)))
+        arm.opacity = 0
+        box.addSublayer(arm)
+        let thickness: CGFloat = 15
+        let tail = CAGradientLayer()
+        tail.anchorPoint = CGPoint(x: 1, y: 0.5)
+        tail.bounds = CGRect(x: 0, y: 0, width: length, height: thickness)
+        tail.position = .zero
+        tail.startPoint = CGPoint(x: 0, y: 0.5)
+        tail.endPoint = CGPoint(x: 1, y: 0.5)
+        tail.colors = [Self.agentColors[0].withAlphaComponent(0).cgColor, Self.agentColors[0].cgColor,
+                       Self.agentColors[1].cgColor, Self.agentColors[2].cgColor,
+                       Self.agentColors[3].cgColor, NSColor.white.cgColor]
+        tail.locations = [0, 0.2, 0.42, 0.66, 0.88, 1]
+        let taper = CGMutablePath()
+        taper.move(to: CGPoint(x: 0, y: thickness / 2))
+        taper.addLine(to: CGPoint(x: length, y: 0))
+        taper.addLine(to: CGPoint(x: length, y: thickness))
+        taper.closeSubpath()
+        let mask = CAShapeLayer()
+        mask.path = taper
+        tail.mask = mask
+        arm.addSublayer(tail)
         let head = CAShapeLayer()
         head.path = CGPath(ellipseIn: CGRect(x: -8, y: -8, width: 16, height: 16), transform: nil)
-        head.fillColor = orange.cgColor
-        head.strokeColor = NSColor.white.withAlphaComponent(0.9).cgColor
-        head.lineWidth = 1.5
-        head.shadowColor = orange.cgColor
-        head.shadowRadius = 6
+        head.fillColor = NSColor.white.cgColor
+        head.strokeColor = NSColor.black.withAlphaComponent(0.3).cgColor
+        head.lineWidth = 1
+        head.shadowColor = Self.agentColors[3].cgColor
+        head.shadowRadius = 5
         head.shadowOpacity = 0.9
         head.shadowOffset = .zero
-        head.position = b
-        head.opacity = 0
-        box.addSublayer(head)
+        arm.addSublayer(head)
+
         let fly = CAKeyframeAnimation(keyPath: "position")
         fly.path = line
         fly.beginTime = start
         fly.duration = flight
         fly.timingFunction = ease
         fly.fillMode = .backwards
-        head.add(fly, forKey: "fly")
+        arm.add(fly, forKey: "fly")
         let shown = CABasicAnimation(keyPath: "opacity")
         shown.fromValue = 1
         shown.toValue = 1
         shown.beginTime = start
         shown.duration = flight
         shown.fillMode = .backwards
-        head.add(shown, forKey: "shown")
+        arm.add(shown, forKey: "shown")
+        // The tail grows out of the dot as it sets off and is drawn in as it arrives.
+        let stretch = CAKeyframeAnimation(keyPath: "transform.scale.x")
+        stretch.values = [0.05, 1, 1, 0.05]
+        stretch.keyTimes = [0, 0.15, 0.55, 1]
+        stretch.beginTime = start
+        stretch.duration = flight
+        stretch.fillMode = .both
+        stretch.isRemovedOnCompletion = false
+        tail.add(stretch, forKey: "stretch")
+
+        // The landing.
+        let ring = agentRing(radius: 9, width: 3)
+        ring.position = b
+        ring.opacity = 0
+        box.addSublayer(ring)
         let spread = CABasicAnimation(keyPath: "transform.scale")
         spread.fromValue = 1
         spread.toValue = 2.4
@@ -1332,7 +1379,7 @@ private final class PanelView: NSView {
         land.beginTime = start + flight
         land.duration = landing
         land.timingFunction = ease
-        head.add(land, forKey: "land")
+        ring.add(land, forKey: "land")
 
         DispatchQueue.main.asyncAfter(deadline: .now() + flight + landing + 0.1) { box.removeFromSuperlayer() }
     }
