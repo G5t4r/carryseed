@@ -654,6 +654,7 @@ private final class VolumeIndicator: NSView {
 
 private final class Banner: NSView {
     let label = NSTextField(wrappingLabelWithString: "")
+    private var hideTask: Task<Void, Never>?
 
     init(_ text: String = "", fillsPanel: Bool = false) {
         super.init(frame: .zero)
@@ -681,6 +682,16 @@ private final class Banner: NSView {
 
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func showTemporarily(_ message: String) {
+        hideTask?.cancel()
+        label.stringValue = message
+        isHidden = false
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { self?.isHidden = true }
+        }
+    }
 }
 
 private final class SetupView: NSView {
@@ -1001,6 +1012,7 @@ private final class PanelView: NSView {
     }
 
     private let link: PanelLink
+    private let vm: GuestVM
     private let screenLayer = CALayer()
     private var gesture: Gesture?
     var session: UInt64? {
@@ -1032,6 +1044,7 @@ private final class PanelView: NSView {
     let hud = Banner()
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
+    private var clipboardInProgress = false
     private let watch: Bool
     private let setup: SetupView
     var dropIPAs: (([URL]) -> Bool)?
@@ -1065,6 +1078,7 @@ private final class PanelView: NSView {
     init(link: PanelLink, vm: GuestVM) {
         watch = vm.device.model == .watch
         setup = SetupView(vm: vm)
+        self.vm = vm
         self.link = link
         super.init(frame: .zero)
         setAccessibilityLabel("\(vm.device.model.os) display")
@@ -1232,6 +1246,10 @@ private final class PanelView: NSView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command) else { return false }
+        if Int(event.keyCode) == kVK_ANSI_V {
+            pasteMacClipboard()
+            return true
+        }
         if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         guard setup.isHidden, Self.usages[Int(event.keyCode)] != nil else { return false }
         keyDown(with: event)
@@ -1240,6 +1258,10 @@ private final class PanelView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard !event.isARepeat else { return }
+        if event.modifierFlags.contains(.command) && Int(event.keyCode) == kVK_ANSI_V {
+            pasteMacClipboard()
+            return
+        }
         if event.modifierFlags.contains(.command) {
             for code in [kVK_Command, kVK_RightCommand] {
                 if modifierDown(code, event) { setKey(code, down: true) }
@@ -1247,6 +1269,112 @@ private final class PanelView: NSView {
             pendingCommands.removeAll()
         }
         setKey(Int(event.keyCode), down: true)
+    }
+
+    func pasteMacClipboard() {
+        guard !clipboardInProgress else {
+            confirmation.showTemporarily("Clipboard transfer in progress")
+            return
+        }
+        let pasteboard = NSPasteboard.general
+        var payload: [String: String] = [:]
+
+        if let png = pasteboard.data(forType: .png) {
+            payload["image"] = png.base64EncodedString()
+        } else if let tiff = pasteboard.data(forType: .tiff),
+                  let image = NSBitmapImageRep(data: tiff),
+                  let png = image.representation(using: .png, properties: [:]) {
+            payload["image"] = png.base64EncodedString()
+        } else if let text = pasteboard.string(forType: .string) {
+            payload["text"] = text
+        } else if let url = pasteboard.string(forType: .URL) {
+            payload["text"] = url
+        }
+        guard !payload.isEmpty else {
+            confirmation.showTemporarily("Mac clipboard is empty")
+            return
+        }
+
+        guard vm.active, let base = vm.webPanelURL else {
+            confirmation.showTemporarily("Start iOS before transferring the clipboard")
+            return
+        }
+        clipboardInProgress = true
+        Task {
+            defer { clipboardInProgress = false }
+            let appsURL = base.appendingPathComponent("api/apps")
+            func checkHelperInstalled() async throws -> Bool {
+                let request = URLRequest(url: appsURL, cachePolicy: .reloadIgnoringLocalCacheData,
+                                         timeoutInterval: 5)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let apps = json["apps"] as? [[String: Any]] else {
+                    throw URLError(.badServerResponse)
+                }
+                return apps.contains {
+                    ($0["bundle"] as? String) == "dev.idroid.clip" && ($0["build"] as? String) == "3"
+                }
+            }
+
+            var helperInstalled: Bool
+            do {
+                helperInstalled = try await checkHelperInstalled()
+            } catch {
+                confirmation.showTemporarily("Cannot check iDroid Clip: \(error.localizedDescription)")
+                return
+            }
+            if !helperInstalled,
+               let ipa = Bundle.main.resourceURL?.appendingPathComponent("clip.ipa"),
+               FileManager.default.isReadableFile(atPath: ipa.path) {
+                var install = URLRequest(url: base.appendingPathComponent("api/install"), timeoutInterval: 300)
+                install.httpMethod = "POST"
+                install.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                if let (data, response) = try? await URLSession.shared.upload(for: install, fromFile: ipa),
+                   (response as? HTTPURLResponse)?.statusCode == 200,
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let entry = json["entry"] as? String {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 60
+                    while !helperInstalled && ProcessInfo.processInfo.systemUptime < deadline {
+                        let poll = URLRequest(url: base.appendingPathComponent("api/install")
+                                                  .appendingPathComponent(entry),
+                                              cachePolicy: .reloadIgnoringLocalCacheData,
+                                              timeoutInterval: 5)
+                        if let (receiptData, receiptResponse) = try? await URLSession.shared.data(for: poll),
+                           (receiptResponse as? HTTPURLResponse)?.statusCode == 200,
+                           let receipt = try? JSONSerialization.jsonObject(with: receiptData) as? [String: Any],
+                           receipt["done"] as? Bool == true {
+                            helperInstalled = receipt["state"] as? String == "installed"
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                    }
+                }
+            }
+            guard helperInstalled else {
+                confirmation.showTemporarily("iDroid Clip helper could not be installed")
+                return
+            }
+
+            var request = URLRequest(url: base.appendingPathComponent("api/clipboard"), timeoutInterval: 25)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw URLError(.cannotParseResponse)
+                }
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      result["status"] as? Int == 1 else {
+                    confirmation.showTemporarily((result["error"] as? String) ?? "Clipboard transfer failed")
+                    return
+                }
+                confirmation.showTemporarily("Copied to iOS — return to your app to Paste")
+            } catch {
+                confirmation.showTemporarily("Clipboard transfer failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     override func keyUp(with event: NSEvent) {
@@ -2582,7 +2710,6 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     let appsMenu = NSMenu(title: "Apps")
     private var installedApps: [InstalledApp] = []
     private var hideStatus: Task<Void, Never>?
-    private var hideConfirmation: Task<Void, Never>?
     private var connection = "Paused"
     private var showHUD = false
     weak var settings: Settings?
@@ -2828,7 +2955,6 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         view.showSetup(false)
         removalWatch?.cancel()
         hideStatus?.cancel()
-        hideConfirmation?.cancel()
         installTask?.cancel()
         installQueue.removeAll()
         safeModeWatch?.cancel()
@@ -2949,13 +3075,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func confirm(_ message: String) {
-        hideConfirmation?.cancel()
-        view.confirmation.label.stringValue = message
-        view.confirmation.isHidden = false
-        hideConfirmation = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if !Task.isCancelled { view.confirmation.isHidden = true }
-        }
+        view.confirmation.showTemporarily(message)
     }
 
     private func minimumSize(for size: CGSize) -> CGSize {
@@ -3340,6 +3460,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     static let sideButton = Command(title: "Side Button", symbol: "power", key: "l",
                                     action: #selector(pressButton(_:)), tag: 0x30)
+    static let pasteItem = NSToolbarItem.Identifier("paste")
 
     private var toolbarCommands: [Command] {
         guard vm.device.model == .watch else { return Self.commands }
@@ -3350,7 +3471,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + toolbarCommands.map(\.id) + [.space, Self.settingsItem]
+        [.flexibleSpace] + toolbarCommands.map(\.id) + [.space, Self.pasteItem, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -3359,6 +3480,17 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == Self.pasteItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Paste"
+            item.paletteLabel = "Paste macOS Clipboard"
+            item.toolTip = "Paste the macOS clipboard into iOS"
+            item.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Paste")
+            item.target = self
+            item.action = #selector(pasteMacClipboardItem)
+            item.visibilityPriority = .high
+            return item
+        }
         if id == Self.settingsItem {
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Settings"
@@ -3411,6 +3543,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     @objc private func pressButton(_ sender: Any) {
         press((sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0)
+    }
+
+    @objc private func pasteMacClipboardItem(_ sender: Any) {
+        view.pasteMacClipboard()
     }
 
     private func press(_ tag: Int) {
