@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -708,19 +709,26 @@ func jobCmd(args []string) error {
 	// install. The disabled overrides first, then the cache, which is made again from .orig
 	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
 	// where the stamp is this version): a step that fails leaves the next run to finish it.
-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
-		return err
+	// Before them, the removable system apps of a root an older fwprep staged move into
+	// bundle containers (stageSystemApps; nothing to do once done). An app that cannot be
+	// staged must not strand the launchd migration, nor the steps after it, which do not
+	// depend on it: its error is reported with theirs (after tiann/iDroid#2698, which goes
+	// on to the launchd migration only).
+	stageErr := stageSystemApps(*root)
+	jobErr := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root))
+	if jobErr == nil {
+		jobErr = pruneLaunchdCache(*root)
 	}
-	if err := pruneLaunchdCache(*root); err != nil {
-		return err
+	if jobErr != nil {
+		return errors.Join(stageErr, jobErr)
 	}
 	if err := refreshWatchCachePatches(*root); err != nil {
-		return err
+		return errors.Join(stageErr, err)
 	}
 	if err := ensureOwnJobs(*root); err != nil {
-		return err
+		return errors.Join(stageErr, err)
 	}
 	// The service runs this before every boot.
 	clearSetAside(*root)
-	return nil
+	return stageErr
 }

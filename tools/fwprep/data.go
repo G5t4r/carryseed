@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -124,7 +125,7 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 
 // Auto-removable optional wallpaper proxy apps (no Home Screen icons) that PosterBoard
 // wakes up during boot and itself tries to offload via DownloadablePosterManager. Moved
-// aside into /private/var/staged_system_apps/.pruned instead of living in /Applications.
+// aside into /private/var/staged_system_apps/.pruned instead of being staged.
 var prunedPosterApps = map[string]bool{
 	"AegirProxyApp.app":         true,
 	"EmojiPoster.app":           true,
@@ -147,28 +148,212 @@ func moveReplace(src, dst string) error {
 	return os.Rename(src, dst)
 }
 
+// The file containermanagerd keeps in each of its containers: whose it is (the key
+// MCMMetadataIdentifier) and of what class. The keys and values written here are those
+// SystemAppMigrator's own installs of these apps leave (after tiann/iDroid#1530).
+const mcmMetadataFile = ".com.apple.mobile_container_manager.metadata.plist"
+
+func randomUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08X-%04X-%04X-%04X-%012X", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+func appBundleID(appDir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(appDir, "Info.plist"))
+	if err != nil {
+		return "", err
+	}
+	var info map[string]any
+	if _, err := plist.Unmarshal(b, &info); err != nil {
+		return "", err
+	}
+	id, _ := info["CFBundleIdentifier"].(string)
+	if id == "" {
+		return "", fmt.Errorf("missing CFBundleIdentifier")
+	}
+	return id, nil
+}
+
+// existingBundleContainers indexes bundle containers under /private/var/containers/Bundle/Application
+// by their MCMMetadataIdentifier so re-staging an app updates its container instead of duplicating it.
+// What has no readable metadata there (the packages' jbroot, a directory an interrupted run
+// left empty) is no container.
+func existingBundleContainers(bundlesDir string) map[string]string {
+	existing := map[string]string{}
+	entries, err := os.ReadDir(bundlesDir)
+	if err != nil {
+		return existing
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(bundlesDir, e.Name())
+		b, err := os.ReadFile(filepath.Join(dir, mcmMetadataFile))
+		if err != nil {
+			continue
+		}
+		var meta map[string]any
+		if _, err := plist.Unmarshal(b, &meta); err == nil {
+			if id, _ := meta["MCMMetadataIdentifier"].(string); id != "" {
+				existing[id] = dir
+			}
+		}
+	}
+	return existing
+}
+
+func hasAppBundle(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".app") && e.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// stageIntoBundleContainer moves the app at src into a bundle container of its own. Where
+// its bundle identifier has a container already, the app goes into that one: in place of
+// the app there (replace: the firmware's copy from staged_system_apps is the newer one),
+// or only where the container holds none (a run that was interrupted between writing the
+// metadata and moving the app); an app that is in a container already wins over a copy left
+// in /Applications, which is deleted. The metadata is on the disk before the app moves, and
+// the move is one rename: whenever a run stops, the app is whole in one place or the other,
+// and the next run finishes.
+func stageIntoBundleContainer(src, bundlesDir string, existing map[string]string, replace bool) error {
+	bundleID, err := appBundleID(src)
+	if err != nil {
+		return fmt.Errorf("read %s Info.plist: %w", filepath.Base(src), err)
+	}
+	name := filepath.Base(src)
+	if dir, ok := existing[bundleID]; ok {
+		if !replace && hasAppBundle(dir) {
+			return os.RemoveAll(src)
+		}
+		if err := moveReplace(src, filepath.Join(dir, name)); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(dir, "SerializedPlaceholder.ipa"))
+		return nil
+	}
+	uuid, err := randomUUID()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(bundlesDir, uuid)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	meta := map[string]any{
+		"MCMMetadataActiveDPClass": -1,
+		"MCMMetadataContentClass":  1,
+		"MCMMetadataCreator":       "com.apple.mobile.installd",
+		"MCMMetadataIdentifier":    bundleID,
+		"MCMMetadataInfo": map[string]any{
+			"com.apple.MobileInstallation.ContentProtectionClass": -1,
+		},
+		"MCMMetadataOwnership": map[string]any{
+			"gid":     33,
+			"mode":    "u+rwx,g+rx,o+rx",
+			"uid":     33,
+			"version": 1,
+		},
+		"MCMMetadataSchemaVersion": 1,
+		"MCMMetadataUUID":          uuid,
+		"MCMMetadataVersion":       11,
+	}
+	raw, err := plist.Marshal(meta, plist.BinaryFormat)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(dir, mcmMetadataFile), raw); err != nil {
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	if err := os.Rename(src, filepath.Join(dir, name)); err != nil {
+		_ = os.RemoveAll(dir)
+		return err
+	}
+	existing[bundleID] = dir
+	return nil
+}
+
+// clearLaunchServicesCaches deletes lsd's database (it makes it again at the next boot, from
+// what is installed then), where iOS keeps it and where watchOS does.
+func clearLaunchServicesCaches(root string) {
+	patterns := []string{
+		filepath.Join(root, "private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*.csstore"),
+		filepath.Join(root, "private/var/containers/Data/System/*/Library/Caches/*.csstore"),
+	}
+	for _, pat := range patterns {
+		matches, _ := filepath.Glob(pat)
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
+}
+
 // stageSystemApps moves removable system apps out of /private/var/staged_system_apps into
-// /Applications so LaunchServices registers them in place on first boot instead of
-// SystemAppMigrator copying ~1 GB through installd. Auto-removable wallpaper proxy apps
-// in prunedPosterApps are moved aside into staged_system_apps/.pruned (including on
-// already-staged roots) so PosterBoard does not spawn a boot-time extension burst.
+// bundle containers under /private/var/containers/Bundle/Application/<UUID>/ (matching how
+// SystemAppMigrator installs them, but in O(1) via rename without copying ~1 GB through
+// installd). Placing them in bundle containers instead of /Applications lets installd
+// recognise them as removable system apps rather than built-in ones, so deleting them from
+// the Home Screen destroys their containers, records SystemAppInstallState.plist, and
+// persists across reboots (tiann/iDroid#403). In /Applications installd refuses ("is a built
+// in app and cannot be uninstalled"), the app stays on the disk and is back at the next boot.
+//
+// Auto-removable wallpaper proxy apps in prunedPosterApps are moved aside into
+// staged_system_apps/.pruned so PosterBoard does not spawn a boot-time extension burst.
+// On roots staged by an older fwprep (which placed removable system apps in /Applications),
+// placeholder-backed apps still in /Applications are migrated into bundle containers once
+// and stale LaunchServices caches are cleared so lsd picks up their new container paths.
+// The firmware has a placeholder (/System/Library/AppPlaceholders/NAME.app) for each
+// removable app and none of them in its own /Applications, so only what the older fwprep
+// put there moves; the built-in apps stay.
+//
+// It runs before every boot (fwprep job) and does nothing once done: an app the user has
+// deleted is in neither place, and is not put back. An app that cannot be staged (no
+// readable Info.plist) is left where it is and reported, after the others have been staged.
 func stageSystemApps(root string) error {
 	staged := filepath.Join(root, "private/var/staged_system_apps")
 	pruned := filepath.Join(staged, ".pruned")
 	apps := filepath.Join(root, "Applications")
+	bundles := filepath.Join(root, "private/var/containers/Bundle/Application")
+	placeholders := filepath.Join(root, "System/Library/AppPlaceholders")
 
+	var existing map[string]string
+	loadExisting := func() map[string]string {
+		if existing == nil {
+			existing = existingBundleContainers(bundles)
+		}
+		return existing
+	}
+
+	var errs []error
 	if entries, err := os.ReadDir(staged); err == nil {
 		for _, e := range entries {
 			if !strings.HasSuffix(e.Name(), ".app") {
 				continue
 			}
 			src := filepath.Join(staged, e.Name())
-			dstDir := apps
 			if prunedPosterApps[e.Name()] {
-				dstDir = pruned
+				if err := moveReplace(src, filepath.Join(pruned, e.Name())); err != nil {
+					return err
+				}
+				continue
 			}
-			if err := moveReplace(src, filepath.Join(dstDir, e.Name())); err != nil {
-				return err
+			if err := stageIntoBundleContainer(src, bundles, loadExisting(), true); err != nil {
+				errs = append(errs, err)
 			}
 		}
 	} else if !os.IsNotExist(err) {
@@ -183,12 +368,44 @@ func stageSystemApps(root string) error {
 			}
 		}
 	}
-	return nil
+
+	entries, err := os.ReadDir(placeholders)
+	if err != nil && !os.IsNotExist(err) {
+		return errors.Join(append(errs, err)...)
+	}
+	migrating := false
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".app") || prunedPosterApps[name] {
+			continue
+		}
+		src := filepath.Join(apps, name)
+		if fi, err := os.Lstat(src); err != nil || !fi.IsDir() {
+			continue
+		}
+		// One that cannot move changes nothing, at this boot or the ones after it.
+		if _, err := appBundleID(src); err != nil {
+			errs = append(errs, fmt.Errorf("read %s Info.plist: %w", name, err))
+			continue
+		}
+		// lsd's database names these apps in /Applications. Deleted before the first of them
+		// moves, not only after the last: a run that stops in between leaves nothing for the
+		// next one to tell it by, where every app has moved already.
+		if !migrating {
+			migrating = true
+			clearLaunchServicesCaches(root)
+			defer clearLaunchServicesCaches(root)
+		}
+		if err := stageIntoBundleContainer(src, bundles, loadExisting(), false); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // markMigrated records the current firmware build as already migrated when no migration
 // record exists yet. On a fresh install there is no prior user data to migrate; skipping
-// DataMigrator avoids both SystemAppMigrator (the apps are already in /Applications) and
+// DataMigrator avoids both SystemAppMigrator (stageSystemApps has put the apps where it would) and
 // SpringBoard.migrator's upfront snapshot rendering, while lsd builds its database and
 // containermanagerd creates app containers on demand.
 func markMigrated(root, v string) error {

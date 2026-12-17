@@ -747,37 +747,59 @@ def _app_dir(*parts, parent=None):
         yield parent
 
 
-def _container_app(container):
+def _plist_at(directory, rel):
+    """The plist at rel below the open directory (None if it is none), no link followed."""
+    try:
+        *dirs, name = rel.split("/")
+        with _app_dir(*dirs, parent=directory) as parent:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as f:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
+                    return None
+                info = plistlib.loads(f.read(1024 * 1024))
+    except Exception:
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def _container_app(container, placeholders=frozenset()):
+    """The app in a bundle container: (the installed app, None), or (None, the app of iOS's own)
+    for a removable system app, which fwprep stages into a container as iOS's own migrator
+    would (tools/fwprep/data.go stageSystemApps): one of Apple's whose name the firmware has a
+    placeholder for. (None, None) where there is no one app, or none the Home Screen shows."""
     with os.scandir(container) as entries:
         apps = [e.name for e in entries if e.name.endswith(".app") and e.is_dir(follow_symlinks=False)]
     if len(apps) != 1:
-        return None
+        return None, None
     with _app_dir(apps[0], parent=container) as app:
-        fd = os.open("Info.plist", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=app)
-        with os.fdopen(fd, "rb") as f:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 1024 * 1024:
-                return None
-            info = plistlib.loads(f.read(1024 * 1024))
-    if not isinstance(info, dict):
-        return None
+        info = _plist_at(app, "Info.plist")
+        if info is None:
+            return None, None
 
-    def string(key):
-        value = info.get(key)
-        return value if isinstance(value, str) else ""
+        def string(key):
+            value = info.get(key)
+            return value if isinstance(value, str) else ""
 
-    bundle = string("CFBundleIdentifier")
-    if not bundle:
-        return None
+        bundle = string("CFBundleIdentifier")
+        if not bundle:
+            return None, None
+        if apps[0] in placeholders and bundle.startswith("com.apple."):
+            return None, _system_app(lambda rel: _plist_at(app, rel), Path(apps[0]).stem)
     name = string("CFBundleDisplayName") or string("CFBundleName") or Path(apps[0]).stem
     return dict(bundle=bundle, name=name, version=string("CFBundleShortVersionString"),
-                build=string("CFBundleVersion"))
+                build=string("CFBundleVersion")), None
 
 
-def installed_apps(root=None):
-    """Only user bundle containers are eligible for uninstall."""
-    base = (root or DATA / "root", "private", "var", "containers", "Bundle", "Application")
-    apps = []
+def _container_apps(root=None):
+    """The apps in the bundle containers: the installed ones, and iOS's own removable ones."""
+    root = Path(root or DATA / "root")
+    base = (root, "private", "var", "containers", "Bundle", "Application")
+    try:
+        placeholders = frozenset(os.listdir(root / "System/Library/AppPlaceholders"))
+    except OSError:
+        placeholders = frozenset()
+    installed, system = [], []
     try:
         with _app_dir(*base) as directory, os.scandir(directory) as entries:
             for entry in entries:
@@ -785,15 +807,24 @@ def installed_apps(root=None):
                     if not entry.is_dir(follow_symlinks=False):
                         continue
                     with _app_dir(entry.name, parent=directory) as container:
-                        app = _container_app(container)
+                        app, own = _container_app(container, placeholders)
                     if app:
-                        apps.append(app)
+                        installed.append(app)
+                    if own:
+                        system.append(own)
                 except Exception:
                     # A malformed plist or disappearing container must not hide other apps.
                     continue
     except OSError:
-        return []
-    return sorted(apps, key=lambda app: app["name"].casefold())
+        return [], []
+    return installed, system
+
+
+def installed_apps(root=None):
+    """Only user bundle containers are eligible for uninstall: not the removable system apps
+    in containers of their own, which are deleted from the Home Screen as on a phone (installd
+    then records that they are gone)."""
+    return sorted(_container_apps(root)[0], key=lambda app: app["name"].casefold())
 
 
 TWEAK_APPS = Path("private/var/idroid/tweak-apps.txt")
@@ -808,12 +839,12 @@ def _plist(path):
     return info if isinstance(info, dict) else None
 
 
-def _system_app(app):
-    """An app of iOS's own (its Info.plist; None for one the Home Screen does not show: tagged
-    hidden, one that may not be launched (the hosts of Messages' and Business Chat's
-    extensions), or one whose icon is off unless a preference turns it on (Xcode Previews,
-    Sidecar))."""
-    info = _plist(app / "Info.plist")
+def _system_app(read, stem):
+    """An app of iOS's own (read gives the plists of its bundle, its Info.plist first; None for
+    one the Home Screen does not show: tagged hidden, one that may not be launched (the hosts
+    of Messages' and Business Chat's extensions), or one whose icon is off unless a preference
+    turns it on (Xcode Previews, Sidecar))."""
+    info = read("Info.plist")
     if not info:
         return None
     bundle, exe = info.get("CFBundleIdentifier"), info.get("CFBundleExecutable")
@@ -825,9 +856,9 @@ def _system_app(app):
     name = None
     # The Home Screen's English name: InfoPlist.loctable (every language in one file, keyed by
     # language) in newer apps (Translate, Voice Memos, Find My), else en.lproj's strings.
-    table = _plist(app / "InfoPlist.loctable") or {}
+    table = read("InfoPlist.loctable") or {}
     tables = [table.get("en")] if isinstance(table, dict) else []
-    tables += [_plist(app / lproj / "InfoPlist.strings") for lproj in ("en.lproj", "Base.lproj")]
+    tables += [read(lproj + "/InfoPlist.strings") for lproj in ("en.lproj", "Base.lproj")]
     for strings in tables:
         if not isinstance(strings, dict):
             continue
@@ -835,7 +866,7 @@ def _system_app(app):
         if isinstance(name, str) and name:
             break
     if not isinstance(name, str) or not name:
-        name = info.get("CFBundleDisplayName") or info.get("CFBundleName") or app.stem
+        name = info.get("CFBundleDisplayName") or info.get("CFBundleName") or stem
     return dict(bundle=bundle, name=str(name))
 
 
@@ -859,12 +890,17 @@ def tweak_apps(data=None):
         candidates = sorted((root / "Applications").glob("*.app"))
     except OSError:
         candidates = []
-    for app in candidates:
-        info = _system_app(app)
-        if info and info["bundle"] != "com.apple.springboard":
+    # iOS's own apps: the built-in ones in /Applications, and the removable ones, each in a
+    # bundle container (in /Applications too on a root no fwprep has moved them out of yet).
+    installed, removable = _container_apps(root)
+    seen = {"com.apple.springboard"}
+    for info in [_system_app(lambda rel, app=app: _plist(app / rel), app.stem) for app in candidates] + removable:
+        if info and info["bundle"] not in seen:
+            seen.add(info["bundle"])
             system.append(dict(info, kind="system"))
     apps += sorted(system, key=lambda a: a["name"].casefold())
-    apps += [dict(bundle=a["bundle"], name=a["name"], kind="installed") for a in installed_apps(root)]
+    apps += [dict(bundle=a["bundle"], name=a["name"], kind="installed")
+             for a in sorted(installed, key=lambda a: a["name"].casefold())]
     for a in apps:
         a["picked"] = a["bundle"] in picked
     return {"apps": apps, "picked": sorted(picked)}
