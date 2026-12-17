@@ -300,7 +300,14 @@ void restore_replaced_words(const char* host_dir) {
 // time with; where one holds another value the cache is another, and none is touched. Not a
 // patch of fwprep's (codePatches): the value is the device's that runs the system, and a
 // cache may be prepared on another machine.
-void set_counter_rate(bool pad) {
+enum class CacheLayout { phone, mini, air };
+
+void set_counter_rate(CacheLayout layout) {
+  // The first of each three is the phone's cache's address, then the iPad mini's and the
+  // iPad Air's (the mini's, but for four images that lie elsewhere in the Air's cache).
+  auto at = [layout](uint64_t phone, uint64_t mini, uint64_t air) {
+    return layout == CacheLayout::phone ? phone : layout == CacheLayout::mini ? mini : air;
+  };
   constexpr double kPhoneRate = 24000000.0;
   const double rate = static_cast<double>(commpage::frequency());
   if (rate == kPhoneRate) return;
@@ -311,12 +318,12 @@ void set_counter_rate(bool pad) {
       0x206EEF170,  // libAudioDSP
       0x20DB734B0,  // PHASE
       0x2265294A8,  // libEmbeddedSystemAUs
-      pad ? 0x22BCEE4B8ULL : 0x22BEA84B8ULL,  // CoreAudio
-      pad ? 0x22C0778F8ULL : 0x22C2318F8ULL,  // VoiceProcessor
-      pad ? 0x22C14CEC0ULL : 0x22C306EC0ULL,  // CoreHaptics
-      pad ? 0x24B982C90ULL : 0x24BC61C90ULL,  // CoreMIDI
-      pad ? 0x267F20D10ULL : 0x2833A3D10ULL,  // GameControllerServer
-      pad ? 0x2C5C62320ULL : 0x2C69B7320ULL,  // libAudioDSPCore
+      at(0x22BEA84B8, 0x22BCEE4B8, 0x22BCEE4B8),  // CoreAudio
+      at(0x22C2318F8, 0x22C0778F8, 0x22C0778F8),  // VoiceProcessor
+      at(0x22C306EC0, 0x22C14CEC0, 0x22C14CEC0),  // CoreHaptics
+      at(0x24BC61C90, 0x24B982C90, 0x24C78EC90),  // CoreMIDI
+      at(0x2833A3D10, 0x267F20D10, 0x2839C2D10),  // GameControllerServer
+      at(0x2C69B7320, 0x2C5C62320, 0x2C72B2320),  // libAudioDSPCore
   };
   const uint64_t kTicksPerSecond[] = {
       0x19F1C5EF0,  // AudioToolboxCore
@@ -326,9 +333,9 @@ void set_counter_rate(bool pad) {
       0x2070822E8,  // AudioDSPGraph
       0x20DB73500,  // PHASE
       0x226528FE8,  // libEmbeddedSystemAUs
-      pad ? 0x22BCEE2F8ULL : 0x22BEA82F8ULL,  // CoreAudio
-      pad ? 0x22C077B98ULL : 0x22C231B98ULL,  // VoiceProcessor
-      pad ? 0x2C0429CD8ULL : 0x2C0DB7CD8ULL,  // caulk
+      at(0x22BEA82F8, 0x22BCEE2F8, 0x22BCEE2F8),  // CoreAudio
+      at(0x22C231B98, 0x22C077B98, 0x22C077B98),  // VoiceProcessor
+      at(0x2C0DB7CD8, 0x2C0429CD8, 0x2C1330CD8),  // caulk
   };
   auto holds = [](uint64_t addr, double v) {
     return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
@@ -636,12 +643,15 @@ void map_shared_cache(const char* guest_dir) {
   if (g_cache_name == kArm64e && identity::ios()) {
     char uuid[33];
     cache_uuid_hex(uuid);
-    bool pad = strcmp(uuid, "a9b5c49dec3a39079f126fb734da05a1") == 0;
+    bool mini = strcmp(uuid, "a9b5c49dec3a39079f126fb734da05a1") == 0;
+    // The iPad Air's (iPad16,8): QuartzCore where the others have it, the audio literals
+    // the mini's but for four.
+    bool air = strcmp(uuid, "48b8dda9d04330a9bbd228cd4fef91d8") == 0;
     // The iPhone 14 Plus's cache (50317d8e…) is laid out as the iPhone 14's (2031cc2c…).
-    if (pad || strcmp(uuid, "2031cc2ca338374fac86d04d7e4b2b5c") == 0 ||
+    if (mini || air || strcmp(uuid, "2031cc2ca338374fac86d04d7e4b2b5c") == 0 ||
         strcmp(uuid, "50317d8edd1b3226985df060333cf2b0") == 0) {
       if (gpu::present()) restore_metal_compositor();
-      set_counter_rate(pad);
+      set_counter_rate(mini ? CacheLayout::mini : air ? CacheLayout::air : CacheLayout::phone);
     }
   } else if (g_cache_name == kArm64e && gpu::present() && !identity::mac()) {
     restore_replaced_words(host);
