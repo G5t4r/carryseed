@@ -28,6 +28,7 @@
 #include "../../kernel/proc.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/vm.h"
+#include "../../kernel/vt.h"
 
 // The rest of the kernel is not part of this unit: the host hooks iokit.cpp links against
 // are stubbed here; the shared arena and its lock are the real ones (kernel/shm.cpp), and
@@ -74,6 +75,16 @@ bool event_wait(uint64_t, uint64_t, uint32_t) { return true; }
 void event_signal(uint64_t, uint64_t) {}
 bool present_surface(uint32_t, bool*, uint64_t, uint64_t) { return false; }
 }  // namespace gpu
+
+namespace vt {
+bool offered() { return false; }
+bool told_virtual() { return false; }
+int32_t open(uint32_t) { return -1; }
+int32_t set_port(uint32_t, uint32_t, uint32_t) { return -1; }
+int32_t method(uint32_t, uint32_t, const std::vector<uint64_t>&, const std::string&,
+               std::vector<uint64_t>&) { return -1; }
+void close(uint32_t) {}
+}  // namespace vt
 
 namespace hostlink {
 int g_refresh_hz = 60;
