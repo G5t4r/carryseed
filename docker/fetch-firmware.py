@@ -47,6 +47,20 @@ DEVICES = {
             "141-28898-100.dmg.aea": 9529458688,
         },
     },
+    # Device.PAD in tiann/iDroid (c53c65e). The tree inflates to 40079 bytes.
+    "iPad14,1": {
+        "name": "iPad mini (6th generation) (iPadOS 27.2.1 / 24B156)",
+        "url": (
+            "https://updates.cdn-apple.com/2026FallFCS/"
+            "3817acb0-03ca-45b0-9e74-e37622c5d7a6/"
+            "iPad_Fall_2021_27.2.1_24B156_Restore.ipsw"
+        ),
+        "members": {
+            "Firmware/all_flash/DeviceTree.j310ap.im4p": 40094,
+            "141-09336-234.dmg.aea": 2415919104,
+            "141-10472-224.dmg.aea": 8053063680,
+        },
+    },
     "Watch7,1": {
         "name": "Apple Watch Series 9 (watchOS 27.2 / 24S118)",
         "url": (

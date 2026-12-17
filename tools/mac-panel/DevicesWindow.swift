@@ -204,16 +204,12 @@ final class DevicesWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTa
     @objc private func create() {
         let alert = NSAlert()
         alert.messageText = "New Device"
-        alert.addButton(withTitle: DeviceModel.phone.name)
-        alert.addButton(withTitle: DeviceModel.duo.name)
-        alert.addButton(withTitle: DeviceModel.watch.name)
+        let models = DeviceModel.allCases
+        for model in models { alert.addButton(withTitle: model.name) }
         alert.addButton(withTitle: "Cancel")
-        switch alert.runModal() {
-        case .alertFirstButtonReturn: add { try store.create(model: .phone) }
-        case .alertSecondButtonReturn: add { try store.create(model: .duo) }
-        case .alertThirdButtonReturn: add { try store.create(model: .watch) }
-        default: break
-        }
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        guard models.indices.contains(index) else { return }
+        add { try store.create(model: models[index]) }
     }
 
     @objc private func duplicateSelected() {

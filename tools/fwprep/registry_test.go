@@ -575,3 +575,35 @@ func TestRefreshRegistryRebuildsCorruptOrMissing(t *testing.T) {
 		t.Fatalf("rebuilt missing registry.bin invalid: %v", err)
 	}
 }
+
+// The mini has volume and power buttons, no ring switch, and a single composited plane.
+func TestPadDisplayAndButtons(t *testing.T) {
+	dt := &dtNode{props: []dtProp{{name: "model", value: []byte("iPad14,1")}},
+		children: []*dtNode{{props: []dtProp{{name: "name", value: []byte("disp0")}}}}}
+	var buttons, framebuffer bool
+	var visit func(*regNode)
+	visit = func(n *regNode) {
+		switch n.name {
+		case "buttons":
+			buttons = true
+		case "ringer":
+			t.Error("iPad has a ring switch")
+		}
+		if n.class == "IOMobileFramebufferShim" {
+			framebuffer = true
+			layers, _ := n.props.get("IOMFBNumLayers")
+			count, _ := layers.(vDict).get("MaxNumLayers")
+			full, _ := layers.(vDict).get("FullFrameRequired")
+			if count != vU32(1) || full != vBool(true) {
+				t.Errorf("iPad layers = %v", layers)
+			}
+		}
+		for _, child := range n.children {
+			visit(child)
+		}
+	}
+	visit(buildRegistry(dt, false))
+	if !buttons || !framebuffer {
+		t.Errorf("iPad buttons = %t, framebuffer = %t", buttons, framebuffer)
+	}
+}

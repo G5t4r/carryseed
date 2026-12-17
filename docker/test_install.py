@@ -33,6 +33,27 @@ def ipa(files):
 
 
 class SetupTests(unittest.TestCase):
+    def test_ipad_download_plan(self):
+        spec = importlib.util.spec_from_file_location("fetch", Path(__file__).with_name("fetch-firmware.py"))
+        fetch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fetch)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(sys, "argv", ["fetch", "--device", "iPad14,1", "--out", tmp]),
+            patch.object(fetch, "parse_zip_plan", return_value=[]) as plan,
+            patch("builtins.print"),
+        ):
+            self.assertEqual(fetch.main(), 0)
+        plan.assert_called_once_with(
+            "https://updates.cdn-apple.com/2026FallFCS/3817acb0-03ca-45b0-9e74-e37622c5d7a6/"
+            "iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
+            {
+                "Firmware/all_flash/DeviceTree.j310ap.im4p": 40094,
+                "141-09336-234.dmg.aea": 2415919104,
+                "141-10472-224.dmg.aea": 8053063680,
+            },
+        )
+
     def test_download_progress(self):
         spec = importlib.util.spec_from_file_location("fetch", Path(__file__).with_name("fetch-firmware.py"))
         fetch = importlib.util.module_from_spec(spec)

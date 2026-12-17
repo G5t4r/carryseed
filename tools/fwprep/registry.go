@@ -389,7 +389,8 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 		deviceAdded = map[string][]kv{"chosen": append(chosen,
 			kv{"chip-id", vData(u32(0x8160))}, kv{"board-id", vData(u32(0x0e))})}
 	}
-	if strings.HasPrefix(cstr(m), "iPad") {
+	pad := strings.HasPrefix(cstr(m), "iPad")
+	if pad {
 		deviceFills, deviceAdded = padFills, padAdded()
 	}
 	tree := dtToNodes(dt, id)
@@ -476,7 +477,9 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 	// The motion sensors: the phone's (a watch's are not fed by anything yet).
 	if !watch {
 		services = append(services, motionServices(id)...)
-		services = append(services, ringerService(id))
+		if !pad {
+			services = append(services, ringerService(id))
+		}
 	}
 
 	services = append(services, batteryService(id))
@@ -529,10 +532,16 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 		if find(tree, "multi-touch2") != nil {
 			bindMainTouch(touch, disp0, find(tree, "multi-touch"), find(tree, "als"))
 		}
-		disp0.children = append(disp0.children, &regNode{name: "disp0", class: "IOMobileFramebufferShim",
+		fb := &regNode{name: "disp0", class: "IOMobileFramebufferShim",
 			chain: append([]string{"IOMobileFramebufferShim", "IOMobileFramebuffer"}, base...), planes: 1, id: id.take(),
 			props: vDict{{"IOClass", vStr("IOMobileFramebufferShim")}, {"IOProviderClass", vStr("AppleARMIODevice")},
-				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}})
+				{"IOUserClientClass", vStr("IOMobileFramebufferUserClient")}, {"IOMFBDisplayExternal", vBool(false)}}}
+		if pad {
+			// One surface per swap. Keep full-screen Metal layers in the composite
+			// instead of letting MapKit take a separate plane (tiann/iDroid 94aaccb).
+			fb.props.set("IOMFBNumLayers", vDict{{"MaxNumLayers", vU32(1)}, {"FullFrameRequired", vBool(true)}})
+		}
+		disp0.children = append(disp0.children, fb)
 	}
 	if node := find(tree, "backlight"); node != nil && lcd(dt) {
 		node.children = append(node.children, backlightService(node, id))
@@ -811,7 +820,7 @@ const watchRegistryVersion = "3.1\n"
 const macRegistryVersion = "mac-3\n"
 
 // And of an iPad's tree.
-const padRegistryVersion = "1\n"
+const padRegistryVersion = "2\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {

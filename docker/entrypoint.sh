@@ -24,7 +24,7 @@ if [[ "$DEVICE" == Watch* ]]; then
   export IDROID_BATTERY_CHARGING="${IDROID_BATTERY_CHARGING:-false}"
 fi
 
-# fwprep writes an identity only for non-phone roots.
+# Only the original iPhone uses ikernel's default identity. The iPad serial comes from padFills.
 if [ -f "$ROOT_DIR/.system-volume" ]; then
   identity="$ROOT_DIR/System/Library/Caches/idroid/identity"
   installed=iPhone14,7
@@ -113,14 +113,14 @@ if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-installd ]; then
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
 fi
 
-if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-pkgclient ]; then
+if [ "$DEVICE" = iPhone14,7 ] && [ -f /opt/idroid/guest/idroid-pkgclient ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/idroid-pkgclient "$ROOT_DIR/usr/libexec/idroid-pkgclient"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-pkgclient"
 fi
 
 # Before fwprep jb, so a rootless boot can copy it into /var/jb/usr/lib.
-if ! "$WATCH" && [ -f /opt/idroid/guest/libroot.dylib ]; then
+if [ "$DEVICE" = iPhone14,7 ] && [ -f /opt/idroid/guest/libroot.dylib ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
   cp -f /opt/idroid/guest/libroot.dylib "$ROOT_DIR/usr/libexec/libroot.dylib"
   chmod 755 "$ROOT_DIR/usr/libexec/libroot.dylib"
@@ -220,7 +220,7 @@ python3 -I /opt/idroid/docker/volume-relay.py "$DATA/volume.sock" 27045 &
 # Safe mode (ikernel, after SpringBoard crashed twice with tweaks) ends with this boot, so its
 # notice of the boot before goes too.
 PACKAGE_ARGS=()
-if ! "$WATCH"; then
+if [ "$DEVICE" = iPhone14,7 ]; then
   rm -f "$ROOT_DIR/private/var/idroid/safe-mode.txt"
   packages_status() {  # sileo tweaks roothide error
     local installed

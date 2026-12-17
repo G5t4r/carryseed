@@ -668,23 +668,9 @@ private final class SetupView: NSView {
         let total: Int64?
     }
 
-    private struct Device {
-        let name: String
-        let symbol: String
-        var subtitle: String?    // this window's device: selected
-        var creatable = true     // one Window > Devices can make
-    }
+    // Same order as New Device, with this window's model selected.
+    private let devices = DeviceModel.allCases
 
-    // The kinds of device, this window's one selected.
-    private var devices: [Device] {
-        let model = vm.device.model
-        return [
-            Device(name: "iPhone", symbol: "iphone", subtitle: model == .phone ? model.subtitle : nil),
-            Device(name: "iPhone Duo", symbol: "rectangle.split.2x1", subtitle: model == .duo ? model.subtitle : nil),
-            Device(name: "iPad", symbol: "ipad", creatable: false),
-            Device(name: "Apple Watch", symbol: "applewatch", subtitle: model == .watch ? model.subtitle : nil),
-        ]
-    }
     private enum State: Equatable {
         case ready, starting, stopping, setup(Int), unresponsive
     }
@@ -889,9 +875,10 @@ private final class SetupView: NSView {
             return
         }
 
+        let os = vm.device.model.os
         let name = label("Carryseed", size: 30, weight: .bold)
         add(name)
-        let line = label(newState == .ready ? "iOS on your Mac" : vm.device.model.subtitle, size: 15,
+        let line = label(newState == .ready ? "\(os) on your Mac" : vm.device.model.subtitle, size: 15,
                          color: .secondaryLabelColor)
         add(line)
         stack.setCustomSpacing(18, after: seed)
@@ -903,7 +890,7 @@ private final class SetupView: NSView {
             let devices = deviceGrid(tall: !compactReady)
             add(devices)
             stack.setCustomSpacing(28, after: devices)
-            let button = NSButton(title: "Start iOS", target: self, action: #selector(pressedStart))
+            let button = NSButton(title: "Start \(os)", target: self, action: #selector(pressedStart))
             button.bezelStyle = .push
             button.controlSize = .extraLarge
             button.bezelColor = .controlAccentColor
@@ -915,10 +902,10 @@ private final class SetupView: NSView {
             add(button)
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
             stack.setCustomSpacing(16, after: button)
-            add(label("The first start downloads about 11 GB of iOS firmware from Apple and takes a while. "
+            add(label("The first start downloads about 11 GB of \(os) firmware from Apple and takes a while. "
                       + "Later starts take seconds.", size: 12, color: .secondaryLabelColor))
         case .starting, .stopping:
-            let text = newState == .stopping ? "Stopping iOS…" : "Starting iOS…"
+            let text = newState == .stopping ? "Stopping \(os)…" : "Starting \(os)…"
             let row = NSStackView(views: [spinner(), label(text, size: 15, weight: .semibold)])
             row.spacing = 8
             stack.addArrangedSubview(row)
@@ -929,14 +916,14 @@ private final class SetupView: NSView {
                 : vm.failure
             let heading = NSStackView(views: [
                 error == nil ? spinner() : symbol("exclamationmark.triangle.fill", size: 15, color: .systemOrange),
-                label(error == nil ? "Setting up iOS…" : "Linux unavailable", size: 15, weight: .semibold),
+                label(error == nil ? "Setting up \(os)…" : "Linux unavailable", size: 15, weight: .semibold),
             ])
             heading.spacing = 8
             stack.addArrangedSubview(heading)
             let steps = column([], spacing: 10)
             steps.alignment = .leading
             add(steps)
-            let labels = ["Start Linux", "Download iOS firmware from Apple", "Prepare iOS", "First boot"]
+            let labels = ["Start Linux", "Download \(os) firmware from Apple", "Prepare \(os)", "First boot"]
             for (offset, text) in labels.enumerated() {
                 let index = offset - 1
                 let failed = index == -1 && error != nil
@@ -1010,22 +997,22 @@ private final class SetupView: NSView {
         return view
     }
 
-    private func card(_ device: Device, tall: Bool = false) -> NSView {
-        let selected = device.subtitle != nil
+    private func card(_ device: DeviceModel, tall: Bool = false) -> NSView {
+        let selected = device == vm.device.model
         let box = NSBox()
         box.boxType = .custom
         box.cornerRadius = tall ? 14 : 10
         box.borderWidth = selected ? 2 : 1
         box.borderColor = selected ? .controlAccentColor : .separatorColor
         box.fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
-        box.toolTip = device.subtitle.map { "Selected device · \($0)" }
-            ?? (device.creatable ? "Create one in Window > Devices." : "\(device.name) support is coming soon.")
-        let image = symbol(device.symbol, size: tall ? 28 : 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
+        box.toolTip = selected ? "Selected device · \(device.subtitle)" : "Create one in Window > Devices."
+        let icon = device == .duo ? "rectangle.split.2x1" : device.symbol
+        let image = symbol(icon, size: tall ? 28 : 22, color: selected ? .controlAccentColor : .secondaryLabelColor)
         image.heightAnchor.constraint(equalToConstant: tall ? 36 : 28).isActive = true
         let name = NSTextField(labelWithString: device.name)
         name.font = .systemFont(ofSize: tall ? 14 : 12, weight: .semibold)
         name.textColor = selected ? .labelColor : .secondaryLabelColor
-        let detail = NSTextField(labelWithString: device.subtitle ?? (device.creatable ? "  In Devices  " : "  Coming soon  "))
+        let detail = NSTextField(labelWithString: selected ? device.subtitle : "  In Devices  ")
         detail.font = .systemFont(ofSize: tall ? 11 : 10, weight: .medium)
         detail.textColor = .secondaryLabelColor
         if !selected {
@@ -1761,8 +1748,8 @@ private final class Settings: NSObject {
         let path = NSTextField(wrappingLabelWithString: (vm.disk.path as NSString).abbreviatingWithTildeInPath)
         path.isSelectable = true
         path.widthAnchor.constraint(equalToConstant: 295).isActive = true
+        reset.title = "Reset \(vm.device.model.os)…"
         if vm.device.model == .watch {
-            reset.title = "Reset watchOS…"
             charging.title = "On Charger"
         }
         reset.target = self
@@ -2235,7 +2222,7 @@ private final class Settings: NSObject {
     func refresh() {
         resources["vmCPU"]?.integerValue = vm.device.cpu
         resources["vmMemory"]?.integerValue = vm.device.setting("vmMemory", vm.device.model.defaultMemory, GuestVM.memoryRange)
-        if vm.device.model == .phone { refreshCamera() }
+        if vm.device.model.supportsCamera { refreshCamera() }
         refreshVM()
         refreshPackages()
         request()
@@ -2754,7 +2741,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
                 DispatchQueue.main.async { self?.view.volume.show(level) }
             }
             audio?.start()
-            if vm.device.model == .phone { cameraLink.start(port: cameraPort) }
+            if vm.device.model.supportsCamera { cameraLink.start(port: cameraPort) }
             app.syncZone(vm)
             location.start()
         } else {
@@ -3018,12 +3005,12 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
     // iOS turns the app if it has a landscape layout; the window turns the picture either way.
     @objc func rotateDevice(_ sender: NSMenuItem) {
-        guard vm.device.model == .phone else { return }
+        guard vm.device.model.supportsRotation else { return }
         let turn = max(-1, min(1, view.turn + sender.tag))
         guard turn != view.turn else { return }
         // The picture keeps its scale: points of the window a pixel of the panel.
         let before = view.displaySize
-        let scale = before.width > 0 ? view.bounds.width / before.width : 1.0 / 3
+        let scale = before.width > 0 ? view.bounds.width / before.width : 1.0 / vm.device.model.scale
         view.turn = turn
         panel.motion.setTurn(turn)
         fitWindowToPicture(width: view.displaySize.width * scale)
@@ -3087,7 +3074,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let picker = NSOpenPanel()
         picker.allowedContentTypes = [UTType(filenameExtension: "ipa")!]
         picker.allowsMultipleSelection = true
-        picker.message = "Choose unencrypted .ipa files to install in iOS"
+        picker.message = "Choose unencrypted .ipa files to install in \(vm.device.model.os)"
         // Its own window: a sheet on the narrow phone-shaped window would not fit.
         picker.begin { [weak self] response in
             if response == .OK {
@@ -3105,7 +3092,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     // Files join a queue and install one at a time, in order; a failure does not stop the rest.
     func install(_ files: [URL]) {
-        guard vm.device.model == .phone, !closing else { return }
+        guard vm.device.model.supportsAppInstall, !closing else { return }
         let new = files.filter { file in !installQueue.contains(file) }
         guard !new.isEmpty else { return }
         installQueue += new
@@ -3225,7 +3212,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         menu.addItem(withTitle: "Install App…", action: #selector(chooseApp), keyEquivalent: "").target = self
         menu.addItem(.separator())
         if installedApps.isEmpty {
-            menu.addItem(withTitle: vm.webPanelURL == nil ? "iOS Is Not Running" : "No Apps Installed",
+            menu.addItem(withTitle: vm.webPanelURL == nil ? "\(vm.device.model.os) Is Not Running" : "No Apps Installed",
                          action: nil, keyEquivalent: "").isEnabled = false
         }
         for app in installedApps {
@@ -3278,7 +3265,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
               let app = installedApps.first(where: { $0.bundle == bundle }) else { return }
         let alert = NSAlert()
         alert.messageText = "Uninstall “\(app.name)”?"
-        alert.informativeText = "The app and its data are removed from iOS."
+        alert.informativeText = "The app and its data are removed from \(vm.device.model.os)."
         alert.addButton(withTitle: "Uninstall").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -3329,8 +3316,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             if item.representedObject as? String == LocationSync.Mode.custom.rawValue, let c = location.custom {
                 item.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
             }
-        case #selector(rotateDevice(_:)), #selector(chooseApp): return vm.device.model == .phone
-        case #selector(restartSpringBoard): return vm.device.model == .phone && vm.webPanelURL != nil
+        case #selector(rotateDevice(_:)): return vm.device.model.supportsRotation
+        case #selector(chooseApp): return vm.device.model.supportsAppInstall
+        case #selector(restartSpringBoard): return vm.device.model.supportsAppInstall && vm.webPanelURL != nil
         default: break
         }
         return true
@@ -3441,7 +3429,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func press(_ tag: Int) {
-        if tag == 0x40 && vm.device.model == .phone {
+        if tag == 0x40 && [.phone, .pad].contains(vm.device.model) {
             view.homeSwipe()
             return
         }
@@ -3689,10 +3677,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, DevicesWindowD
         let files = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "ipa" }
         guard !files.isEmpty else { return }
         guard launched else { pendingFiles += files; return }
-        if let target = keyDevice ?? (controllers.count == 1 ? controllers.values.first : nil), !target.closing, target.vm.device.model == .phone {
+        if let target = keyDevice ?? (controllers.count == 1 ? controllers.values.first : nil), !target.closing, target.vm.device.model.supportsAppInstall {
             target.install(files)
         } else if let store {
-            let devices = store.devices.filter { $0.model == .phone && controllers[$0.id]?.closing != true }
+            let devices = store.devices.filter { $0.model.supportsAppInstall && controllers[$0.id]?.closing != true }
             guard !devices.isEmpty else { return }
             let alert = NSAlert()
             alert.messageText = "Choose a device to install the apps on"

@@ -3,24 +3,27 @@
 import AppKit
 
 // Adapted from upstream tiann/iDroid 73a2caa. Panel sizes match tools/fwprep/identity.go.
-enum DeviceModel: String {
+enum DeviceModel: String, CaseIterable {
     case phone = "iPhone14,7"
     case duo = "iPhone19,4"
+    case pad = "iPad14,1"
     case watch = "Watch7,1"
 
     var name: String {
         switch self {
         case .phone: return "iPhone"
         case .duo: return "iPhone Duo"
+        case .pad: return "iPad"
         case .watch: return "Apple Watch"
         }
     }
-    var symbol: String { self == .watch ? "applewatch" : "iphone" }
-    var os: String { self == .watch ? "watchOS" : "iOS" }
+    var symbol: String { self == .pad ? "ipad" : self == .watch ? "applewatch" : "iphone" }
+    var os: String { self == .pad ? "iPadOS" : self == .watch ? "watchOS" : "iOS" }
     var subtitle: String {
         switch self {
         case .phone: return "iPhone 14 · iOS 27.2.1"
         case .duo: return "iPhone Duo · iOS 27.2.1"
+        case .pad: return "iPad mini · iPadOS 27.2.1"
         case .watch: return "Apple Watch Series 9 · watchOS 27.2"
         }
     }
@@ -28,11 +31,21 @@ enum DeviceModel: String {
         switch self {
         case .phone: return CGSize(width: 1170, height: 2532)
         case .duo: return CGSize(width: 1398, height: 2034)
+        case .pad: return CGSize(width: 1488, height: 2266)
         case .watch: return CGSize(width: 352, height: 430)
         }
     }
-    var scale: CGFloat { self == .watch ? 2 : 3 }
-    @MainActor var defaultMemory: Int { self == .watch ? 4096 : GuestVM.defaultMemory }
+    var scale: CGFloat { self == .watch || self == .pad ? 2 : 3 }
+    var supportsRotation: Bool { self == .phone || self == .pad }
+    var supportsCamera: Bool { self == .phone || self == .pad }
+    var supportsAppInstall: Bool { self == .phone || self == .pad }
+    @MainActor var defaultMemory: Int {
+        switch self {
+        case .pad: return 8192
+        case .watch: return 4096
+        case .phone, .duo: return GuestVM.defaultMemory
+        }
+    }
 }
 
 @MainActor

@@ -23,17 +23,23 @@ type cameraLens struct {
 // whose root has no identity file, or the identity's target_type on another device's root.
 const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
 
+const padCameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/J310/AVCaptureSession.plist"
+
 func cameraProfileFor(root string) string {
 	data, err := os.ReadFile(filepath.Join(root, "System/Library/Caches/idroid", identityFile))
 	if err != nil {
 		return cameraProfile
 	}
+	fallback := cameraProfile
 	for _, line := range strings.Split(string(data), "\n") {
+		if line == "machine=iPad14,1" {
+			fallback = padCameraProfile
+		}
 		if target, ok := strings.CutPrefix(line, "target_type="); ok && target != "" {
 			return "System/Library/PrivateFrameworks/CMCapture.framework/" + strings.ToUpper(target) + "/AVCaptureSession.plist"
 		}
 	}
-	return cameraProfile
+	return fallback
 }
 
 // The lens names the app's inventory uses, and what the guest provider makes of each: the stream
@@ -41,6 +47,9 @@ func cameraProfileFor(root string) string {
 // stream answers (iDroidPortType). "Back Ultra Wide Camera" is the back camera at its widest zoom
 // ratio (the app's CameraLink.widestZoom); its D27 device is the profile's ultra wide one.
 const ultraWideCamera = "Back Ultra Wide Camera"
+
+// J310's Center Stage lens is its only front camera (tiann/iDroid 861fe16).
+const padFrontCamera = "Front Ultra Wide Camera"
 
 var cameraLensKinds = map[string]struct {
 	stream int
@@ -118,6 +127,16 @@ func cameraCmd(args []string) error {
 	if err = writeCameraFile(path, profile); err != nil {
 		return err
 	}
+	// CMCapture reads J310, but guest/camera/provider.m reads D27 on every device.
+	if path == filepath.Join(root, padCameraProfile) {
+		provided := filepath.Join(root, cameraProfile)
+		if err = os.MkdirAll(filepath.Dir(provided), 0755); err != nil {
+			return err
+		}
+		if err = writeCameraFile(provided, profile); err != nil {
+			return err
+		}
+	}
 	if err = defaultCameraEncoding(root); err != nil {
 		return err
 	}
@@ -134,17 +153,29 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 	seen := map[string]bool{}
 	// The back camera's preset names, which the ultra wide device takes where it has none.
 	backPresets := map[string]any{}
+	hasFront := false
 	for _, entry := range devices {
 		device, _ := entry.(map[string]any)
-		if unique, _ := device["uniqueName"].(string); unique == "Back Camera" {
+		switch unique, _ := device["uniqueName"].(string); unique {
+		case "Back Camera":
 			multi, _ := device["MultiStream"].(map[string]any)
 			backPresets, _ = multi["AVCaptureSessionPresets"].(map[string]any)
+		case "Front Camera":
+			hasFront = true
 		}
 	}
 	for _, entry := range devices {
 		device, _ := entry.(map[string]any)
 		unique, _ := device["uniqueName"].(string)
 		name := profileLensName(unique)
+		if unique == padFrontCamera && !hasFront {
+			// Presented as the phone's front camera: under its own name, with the phone's port
+			// type, iPadOS never opened it. Its distortion correction is the Apple ISP's.
+			name = "Front Camera"
+			device["uniqueName"] = name
+			delete(device, "geometricDistortionCorrection")
+			delete(device, "GeometricDistortionCorrectionExpandsImageDimensions")
+		}
 		lens, ok := lenses[name]
 		if !ok || seen[name] {
 			continue
@@ -162,11 +193,11 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 		}
 		if len(presets) == 0 {
 			if name == ultraWideCamera { // optional: only this lens is left out
-				fmt.Fprintf(os.Stderr, "camera: %s has no D27 session presets; left out\n", name)
+				fmt.Fprintf(os.Stderr, "camera: %s has no session presets; left out\n", name)
 				delete(seen, name)
 				continue
 			}
-			return nil, fmt.Errorf("%s has no D27 session presets", name)
+			return nil, fmt.Errorf("%s has no session presets", name)
 		}
 		format := fmt.Sprintf("%dx%d", lens.Width, lens.Height)
 		video := format
@@ -210,11 +241,11 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte
 	// The ultra wide lens is optional: a profile without its device keeps the other two.
 	want := len(lenses)
 	if _, wide := lenses[ultraWideCamera]; wide && !seen[ultraWideCamera] {
-		fmt.Fprintf(os.Stderr, "camera: the D27 profile has no ultra wide device; %s left out\n", ultraWideCamera)
+		fmt.Fprintf(os.Stderr, "camera: the profile has no rear ultra wide device; %s left out\n", ultraWideCamera)
 		want--
 	}
 	if len(active) == 0 || len(active) != want {
-		return nil, fmt.Errorf("no matching D27 profile for the available lenses")
+		return nil, fmt.Errorf("no matching camera profile for the available lenses")
 	}
 	profile["AVCaptureDevices"] = active
 	// Trim the firmware's large initial camera memory pools and turn off Apple-ISP/Neural
