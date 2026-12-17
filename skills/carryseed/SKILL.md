@@ -104,6 +104,10 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   edge upward (`y` = height - 5 to about a third of the height). Inside an app on an iPad that
   swipe opens the app switcher, not the Home Screen.
 - If the Home Screen does not answer a tap on an icon, open the app with `open bundle=…`.
+- **If `key name=home` changes nothing**, read the screen: iOS is probably asking a question of
+  its own ("Allow “Maps” to use your location?"), and until it is answered neither Home nor a
+  swipe does anything. Tap one of its buttons (the private choice, such as "Don't Allow", unless
+  the user's task needs the other).
 - **To submit a field**, end the text with a newline (`type text=$'lighthouse\n'`) or use
   `key name=return`.
 

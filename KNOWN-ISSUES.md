@@ -95,13 +95,13 @@ Also known:
   asks you before an agent's action that looks risky (since 0.8) by the words on the control and
   by what the agent says of it: a control without a label, or with an unusual one, is not
   recognized. Tried on an iPhone 14, an iPad Air and an iPhone Duo (0.8.1): a watch was not.
-- On an iPad, while Maps is in front the device takes no input: clicks, the Home and Lock
-  buttons and an agent's actions all do nothing (seen on the iPad Air, 0.8.1). The picture goes
-  on. Opening another app from outside (`carryseed open bundle=…`, or restarting the device)
-  gets out of it. Not yet understood.
   Text on the screen is read by macOS's text recognition: Chinese, Japanese and English read
   well, also mixed in one line (since 0.7.1); a line that mixes Korean with another script, and
   single letters such as keyboard keys, are often misread.
+- While iOS asks a question of its own ("Allow “Maps” to use your location?"), the Home button
+  and the swipe up from the bottom edge do nothing until it is answered, as on a real device:
+  tap one of its buttons. (Until 0.8.2 this was listed as an iPad taking no input while Maps is
+  in front: it was Maps's location question, which the taps had missed.)
 - The iPads have no camera (since 0.6.11): Camera opens with a black preview, and its capture
   service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
   iPad mini sent it back to the Lock Screen: one of iPadOS's camera shaders crashes the Mac's
