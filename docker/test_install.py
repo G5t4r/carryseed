@@ -178,6 +178,39 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((self.app / "__MACOSX").exists())
         self.assertFalse((self.out / "ignored").exists())
 
+    def test_extract_leading_dot(self):
+        # Members spelled ./Payload/... are the payload too, under the same checks.
+        data = ipa({
+            "./Payload/": b"",
+            "./Payload/X.app/Info.plist": plistlib.dumps({"CFBundleIdentifier": "dev.test.x"},
+                                                        fmt=plistlib.FMT_BINARY),
+            "./Payload/X.app/X": b"binary",
+            "././Payload/X.app/sub/link": "../X",
+            "./Payload/X.app/abs": "/etc/passwd",
+            "./Payload/._X.app": b"",
+            "./Payload/X.app/__MACOSX/file": b"",
+            "./ignored": b"",
+        })
+        self.assertEqual(panel.extract_ipa(data, self.out), ("X.app", "dev.test.x"))
+        self.assertEqual((self.app / "X").read_bytes(), b"binary")
+        self.assertEqual((self.app / "X").stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.app / "sub/link").read_bytes(), b"binary")
+        self.assertFalse((self.app / "abs").exists())
+        self.assertFalse((self.app / "__MACOSX").exists())
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["Payload"])
+        self.assertEqual(sorted(p.name for p in (self.out / "Payload").iterdir()), ["X.app"])
+
+    def test_leading_dot_traversal(self):
+        for name in ("./Payload/../../bad", "./Payload/X.app/../../../bad"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as out:
+                with self.assertRaises(ValueError):
+                    panel.extract_ipa(ipa({"Payload/X.app/X": b"", name: b"bad"}), Path(out) / "ipa")
+                self.assertFalse(any(p.name == "bad" for p in Path(out).rglob("*")))
+        # Not under Payload/ at all once the ./ is gone: left out, like any other member.
+        with tempfile.TemporaryDirectory() as out:
+            panel.extract_ipa(ipa({"Payload/X.app/X": b"", "./../Payload/X.app/bad": b"bad"}), Path(out) / "ipa")
+            self.assertFalse(any(p.name == "bad" for p in Path(out).rglob("*")))
+
     def test_encrypted_main(self):
         data = ipa({"Payload/X.app/Info.plist": plistlib.dumps({"CFBundleExecutable": "Runner"}),
                     "Payload/X.app/Runner": macho(1)})

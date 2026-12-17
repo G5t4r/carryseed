@@ -650,9 +650,12 @@ def extract_ipa(source, out: Path):
     links = []
     with zipfile.ZipFile(source) as archive:
         for info in archive.infolist():
-            if not info.filename.startswith("Payload/"):
+            # Some archivers (zip -r x.ipa ./Payload) spell the members ./Payload/...: the same
+            # payload. The checks below see the name without it.
+            name = re.sub(r"^(?:\./)+", "", info.filename)
+            if not name.startswith("Payload/"):
                 continue
-            parts = Path(info.filename).parts
+            parts = Path(name).parts
             if ".." in parts or "\0" in info.orig_filename:
                 raise ValueError("Unsafe IPA path")
             if any(p.startswith("._") or p == "__MACOSX" for p in parts):
