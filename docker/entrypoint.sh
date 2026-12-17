@@ -151,6 +151,11 @@ GPU_ARGS=(--gpu "$IDROID_GPU_HOST"
           --guest-env CA_DISABLE_PRECOMPILED_PIPELINES=1 --guest-env CA_DISABLE_COMPRESSED_CG_IMAGES=1
           --guest-env RB_DISABLE_GPU=1 --guest-env CA_DISABLE_COMPUTE_BLUR=1
           --guest-env CA_DISABLE_BACKDROP_COMPUTE=1)
+# A watch's backboardd composites on the CPU and its apps draw on the GPU, as upstream
+# tiann/iDroid boots a watch (Gpu.java, Probe.APPS). With backboardd on the GPU, Carousel's
+# display-state change to off never completes and its backlight watchdog ends it
+# ("BLS CA_DS watchdog ... transitionToCADisplayState:off"): the face never shows.
+if "$WATCH"; then GPU_ARGS+=(--gpu-not backboardd); fi
 
 # Refresh launchd overrides and re-prune outdated roots even without guest helpers.
 fwprep job -root "$ROOT_DIR" >/dev/null || echo "fwprep job failed; booting with the jobs as they are" >&2
