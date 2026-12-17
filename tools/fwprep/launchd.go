@@ -709,5 +709,10 @@ func jobCmd(args []string) error {
 	if err := refreshWatchCachePatches(*root); err != nil {
 		return err
 	}
-	return ensureOwnJobs(*root)
+	if err := ensureOwnJobs(*root); err != nil {
+		return err
+	}
+	// The service runs this before every boot.
+	clearSetAside(*root)
+	return nil
 }
