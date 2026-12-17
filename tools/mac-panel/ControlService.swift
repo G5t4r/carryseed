@@ -743,7 +743,10 @@ final class ControlService: @unchecked Sendable {
         final class Box: @unchecked Sendable { var allowed = false; var dismiss: (() -> Void)? }
         let box = Box()
         let title = "Let the agent \(what) on \(device.name)?"
-        let detail = (reasons + ["Carryseed asks before an agent does what may pay, send or delete (Settings > Agents)."]).joined(separator: "\n\n")
+        let why = mode == "always"
+            ? "Carryseed asks before every action of an agent (Settings > Agents)."
+            : "Carryseed asks before an agent does what may pay, send or delete (Settings > Agents)."
+        let detail = (reasons + [why]).joined(separator: "\n\n")
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 guard let host = self.host else { done.signal(); return }

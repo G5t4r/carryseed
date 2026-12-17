@@ -104,7 +104,8 @@ Text is read on the Mac by macOS's own text recognition.
 ## You stay in charge
 
 - **You see what it does.** While an agent works, the device's window shows each action: a
-  ring where it taps, a line where it swipes, and a bar at the top that names the action
+  ring where it taps, a dot with a tail that flies the way it swipes, and a bar at the top
+  that names the action
   ("Agent: Tap “General”"). The agent's own pictures of the screen do not have these marks.
 - **You can stop it.** Click **Stop** on that bar, or choose **Device > Stop Agents**
   (Command-period). Every action is then refused, and the agent is told you stopped it, until
