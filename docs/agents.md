@@ -42,7 +42,8 @@ Install the Carryseed skill so you can operate iOS devices running in Carryseed 
 3. When that works, show me what is on the device's screen.
 ```
 
-After that, just ask: "in Carryseed, open Settings and turn on Dark Mode". The skill is also in
+The agent will ask your permission to save the file and to run `carryseed`; some agents need
+the skills folder made by hand first. After that, just ask: "in Carryseed, open Settings and turn on Dark Mode". The skill is also in
 the repository, [skills/carryseed/SKILL.md](../skills/carryseed/SKILL.md). It needs no MCP
 setup; an agent without a shell can use MCP instead:
 

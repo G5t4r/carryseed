@@ -13,10 +13,10 @@ screen, decide, act, look again.
 
 ## Before you start
 
-1. Find the command. Use the first that exists:
-   - `carryseed` (on the path when Carryseed was installed with Homebrew)
-   - `/Applications/Carryseed.app/Contents/MacOS/carryseed`
-2. Run `carryseed devices`.
+1. Run `carryseed devices`. If the shell does not find `carryseed` (it is on the path when
+   Carryseed was installed with Homebrew), use
+   `/Applications/Carryseed.app/Contents/MacOS/carryseed` in its place everywhere below.
+2. Read the answer.
    - "Carryseed is not serving agents": ask the user to open Carryseed and turn on **Settings >
      Agents > Let agents see devices' screens**, and **Let agents control devices** if you are
      to act. You cannot turn these on yourself; do not try.
@@ -24,17 +24,17 @@ screen, decide, act, look again.
      downloads firmware and takes several minutes.
    - `"actions": false`: you may look but not act, until the user turns on **Let agents
      control devices**.
-3. If the command is missing, Carryseed 0.7 or later is not installed: tell the user
+3. If neither command exists, Carryseed 0.7 or later is not installed: tell the user
    (`brew install --cask everettjf/tap/carryseed`, or https://carryseed.com). Do not install it
    yourself unless they ask.
 
 ## Looking
 
 ```sh
-carryseed screen out=/tmp/carryseed-screen.jpg
+carryseed screen out=FILE.jpg
 ```
 
-This saves a picture of the screen and prints JSON: `frame` (a number for this picture),
+This saves a picture of the screen in FILE.jpg (use a temporary file of yours) and prints JSON: `frame` (a number for this picture),
 `width` and `height`, and `texts`, every piece of text on the screen with its center `x`, `y`
 and size `w`, `h`.
 
@@ -76,8 +76,16 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   lists where; use `x` and `y`, or `index=N`.
 - **Pass `frame`** from your last `screen` when you tap by `x` and `y`, so a tap never lands on
   a page that has since changed.
-- **Look again after an action that reports `"changed": true`** before deciding the next one.
-  If it reports `false`, the tap did nothing: do not repeat it blindly, look at the picture.
+- **Look again after every action** before deciding the next one. `"changed": false` means the
+  tap did nothing: do not repeat it blindly, look at the picture. `"changed": true` means only
+  that something on the screen changed, not that your tap did what you meant: check.
+- **After `open`, look before you tap.** An app can still be arriving, and on its first open
+  it often shows a welcome screen or asks about iCloud or notifications: dismiss those
+  ("Continue", "Not Now", "Don't Allow") and go on.
+- **A page is often longer than the screen.** If what you want is not in `texts`, scroll and
+  look again before concluding it is not there. iOS's Settings differ between versions: go by
+  what the screen shows, not by where a setting used to be.
+- **Finish an edit** with the app's own Done or checkmark button before leaving, so it is saved.
 - **Scroll** with a swipe inside the list. **Go back** with the back button at the top left of
   the picture, or a swipe from the left edge (`x=2`) to the right.
 - **Unlock** a device showing the Lock Screen, and **go Home** on a device without a Home
