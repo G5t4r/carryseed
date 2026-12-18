@@ -844,6 +844,7 @@ static void frontAppForHost(void) {
 + (instancetype)generalPasteboard;
 @property (nonatomic, copy) NSString *string;
 @property (nonatomic, readonly) NSInteger changeCount;
+- (void)setData:(NSData *)data forPasteboardType:(NSString *)type;
 @end
 
 // Pasteboard.framework's connection to the pasteboard's daemon (pasted). iOS asks the user
@@ -892,16 +893,21 @@ static NSString *allowFrontAppToPaste(NSInteger changeCount) {
 }
 
 static NSString *const kPasteText = @"/private/var/idroid/paste-text";
+static NSString *const kPasteImage = @"/private/var/idroid/paste-image";
 static NSString *const kPasteResult = @"/private/var/idroid/paste-result";
 
 // "-paste": puts the text the host left in kPasteText on the general pasteboard (the host then
 // presses Command-V on the device's keyboard: an agent's text that the keyboard's keys cannot
-// type), and says in kPasteResult whether it is there. The text's file is removed at once.
-static void pasteFromHost(void) {
-  NSString *text = [NSString stringWithContentsOfFile:kPasteText encoding:NSUTF8StringEncoding error:nil];
-  unlink(kPasteText.fileSystemRepresentation);
-  NSString *result = @"no text";
-  if (text.length) {
+// type, or what the Mac's user copied there), and says in kPasteResult whether it is there.
+// "-paste-image": the same for the PNG picture the host left in kPasteImage. The host's file
+// is removed at once.
+static void pasteFromHost(BOOL image) {
+  NSString *file = image ? kPasteImage : kPasteText;
+  NSData *png = image ? [NSData dataWithContentsOfFile:file] : nil;
+  NSString *text = image ? nil : [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+  unlink(file.fileSystemRepresentation);
+  NSString *result = image ? @"no picture" : @"no text";
+  if (image ? png.length > 0 : text.length > 0) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_LAZY); });
     @try {
@@ -911,7 +917,8 @@ static void pasteFromHost(void) {
         // Whether it took is told by the count of changes: reading the text back would have
         // iOS ask the user whether this daemon may paste.
         NSInteger before = board.changeCount;
-        board.string = text;
+        if (image) [board setData:png forPasteboardType:@"public.png"];
+        else board.string = text;
         if (board.changeCount == before) result = @"not kept";
         else {
           // (When this fails the text is still there: iOS then asks before the app pastes.)
@@ -968,8 +975,8 @@ static void openAppByte(char c) {
     frontAppForHost();
     return;
   }
-  if (!strcmp(line, "-paste")) {
-    pasteFromHost();
+  if (!strcmp(line, "-paste") || !strcmp(line, "-paste-image")) {
+    pasteFromHost(line[6] != 0);
     return;
   }
   if (!strcmp(line, "-respring")) {

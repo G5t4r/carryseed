@@ -986,86 +986,20 @@ def paste_text(text, fifo=None, data=None, wait=3.0):
     return "iOS does not answer" if answer is None else answer
 
 
-_clipboard_lock = threading.Lock()
-_CLIPBOARD_LIMIT = 16 * 1024 * 1024
+PASTE_IMAGE_LIMIT = 16 * 1024 * 1024
 
 
-class ClipboardError(Exception):
-    def __init__(self, message, status=HTTPStatus.SERVICE_UNAVAILABLE):
-        super().__init__(message)
-        self.status = status
-
-
-def _clipboard_socket(base, timeout):
-    for metadata in base.glob("*/.com.apple.mobile_container_manager.metadata.plist"):
-        info = _plist(metadata)
-        if not info or info.get("MCMMetadataIdentifier") != "dev.idroid.clip":
-            continue
-        directory = metadata.parent
-        try:
-            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except FileNotFoundError:
-            continue
-        try:
-            st = os.stat(".idroid-clip.sock", dir_fd=fd, follow_symlinks=False)
-            if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-                raise ClipboardError("Clipboard helper socket has unsafe permissions")
-            path = str(directory / ".idroid-clip.sock")
-            if len(os.fsencode(path)) >= 104:
-                path = f"/proc/self/fd/{fd}/.idroid-clip.sock"
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            try:
-                sock.connect(path)
-                return sock
-            except OSError:
-                sock.close()
-                raise
-        except (FileNotFoundError, ConnectionRefusedError):
-            continue
-        finally:
-            os.close(fd)
-    return None
-
-
-def transfer_clipboard(command, payload, data=None, timeout=15):
-    """Send one bounded request; retry only an explicit inactive response."""
-    deadline = time.monotonic() + timeout
-    if not _clipboard_lock.acquire(timeout=timeout):
-        raise ClipboardError("Another clipboard transfer is still running", HTTPStatus.CONFLICT)
-    try:
-        if not open_app("dev.idroid.clip"):
-            raise ClipboardError("Cannot open clipboard helper")
-        base = Path(data or DATA) / "root/private/var/mobile/Containers/Data/Application"
-        while time.monotonic() < deadline:
-            remaining = deadline - time.monotonic()
-            try:
-                sock = _clipboard_socket(base, remaining)
-            except OSError as e:
-                raise ClipboardError(f"Cannot connect to clipboard helper: {e.strerror}") from e
-            if sock is None:
-                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-                continue
-            try:
-                with sock:
-                    sock.settimeout(max(0.01, deadline - time.monotonic()))
-                    sock.sendall(command + struct.pack(">I", len(payload)) + payload)
-                    reply = sock.recv(1)
-            except (OSError, TimeoutError) as e:
-                raise ClipboardError("Clipboard transfer could not be confirmed") from e
-            if reply == b"\x01":
-                return
-            if reply == b"\x03":
-                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
-                continue
-            if reply == b"\x00":
-                raise ClipboardError("iOS could not save the clipboard")
-            if reply == b"\x02":
-                raise ClipboardError("Clipboard data was rejected", HTTPStatus.BAD_REQUEST)
-            raise ClipboardError("Clipboard helper returned an invalid response")
-        raise ClipboardError("Clipboard helper did not become ready")
-    finally:
-        _clipboard_lock.release()
+def paste_image(png, fifo=None, data=None, wait=5.0):
+    """Has idroid-installd put a PNG picture on iOS's pasteboard, as paste_text does text.
+    Returns its answer: "ok", or why not."""
+    if not isinstance(png, bytes) or not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > PASTE_IMAGE_LIMIT:
+        raise ValueError("image must be a PNG of at most 16 MiB")
+    folder = Path(data or DATA) / "root/private/var/idroid"
+    fd = os.open(folder / "paste-image", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(png)
+    answer = _ask_installd(b"-paste-image\n", "paste-result", fifo, data, wait)
+    return "iOS does not answer" if answer is None else answer
 
 
 def restart_springboard(fifo=None):
@@ -1465,8 +1399,8 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 self.send_error(HTTPStatus.FORBIDDEN, "cross-origin or non-JSON control request rejected")
                 return
             n = int(self.headers.get("Content-Length", "0"))
-            if self.path == "/api/clipboard" and n > (_CLIPBOARD_LIMIT * 4 // 3 + 4096):
-                self._json({"error": "Clipboard data is too large"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            if self.path == "/api/paste" and n > (PASTE_IMAGE_LIMIT * 4 // 3 + 4096):
+                self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the picture is too large")
                 self.close_connection = True
                 return
             raw = self.rfile.read(n) if n > 0 else b"{}"
@@ -1502,32 +1436,6 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 self._json({"zone": data.get("zone"), "changed": changed,
                             "announced": changed and announce_time_zone()})
                 return
-            if self.path == "/api/clipboard":
-                if not isinstance(data, dict):
-                    self._json({"error": "Expected a clipboard object"}, HTTPStatus.BAD_REQUEST)
-                    return
-                text = data.get("text")
-                image = data.get("image")
-                try:
-                    if isinstance(text, str) and image is None:
-                        command, payload = b"W", text.encode("utf-8")
-                    elif isinstance(image, str) and text is None:
-                        command, payload = b"I", base64.b64decode(image, validate=True)
-                    else:
-                        raise ClipboardError("Expected text or an image", HTTPStatus.BAD_REQUEST)
-                    if not payload:
-                        raise ClipboardError("Clipboard is empty", HTTPStatus.BAD_REQUEST)
-                    if len(payload) > _CLIPBOARD_LIMIT:
-                        raise ClipboardError("Clipboard data is too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
-                    transfer_clipboard(command, payload)
-                except (binascii.Error, UnicodeError):
-                    self._json({"error": "Invalid clipboard data"}, HTTPStatus.BAD_REQUEST)
-                    return
-                except ClipboardError as e:
-                    self._json({"error": str(e)}, e.status)
-                    return
-                self._json({"status": 1})
-                return
             if self.path == "/api/open":
                 try:
                     self._json({"opened": open_app(data.get("bundle"))})
@@ -1536,7 +1444,15 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 return
             if self.path == "/api/paste":
                 try:
-                    self._json({"result": paste_text(data.get("text") if isinstance(data, dict) else None)})
+                    # {"text": ...}, or {"image": a PNG in base64}: what the Mac's user copied.
+                    if isinstance(data, dict) and isinstance(data.get("image"), str) and data.get("text") is None:
+                        try:
+                            png = base64.b64decode(data["image"], validate=True)
+                        except binascii.Error:
+                            raise ValueError("image is not base64") from None
+                        self._json({"result": paste_image(png)})
+                    else:
+                        self._json({"result": paste_text(data.get("text") if isinstance(data, dict) else None)})
                 except ValueError as e:
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 except OSError:
