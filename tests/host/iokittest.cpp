@@ -73,7 +73,7 @@ uint64_t event_port_open() { return 0; }
 int32_t event_method(uint64_t, uint32_t, const std::vector<uint64_t>&, std::vector<uint64_t>&) { return 0; }
 bool event_wait(uint64_t, uint64_t, uint32_t) { return true; }
 void event_signal(uint64_t, uint64_t) {}
-bool present_surface(uint32_t, bool*, uint64_t, uint64_t) { return false; }
+bool present_surface(uint32_t, bool*, uint64_t, uint64_t, uint64_t) { return false; }
 }  // namespace gpu
 
 namespace vt {
