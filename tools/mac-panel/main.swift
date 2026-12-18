@@ -902,7 +902,10 @@ private final class SetupView: NSView {
         content = stack
         addSubview(stack)
         let preferred = stack.widthAnchor.constraint(equalTo: widthAnchor, constant: -40)
-        preferred.priority = .defaultHigh
+        // Below what keeps a window its size (windowSizeStayPut): a window made wider than
+        // the column's most while this page shows (an iPhone Duo starting unfolded) is not
+        // pulled back to it.
+        preferred.priority = .defaultLow
         let place = !watch && newState != .ready && headerTop != nil
             ? stack.topAnchor.constraint(equalTo: topAnchor, constant: headerTop!)
             : stack.centerYAnchor.constraint(equalTo: centerYAnchor)
@@ -2979,7 +2982,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         super.init()
         hostDisplay.changed = { [weak self] context, size, live in
             guard let self else { return }
-            if context != 0, vm.device.model.hasHinge { panelSized(size) }
+            hostSized = context != 0 && vm.device.model.hasHinge
+            if hostSized { panelSized(size) }
             view.showHost(context: context, size: size, live: live)
             hostLive = context != 0 && live
             present()
@@ -3303,7 +3307,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
         if let image = snapshot.image {
             let size = CGSize(width: image.width, height: image.height)
-            panelSized(size)
+            // An iPhone Duo's panel is gpu-host's display's while there is one: a picture of
+            // the link that comes after it (the first, of the outer screen, as a phone left
+            // unfolded starts) must not put the window back to that screen's shape.
+            if !hostSized { panelSized(size) }
             latestImage = image
             if screenshotDue {
                 screenshotDue = false
@@ -3383,6 +3390,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     // The panel's size, from its picture or from gpu-host's display. Where it is another than
     // before (an iPhone Duo's other screen), the picture keeps its scale: points of the window
     // a pixel of the panel.
+    private var hostSized = false
     private func panelSized(_ size: CGSize) {
         guard size.width > 0, size.height > 0, size != view.panelSize else { return }
         let before = view.displaySize

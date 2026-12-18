@@ -705,8 +705,10 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 之后分批发 patch 版（用户定：修好一项发一版）：
 - [x] **0.8.5（2026-12-17，跳过 0.8.4）** iPhone Duo 内屏和开合：已做。除两块屏和铰链服务外还需要三样：`kern.bootargs` 里的 `display-support=3`；SpringBoard、backboardd、MobileGestaltHelper 不被告知是虚拟机（CoreMotion 在虚拟机上不打开物理 HID 传感器；MobileGestalt 的答案缓存在 Data 卷，注册表重建时清一次）；不是虚拟机后合成器输出 10 位 XR 颜色 + 8 位透明度的双平面表面，面板链路读颜色平面。Mac 端：Device > Unfold/Fold（⌥⌘F）和只在 Duo 上出现的工具栏按钮，gpu-host 的显示层跟随当前屏的尺寸，内屏画面转 90°。未做：半开姿态、`carryseed fold`、浏览器面板里内屏是侧的。原计划：上游 tiann/iDroid#2456（未合并）已做了两块屏、铰链角度（HID 传感器页 0xE4，事件类型 44）和设备状态，移植到我们的内核和 Mac 窗口；做完撤掉 `duoCodePatches` 那条"恒为合上"。
-- [ ] iPhone Duo / 18 Pro 的相机：采集配置已能匹配（本地分支 `wip/duo-camera`：外屏上方的 "Outer Wide Camera" 当前置），但这一代的 cameracaptured 不加载 `ISP.mediacapture`，而是打开 `AppleCamera` 服务（type 42）直接调驱动接口，预览是黑的。要么找到它加载插件的条件，要么在内核里答这套接口。
-- [ ] iPad 相机（着色器让 Mac 的 Metal 编译器崩）；Wi-Fi 显示已连接；卫星图；权限弹窗小地图；退出后几秒内重开。
+- [x] **0.8.6（2026-12-17）** iPhone Duo / 18 Pro 的相机：这一代的共享缓存里自带 Apple 的 `ISP.mediacapture`（dyld 不看磁盘上的文件），所以把 CMCapture 里的插件路径字符串改一个字（`ISH.mediacapture`，`x1ProviderPatch`），我们的采集插件装到那个名字下；采集配置里关掉照片风格渲染和对象对焦跟踪（要 ISP 出语义/分割遮罩）；18 Pro 的前置相机条目要沿 `deviceInfoBase` 链合并。另：相机服务的 OpenGL ES 着色器库没有 `air.version`，会让 Mac 的 Metal 编译服务崩溃并连带 backboardd abort（iPad 相机问题的同一根因），宿主在送编译前拒绝这种库（reims-vgpu 0044）。未做：Duo 展开后内屏预览是黑的（预览缓冲池要 `&8f0` 压缩格式；内核把它映射成 420f 会让前置和录像变绿，已回退），相机界面的文字在内屏上是侧着的。
+- [ ] Duo 内屏相机预览（`&8f0`）；iPad 相机（已不再崩，预览仍黑，原因待查）。
+- [ ] Duo 启动时 backboardd 的 ikernel 偶发 host fault（约 14 次启动见到 2 次，`pc` 在 malloc 的 tcache 里，调用链是 `iokit::load` → `add_haptics` 的 `push_back`：堆在此之前已损坏；launchd 会重新拉起 backboardd，用户看不出来）。0.8.5 是否已有未确认。
+- [ ] Wi-Fi 显示已连接；卫星图；权限弹窗小地图；退出后几秒内重开。
 
 0.9 内置助手（说话就能用）：
 

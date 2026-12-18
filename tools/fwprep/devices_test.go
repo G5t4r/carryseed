@@ -232,9 +232,9 @@ func TestPlainZeroesTakeTheTablesNumbers(t *testing.T) {
 }
 
 // guest/camera/provider.m reads the D27 profile on every device: a model the table gives a
-// camera has its own profile's copy there, and a model without one (the Duo's generation) not.
+// camera has its own profile's copy there, and a model without one (the iPhone 18 Pro Max) not.
 func TestCameraProfileCopyFollowsTheTable(t *testing.T) {
-	for model, want := range map[string]bool{"iPhone14,8": true, "iPhone19,2": false, duoDevice: false} {
+	for model, want := range map[string]bool{"iPhone14,8": true, "iPhone19,2": true, "iPhone19,3": false, duoDevice: true} {
 		root := t.TempDir()
 		own := filepath.Join(root, "System/Library/PrivateFrameworks/CMCapture.framework/T/AVCaptureSession.plist")
 		if err := os.MkdirAll(filepath.Dir(own), 0755); err != nil {

@@ -717,7 +717,18 @@ var macCodePatches = []codePatch{
 var duoCodePatches = []codePatch{
 	{addr: 0x1BB4A42D0, words: []uint32{0x39410040},
 		sum: "6f048efdbe0ccddd5bae54c2cc2a016eefe51de703c28bfa80993f8e1f90c5aa"},
+	x1ProviderPatch,
 }
+
+// CMCapture's plug-in for an AppleCamera service, "/System/Library/MediaCapture/
+// ISP.mediacapture" (a C string at 0x1B0C7E8A5, in the iPhone Duo's cache and the iPhone 18
+// Pro's alike): these caches have Apple's plug-in of that path inside them, which dyld loads
+// whatever file is there. The word "P.me" becomes "H.me": CMCapture asks for
+// ISH.mediacapture, the guest provider's file (camera.go).
+var x1ProviderPatch = codePatch{addr: 0x1B0C7E8C4, expect: []uint32{0x656D2E50}, words: []uint32{0x656D2E48}}
+
+// The iPhone 18 Pro's cache (iPhone19,2 and its kin, 24B156).
+var pro18CodePatches = []codePatch{x1ProviderPatch}
 
 // 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot
 // identify the code or the data referenced by a patch.
@@ -741,6 +752,7 @@ var patchesByCache = map[string][]codePatch{
 	plusCacheUUID:                      codePatches,
 	airCacheUUID:                       airCodePatches,
 	duoCacheUUID:                       duoCodePatches,
+	"5d69d3ebd9643dc990f55c3e0a5d6a7b": pro18CodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }

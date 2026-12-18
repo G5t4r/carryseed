@@ -38,8 +38,8 @@ models you can add; each says what its first start downloads:
 | Model | System | Notes |
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
-| iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. No camera, no Sileo. |
-| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folds and unfolds (see below). No camera. |
+| iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. Camera. No Sileo. |
+| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folds and unfolds (see below). Camera on the outer screen. |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. No camera. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. No camera. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
@@ -88,7 +88,8 @@ needs about 36 GB of disk. It starts folded, on its outer screen (1398×2034).
 Choose **Device > Unfold** (⌥⌘F), or click the fold button at the top of its
 window, to open it flat: iOS moves to the inner screen (2853×2007) with its
 wide layouts, and the window takes that shape. **Fold** shuts it again. The
-device remembers how you left it. It has no camera.
+device remembers how you left it. Its camera works folded, on the outer screen;
+unfolded, Camera shows a black preview for now.
 
 ### iPad
 
@@ -146,8 +147,8 @@ apps that use the heading follow the slider as you move it.
 ## Camera
 
 Choose **Settings > Device > Camera** in Carryseed. Both iOS lenses share one
-1280 × 720 source for preview and photos. Videos cannot be recorded yet (they are
-saved empty).
+1280 × 720 source for preview, photos and recordings. The iPhone 14, iPhone 18 Pro
+and iPhone Duo (folded) have a camera; the iPads do not yet.
 
 - **This Mac's Camera** uses the default camera while iOS has a stream open.
   Allow access when macOS asks. You can change this later in System Settings >

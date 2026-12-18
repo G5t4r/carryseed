@@ -83,9 +83,10 @@ Also known:
   the top of its window): the hinge, the inner screen and its touches are there, and the
   window takes the shape of the screen in use. The hinge is shut or flat, with nothing held
   in between, and the phone does not turn to landscape. The browser's panel shows the inner
-  screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. It
-  has no camera (its firmware's capture profile does not match the iPhone 14's lenses the
-  camera relay offers).
+  screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. Its
+  camera works on the outer screen (since 0.8.6: preview, photos, recordings, the back camera
+  and the one above the outer screen as the front camera); unfolded, Camera's preview is black
+  (the inner screen's preview takes a compressed picture format nothing here writes yet).
   From 0.6.6 to 0.8.1 its Home Screen's icons and pages, the Lock Screen's swipe and iOS's own
   questions ("Allow … to use your location?") took no touch, while apps and widgets did: with
   no hinge to read, iOS took neither screen for the one in use and kept a window of its own
@@ -108,12 +109,17 @@ Also known:
   in front: it was Maps's location question, which the taps had missed.)
 - The iPads have no camera (since 0.6.11): Camera opens with a black preview, and its capture
   service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
-  iPad mini sent it back to the Lock Screen: one of iPadOS's camera shaders crashes the Mac's
-  Metal compiler, and that took iOS's display server down with it. Until that shader is handled
-  the camera service gets no GPU on an iPad. The iPhone 14's camera is not affected.
+  iPad mini sent it back to the Lock Screen: the capture service's OpenGL ES shaders reach the
+  Mac as libraries its Metal compiler crashes on (macOS 27.2: their bitcode names no
+  `air.version`), and every compile in flight failed with it, iOS's display server's too.
+  Since 0.8.6 such a library is refused before the Mac's compiler sees it, on every model, and
+  the camera service has its GPU again on an iPad; the preview there is still black, for
+  another reason not found yet.
 - The iPhone 18 Pro (since 0.6.10) and iPhone Duo need a Mac whose processor has the
   instructions their iOS is built with (the CSSC and PAuth_LR extensions); on other Macs New
-  Device shows them as unavailable. They have no camera and no Sileo: Sileo opens on the iPhone
+  Device shows them as unavailable. Their cameras work since 0.8.6 (this generation's iOS has
+  Apple's capture plug-in inside its shared cache, which was loaded in place of Carryseed's;
+  one set up before gets the camera the next time it starts). They have no Sileo: Sileo opens on the iPhone
   18 Pro, but loading a tweak there is not verified. On these models the search service crashes
   repeatedly during the first start (not on later ones), which does not get in the way.
 - Since 0.8.3 the iPhone 14 Plus and iPhone 18 Pro Max (both added in 0.6.10) are no longer

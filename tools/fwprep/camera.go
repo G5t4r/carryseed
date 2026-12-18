@@ -45,6 +45,12 @@ func cameraProfileFor(root string) string {
 // cameraModel says whether the root is of a model the table (devices.json) gives a camera;
 // a root without an identity is the phone's.
 func cameraModel(root string) bool {
+	m := modelsByID[rootMachine(root)]
+	return m != nil && m.Capabilities.Camera
+}
+
+// rootMachine is the model a root is of; a root without an identity is the phone's.
+func rootMachine(root string) string {
 	machine := phoneModel
 	data, _ := os.ReadFile(filepath.Join(root, "System/Library/Caches/idroid", identityFile))
 	for _, line := range strings.Split(string(data), "\n") {
@@ -52,9 +58,18 @@ func cameraModel(root string) bool {
 			machine = m
 		}
 	}
-	m := modelsByID[machine]
-	return m != nil && m.Capabilities.Camera
+	return machine
 }
+
+// Where CMCapture finds the provider for an AppleCamera service. On the phone it is a file
+// of the root, which the guest provider replaces. The x1 generation's shared cache has
+// Apple's own plug-in at that path, and dyld takes the cache's over any file there: on
+// those roots the provider is a file of another name, which a code patch of the cache
+// (x1ProviderPatch, cache.go) has CMCapture ask for.
+const (
+	cameraProvider   = "System/Library/MediaCapture/ISP.mediacapture"
+	x1CameraProvider = "System/Library/MediaCapture/ISH.mediacapture"
+)
 
 // The lens names the app's inventory uses, and what the guest provider makes of each: the stream
 // byte its open of the kernel's device sends the app (iDroidStream) and the Fig port type its
@@ -131,7 +146,10 @@ func cameraCmd(args []string) error {
 	if len(module) == 0 {
 		return fmt.Errorf("empty camera provider")
 	}
-	target := filepath.Join(root, "System/Library/MediaCapture/ISP.mediacapture")
+	target := filepath.Join(root, cameraProvider)
+	if x1Model(rootMachine(root)) != nil {
+		target = filepath.Join(root, x1CameraProvider)
+	}
 	if err = os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 		return err
 	}
@@ -161,8 +179,52 @@ func cameraCmd(args []string) error {
 
 // A folding phone's profile (V68) has no "Front Camera": each screen has cameras of its own,
 // and the device above the outer screen, the one that runs here, is this one. Its entry holds
-// only the name of a file beside the profile (deviceInfoBase) that has the rest.
+// only the name of a file beside the profile (deviceInfoBase) that has the rest. So does the
+// iPhone 18 Pro's (V63) front camera's entry, which has the iPad's name (padFrontCamera).
 const outerFrontCamera = "Outer Wide Camera"
+
+// mergeDeviceInfoBase fills a profile's device from the file beside the profile that its
+// deviceInfoBase names, and from the file that one names in turn (the iPhone 18 Pro's front
+// camera: Charleston-v2-Camera.plist, then Charleston-v1-Camera.plist, which has the session
+// presets). What is nearer the device stands; dictionaries on both sides are merged.
+func mergeDeviceInfoBase(device map[string]any, dir string) error {
+	for depth := 0; depth < 8; depth++ {
+		base, _ := device["deviceInfoBase"].(string)
+		delete(device, "deviceInfoBase")
+		if base == "" {
+			return nil
+		}
+		if base != filepath.Base(base) {
+			return fmt.Errorf("deviceInfoBase %q is not a file beside the profile", base)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, base))
+		if err != nil {
+			return err
+		}
+		var rest map[string]any
+		if _, err := plist.Unmarshal(data, &rest); err != nil {
+			return fmt.Errorf("%s: %v", base, err)
+		}
+		mergeUnder(device, rest)
+	}
+	return fmt.Errorf("deviceInfoBase: too long a chain")
+}
+
+// mergeUnder puts what under has into over where over has nothing of that key.
+func mergeUnder(over, under map[string]any) {
+	for key, value := range under {
+		own, has := over[key]
+		if !has {
+			over[key] = value
+			continue
+		}
+		ownDict, a := own.(map[string]any)
+		underDict, b := value.(map[string]any)
+		if a && b {
+			mergeUnder(ownDict, underDict)
+		}
+	}
+}
 
 func configureCameraProfile(source []byte, lenses map[string]cameraLens) ([]byte, error) {
 	return configureCameraProfileIn(source, lenses, "")
@@ -178,24 +240,13 @@ func configureCameraProfileIn(source []byte, lenses map[string]cameraLens, dir s
 	devices, _ := profile["AVCaptureDevices"].([]any)
 	for _, entry := range devices {
 		device, _ := entry.(map[string]any)
-		base, _ := device["deviceInfoBase"].(string)
-		if device["uniqueName"] != outerFrontCamera || base == "" || dir == "" || base != filepath.Base(base) {
+		unique := device["uniqueName"]
+		if (unique != outerFrontCamera && unique != padFrontCamera) || dir == "" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, base))
-		if err != nil {
+		if err := mergeDeviceInfoBase(device, dir); err != nil {
 			return nil, err
 		}
-		var rest map[string]any
-		if _, err := plist.Unmarshal(data, &rest); err != nil {
-			return nil, fmt.Errorf("%s: %v", base, err)
-		}
-		for key, value := range rest {
-			if _, own := device[key]; !own {
-				device[key] = value
-			}
-		}
-		delete(device, "deviceInfoBase")
 	}
 	var active []any
 	seen := map[string]bool{}
@@ -282,6 +333,14 @@ func configureCameraProfileIn(source []byte, lenses map[string]cameraLens, dir s
 				props[key] = *value
 			}
 		}
+		// Focus tracking of an object takes a segmentation mask from the ISP's stream (the x1
+		// generation's profiles have it): the provider has no such output, and a graph that
+		// asks for one is not built.
+		for key := range device {
+			if strings.HasPrefix(key, "ContinuousAutoFocusTracking") {
+				device[key] = false
+			}
+		}
 		device["iDroidLensProperties"] = props
 		kind := cameraLensKinds[name]
 		device["iDroidStream"] = kind.stream
@@ -319,9 +378,16 @@ func configureCameraProfileIn(source []byte, lenses map[string]cameraLens, dir s
 				common[k] = false
 			}
 		}
-		if _, ok := common["SemanticRenderingVersion"]; ok {
-			common["SemanticRenderingVersion"] = 0
+		// The renderers that take semantic masks from the ISP's stream (Photographic Styles and
+		// its kin, on the x1 generation's profiles): with any of them on, the Camera app's graph
+		// asks the stream for a mask output the provider has not, and is not built.
+		for _, k := range []string{"SemanticRenderingVersion", "SmartStyleRenderingVersion",
+			"TextureStyleRenderingVersion", "SubjectRelightingPreviewVersion"} {
+			if _, ok := common[k]; ok {
+				common[k] = 0
+			}
 		}
+		delete(common, "SupportedSemanticSegmentationMatteURNs")
 	}
 	return plist.Marshal(profile, plist.BinaryFormat)
 }
