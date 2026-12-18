@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import importlib.util
+import base64
 import io
 import json
 import os
@@ -32,6 +33,61 @@ def ipa(files):
             archive.writestr(info, value)
     data.seek(0)
     return data
+
+
+class PasteTests(unittest.TestCase):
+    PNG = b"\x89PNG\r\n\x1a\nimage"
+
+    def post_paste(self, payload):
+        handler = panel.make_handler(panel.PanelBridge("127.0.0.1", 27042), None)
+        body = json.dumps(payload).encode()
+        request = (b"POST /api/paste HTTP/1.0\r\nHost: localhost\r\n"
+                   b"Content-Type: application/json\r\nContent-Length: " + str(len(body)).encode()
+                   + b"\r\n\r\n" + body)
+        connection = Mock()
+        connection.makefile.return_value = io.BytesIO(request)
+        handler(connection, ("127.0.0.1", 1234), None)
+        response = b"".join(call.args[0] for call in connection.sendall.call_args_list)
+        return response.split(b"\r\n\r\n", 1)
+
+    def test_image_is_left_for_the_daemon_and_asked_for(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "root/private/var/idroid"
+            folder.mkdir(parents=True)
+
+            def ask(command, answer, fifo, data, wait):
+                self.assertEqual((command, answer), (b"-paste-image\n", "paste-result"))
+                self.assertEqual((folder / "paste-image").read_bytes(), self.PNG)
+                self.assertEqual(stat.S_IMODE((folder / "paste-image").stat().st_mode), 0o600)
+                return "ok"
+
+            with patch.object(panel, "_ask_installd", side_effect=ask):
+                self.assertEqual(panel.paste_image(self.PNG, data=tmp), "ok")
+            with patch.object(panel, "_ask_installd", return_value=None):
+                self.assertEqual(panel.paste_image(self.PNG, data=tmp), "iOS does not answer")
+
+    def test_only_a_png_of_a_bounded_size(self):
+        for bad in (b"", b"GIF89a", "text", self.PNG + bytes(panel.PASTE_IMAGE_LIMIT)):
+            with self.assertRaises(ValueError):
+                panel.paste_image(bad, data="/nonexistent")
+
+    def test_endpoint_takes_an_image_or_text(self):
+        with patch.object(panel, "paste_image", return_value="ok") as image, \
+             patch.object(panel, "paste_text", return_value="ok") as text:
+            headers, body = self.post_paste({"image": base64.b64encode(self.PNG).decode()})
+            self.assertTrue(headers.startswith(b"HTTP/1.1 200"))
+            self.assertEqual(json.loads(body), {"result": "ok"})
+            image.assert_called_once_with(self.PNG)
+            text.assert_not_called()
+            headers, _ = self.post_paste({"text": "https://example.invalid/"})
+            self.assertTrue(headers.startswith(b"HTTP/1.1 200"))
+            text.assert_called_once_with("https://example.invalid/")
+
+    def test_malformed_image_is_rejected(self):
+        with patch.object(panel, "paste_image") as image:
+            headers, _ = self.post_paste({"image": "not base64!"})
+        self.assertTrue(headers.startswith(b"HTTP/1.1 400"))
+        image.assert_not_called()
 
 
 class SetupTests(unittest.TestCase):

@@ -100,7 +100,8 @@ const roadmap = [
   ['0.6', 'Hardware and system interfaces: turn the phone to landscape, background apps closed when memory runs low, the network calls apps still missed, several iPhones side by side (0.6.3), an Apple Watch (0.6.4), the iPhone Duo, folded (0.6.6) and an iPad (0.6.7), with a faster boot and 120 Hz, a home window that lists them all (0.6.8), fixes from upstream iDroid (0.6.9), and a model list with the iPhone 14 Plus, iPhone 18 Pro and Pro Max (0.6.10), and an iPad Air (0.6.11).'],
   ['0.7', 'An AI that works your iPhone for you: through a local MCP server, off until you turn it on, an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes, types and opens apps.'],
   ['0.8', 'Visible and safe (current): the device’s window shows what the AI does and has a Stop button, Carryseed asks you before the AI pays, sends or deletes, you can keep apps from it, and it types in any language.', true],
-  ['0.9', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
+  ['0.9', 'A place to develop tweaks: build one on the Mac, put it into a device with one command, and read its logs and crashes there, without a jailbroken phone.'],
+  ['0.10', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
   ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];
 
@@ -200,6 +201,13 @@ export default function Home() {
               </tbody>
             </table>
           </div>
+          <p className={styles.note}>
+            Next to Xcode’s Simulator: the Simulator runs an app built for it, against the iOS frameworks built for the
+            Mac, so it needs Xcode and the app’s source. Carryseed runs what an iPhone runs: the .ipa you would put on
+            a phone, Apple’s own Home Screen and system apps as the firmware has them, and tweaks loaded into them.
+            What the Simulator has and Carryseed lacks: Xcode’s debugger and Instruments, other iOS versions, and
+            speed.
+          </p>
           <p className={styles.note}>
             App Store apps are encrypted, so they don’t run. For day-to-day app development, the Simulator is still the
             better tool.

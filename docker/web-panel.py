@@ -3,6 +3,8 @@
 """Lightweight interactive web viewer for ikernel's panel link (port 27042)."""
 
 import argparse
+import base64
+import binascii
 import errno
 import io
 import json
@@ -984,6 +986,22 @@ def paste_text(text, fifo=None, data=None, wait=3.0):
     return "iOS does not answer" if answer is None else answer
 
 
+PASTE_IMAGE_LIMIT = 16 * 1024 * 1024
+
+
+def paste_image(png, fifo=None, data=None, wait=5.0):
+    """Has idroid-installd put a PNG picture on iOS's pasteboard, as paste_text does text.
+    Returns its answer: "ok", or why not."""
+    if not isinstance(png, bytes) or not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > PASTE_IMAGE_LIMIT:
+        raise ValueError("image must be a PNG of at most 16 MiB")
+    folder = Path(data or DATA) / "root/private/var/idroid"
+    fd = os.open(folder / "paste-image", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(png)
+    answer = _ask_installd(b"-paste-image\n", "paste-result", fifo, data, wait)
+    return "iOS does not answer" if answer is None else answer
+
+
 def restart_springboard(fifo=None):
     """Ask idroid-installd to restart SpringBoard (Device > Restart SpringBoard), as Sileo's
     sbreload does. False when iOS is not up."""
@@ -1381,6 +1399,10 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 self.send_error(HTTPStatus.FORBIDDEN, "cross-origin or non-JSON control request rejected")
                 return
             n = int(self.headers.get("Content-Length", "0"))
+            if self.path == "/api/paste" and n > (PASTE_IMAGE_LIMIT * 4 // 3 + 4096):
+                self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the picture is too large")
+                self.close_connection = True
+                return
             raw = self.rfile.read(n) if n > 0 else b"{}"
             try:
                 data = json.loads(raw.decode("utf-8"))
@@ -1422,7 +1444,15 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 return
             if self.path == "/api/paste":
                 try:
-                    self._json({"result": paste_text(data.get("text") if isinstance(data, dict) else None)})
+                    # {"text": ...}, or {"image": a PNG in base64}: what the Mac's user copied.
+                    if isinstance(data, dict) and isinstance(data.get("image"), str) and data.get("text") is None:
+                        try:
+                            png = base64.b64decode(data["image"], validate=True)
+                        except binascii.Error:
+                            raise ValueError("image is not base64") from None
+                        self._json({"result": paste_image(png)})
+                    else:
+                        self._json({"result": paste_text(data.get("text") if isinstance(data, dict) else None)})
                 except ValueError as e:
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 except OSError:

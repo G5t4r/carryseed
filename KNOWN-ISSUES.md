@@ -121,9 +121,16 @@ Also known:
 - Carryseed tells you of a newer version but does not install it: update with Homebrew or by
   replacing the app (the user guide, "Update Carryseed").
 - Carryseed starts again the devices that were running when it quit (a single device too, since
-  0.8.10), but not when it is opened
-  within a few seconds of quitting (their virtual machines are still shutting down): click
-  Start, or wait a moment before opening Carryseed.
+  0.8.10). Until 0.8.14 it did not when it was opened within a few seconds of quitting (their
+  virtual machines were still shutting down); since 0.8.15 a start waits for that, up to 30
+  seconds.
+- Copy on the Mac, paste in iOS (since 0.8.15, from #8): text and pictures, with Command-V or
+  Paste in the toolbar. Nothing goes from iOS to the Mac, files and other kinds do not go
+  across, and a copy made by touch inside iOS (Copy in a menu) is not noticed: Command-V then
+  pastes the Mac's if that changed since. Not on Apple Watch.
+- Notifications: an alert of iOS's own that is due while the device runs appears (a timer in
+  Clock, tested on an iPhone 14 in 0.8.15). Notifications that an app's server sends (push)
+  need Apple's push service and were not tested; with no Apple Account, expect none.
 - Fixed in 0.8.9, by report: on a Mac with an M1, M1 Pro or M1 Max, iOS started (its sounds
   played) and the window stayed black, from 0.3 to 0.8.8 (#6). iOS's GPU memory was put at
   GPU addresses that Macs with the M6 accept and those with an M1 refuse, so nothing it drew

@@ -654,6 +654,7 @@ private final class VolumeIndicator: NSView {
 
 private final class Banner: NSView {
     let label = NSTextField(wrappingLabelWithString: "")
+    private var hideTask: Task<Void, Never>?
 
     init(_ text: String = "", fillsPanel: Bool = false) {
         super.init(frame: .zero)
@@ -681,6 +682,16 @@ private final class Banner: NSView {
 
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func showTemporarily(_ message: String) {
+        hideTask?.cancel()
+        label.stringValue = message
+        isHidden = false
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { self?.isHidden = true }
+        }
+    }
 }
 
 // What an agent is doing on the device (ControlService), over the top of the screen while it
@@ -1164,6 +1175,7 @@ private final class PanelView: NSView {
     }
 
     private let link: PanelLink
+    private let vm: GuestVM
     private let screenLayer = CALayer()
     private var gesture: Gesture?
     var session: UInt64? {
@@ -1251,6 +1263,7 @@ private final class PanelView: NSView {
     let hud = Banner()
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
+    private var clipboardInProgress = false
     let agentBar = AgentBar()
     /// The user touched, scrolled or typed here themself (an agent then waits its turn).
     var userActed: (() -> Void)?
@@ -1287,6 +1300,7 @@ private final class PanelView: NSView {
     init(link: PanelLink, vm: GuestVM) {
         watch = vm.device.model.family == .watch
         setup = SetupView(vm: vm)
+        self.vm = vm
         self.link = link
         super.init(frame: .zero)
         setAccessibilityLabel("\(vm.device.model.os) display")
@@ -1765,6 +1779,7 @@ private final class PanelView: NSView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command) else { return false }
+        if Int(event.keyCode) == kVK_ANSI_V, pasteMacClipboard(always: false) { return true }
         if NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         guard setup.isHidden, Self.usages[Int(event.keyCode)] != nil else { return false }
         keyDown(with: event)
@@ -1775,12 +1790,121 @@ private final class PanelView: NSView {
         userActed?()
         guard !event.isARepeat else { return }
         if event.modifierFlags.contains(.command) {
+            // What iOS copies or cuts is newer than what the Mac's pasteboard holds.
+            if [kVK_ANSI_C, kVK_ANSI_X].contains(Int(event.keyCode)) { iosCopied() }
             for code in [kVK_Command, kVK_RightCommand] {
                 if modifierDown(code, event) { setKey(code, down: true) }
             }
             pendingCommands.removeAll()
         }
         setKey(Int(event.keyCode), down: true)
+    }
+
+    // MARK: The Mac's pasteboard
+    //
+    // Command-V pastes what was copied last. iOS keeps its own pasteboard, so what the Mac's
+    // user copied on the Mac since (its pasteboard's change count has moved) is first put on
+    // iOS's: text, or a picture as a PNG. idroid-installd does that in the background (the
+    // web panel's api/paste, as for an agent's `type`) and lets the app in front paste it
+    // unasked; then Command-V is pressed on the device's keyboard. Where nothing new was
+    // copied on the Mac, or iOS copied since (Command-C, Command-X), Command-V is the key
+    // alone and iOS pastes its own. The toolbar's Paste always takes the Mac's.
+    // (-PasteboardName NAME, a development override: another pasteboard than the general one.)
+    private let macPasteboard: NSPasteboard = UserDefaults.standard.string(forKey: "PasteboardName")
+        .map { NSPasteboard(name: NSPasteboard.Name($0)) } ?? .general
+    private var seenMacClipboard = -1
+    private struct PasteProblem: Error { let message: String }
+    static let pasteTextLimit = 65536, pasteImageLimit = 16 << 20
+
+    /// What the Mac's pasteboard holds for iOS: "text" or "image" (a PNG in base64), or why nothing.
+    private func macClipboard() -> Result<[String: String], PasteProblem> {
+        let board = macPasteboard
+        let text = board.string(forType: .string) ?? board.string(forType: .URL) ?? ""
+        var png = board.data(forType: .png)
+        if png == nil, let tiff = board.data(forType: .tiff) {
+            png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        }
+        // A picture copied in a browser comes with its address as text: the picture is meant.
+        // Text copied in an app that also offers a rendering of it (a spreadsheet's cells) is text.
+        let address = !text.isEmpty && text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+            && URL(string: text)?.scheme != nil
+        if let png, text.isEmpty || address {
+            guard png.count <= Self.pasteImageLimit else {
+                return .failure(PasteProblem(message: "The picture is too large to paste (16 MB at most)"))
+            }
+            return .success(["image": png.base64EncodedString()])
+        }
+        guard !text.isEmpty else {
+            return .failure(PasteProblem(message: "Nothing on the Mac\u{2019}s clipboard that iOS can paste"))
+        }
+        guard text.utf8.count <= Self.pasteTextLimit else {
+            return .failure(PasteProblem(message: "The text is too long to paste (64 KB at most)"))
+        }
+        return .success(["text": text])
+    }
+
+    /// Command-V (always false) or the toolbar's Paste. False where the key is iOS's alone:
+    /// nothing new on the Mac's pasteboard, a watch (its installd pastes nothing), iOS not up.
+    @discardableResult
+    func pasteMacClipboard(always: Bool) -> Bool {
+        let count = macPasteboard.changeCount
+        guard !watch, setup.isHidden, vm.active, let base = vm.webPanelURL else {
+            if always {
+                confirmation.showTemporarily(watch ? "Apple Watch takes no paste from the Mac" : "Start the device before pasting")
+            }
+            return false
+        }
+        guard always || count != seenMacClipboard else { return false }
+        guard !clipboardInProgress else { return true }
+        let payload: [String: String]
+        switch macClipboard() {
+        case .success(let found): payload = found
+        case .failure(let problem):
+            // Nothing iOS can take: Command-V is then iOS's own paste, and stays so.
+            seenMacClipboard = count
+            if always { confirmation.showTemporarily(problem.message) }
+            return always
+        }
+        userActed?()
+        clipboardInProgress = true
+        Task {
+            defer { clipboardInProgress = false }
+            var request = URLRequest(url: base.appendingPathComponent("api/paste"), timeoutInterval: 15)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+            let result: String
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let answer = (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["result"] as? String else {
+                    throw URLError(.badServerResponse)
+                }
+                result = answer
+            } catch {
+                confirmation.showTemporarily("Could not paste: \(error.localizedDescription)")
+                return
+            }
+            guard result.hasPrefix("ok") else {
+                confirmation.showTemporarily("Could not paste: \(result)")
+                return
+            }
+            seenMacClipboard = count
+            pressCommandV()
+        }
+        return true
+    }
+
+    func iosCopied() { seenMacClipboard = macPasteboard.changeCount }
+
+    /// Command-V on the device's keyboard, whatever keys the Mac's user holds.
+    private func pressCommandV() {
+        guard let session else { return }
+        releaseKeys()
+        for (usage, down) in [(UInt32(0xE3), true), (0x19, true), (0x19, false), (0xE3, false)] {
+            _ = link.send(inputRecord(keyMagic, 7, usage, down ? 1 : 0, 0), session: session)
+            usleep(12_000)
+        }
     }
 
     override func keyUp(with event: NSEvent) {
@@ -3212,7 +3336,6 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     let appsMenu = NSMenu(title: "Apps")
     private var installedApps: [InstalledApp] = []
     private var hideStatus: Task<Void, Never>?
-    private var hideConfirmation: Task<Void, Never>?
     private var connection = "Paused"
     private var showHUD = false
     weak var settings: Settings?
@@ -3223,6 +3346,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private var started = false
     // `1`: start iOS at launch, as before 0.2.6, for scripts that drive the app.
     private let autoStart = ProcessInfo.processInfo.environment["CARRYSEED_AUTOSTART"] == "1"
+    private var pasteHook: NSObjectProtocol?
     private let keepConnected = ["CARRYSEED_KEEP_CONNECTED", "PIPSILL_KEEP_CONNECTED"]  // the latter: the name before 0.2
         .contains { ProcessInfo.processInfo.environment[$0] == "1" }
 
@@ -3390,6 +3514,18 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.makeKeyAndOrderFront(nil)
         updateVisibility()
         if start || autoStart { startVM() }
+        // (CARRYSEED_TEST_PASTE=1, for tests that cannot press keys in the window: the
+        // notification dev.carryseed.panel.paste stands for Command-V, or with the object
+        // "button" for the toolbar's Paste; "copy" for Command-C typed into iOS.)
+        if pasteHook == nil, ProcessInfo.processInfo.environment["CARRYSEED_TEST_PASTE"] == "1" {
+            pasteHook = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("dev.carryseed.panel.paste"), object: nil, queue: .main) { [weak self] note in
+                guard let self else { return }
+                let what = note.object as? String
+                if what == "copy" { self.view.iosCopied() }
+                else { fputs("paste hook: \(self.view.pasteMacClipboard(always: what == "button"))\n", stderr) }
+            }
+        }
     }
 
     // iOS starts when asked: the Start iOS button, or an app to install.
@@ -3542,7 +3678,6 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         view.showSetup(false)
         removalWatch?.cancel()
         hideStatus?.cancel()
-        hideConfirmation?.cancel()
         installTask?.cancel()
         installQueue.removeAll()
         safeModeWatch?.cancel()
@@ -3663,13 +3798,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func confirm(_ message: String) {
-        hideConfirmation?.cancel()
-        view.confirmation.label.stringValue = message
-        view.confirmation.isHidden = false
-        hideConfirmation = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if !Task.isCancelled { view.confirmation.isHidden = true }
-        }
+        view.confirmation.showTemporarily(message)
     }
 
     private func minimumSize(for size: CGSize) -> CGSize {
@@ -4305,6 +4434,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     static let sideButton = Command(title: "Side Button", symbol: "power", key: "l",
                                     action: #selector(pressButton(_:)), tag: 0x30)
+    static let pasteItem = NSToolbarItem.Identifier("paste")
 
     private var toolbarCommands: [Command] {
         guard vm.device.model.family == .watch else { return Self.commands }
@@ -4316,7 +4446,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : []) + toolbarCommands.map(\.id)
-            + [.space, Self.settingsItem]
+            + [.space] + (vm.device.model.family == .watch ? [] : [Self.pasteItem]) + [Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -4325,6 +4455,17 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == Self.pasteItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Paste"
+            item.paletteLabel = "Paste the Mac\u{2019}s Clipboard"
+            item.toolTip = "Paste what the Mac\u{2019}s clipboard holds into \(vm.device.model.os)"
+            item.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: "Paste")
+            item.target = self
+            item.action = #selector(pasteMacClipboardItem)
+            item.visibilityPriority = .high
+            return item
+        }
         if id == Self.settingsItem {
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Settings"
@@ -4399,6 +4540,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     @objc private func pressButton(_ sender: Any) {
         press((sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0)
+    }
+
+    @objc private func pasteMacClipboardItem(_ sender: Any) {
+        view.pasteMacClipboard(always: true)
     }
 
     private func press(_ tag: Int) {

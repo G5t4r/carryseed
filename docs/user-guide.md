@@ -178,7 +178,8 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 | Swipe on a Magic Mouse or trackpad | Drag a finger from the pointer: pan a map, scroll a list, turn a page |
 | Option-swipe on a Magic Mouse or trackpad, or pinch on a trackpad | Pinch about the pointer (up zooms in) |
 | A mouse's scroll wheel | Scroll |
-| Typing | The keyboard, including Command-C/V/A |
+| Typing | The keyboard, including Command-C/X/A |
+| Command-V, or **Paste** in the toolbar | Paste; what you copied on the Mac comes along (see below) |
 | Shift-Command-H | Home |
 | Command-L | Side button: lock, and turn the screen off |
 | Click on a screen that is off | Wake it, as the side button does |
@@ -190,6 +191,15 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 The toolbar has the same commands. iOS starts at its Lock Screen: swipe up from the bottom to
 open it (there is no passcode). The volume is iOS's own: the buttons and Control Center set the
 level of the sound you hear. iOS takes the Mac's time zone from the Mac app.
+
+**Copy on the Mac, paste in iOS.** Copy text or a picture on the Mac, click in the device's
+window where it should go, and press Command-V: Carryseed puts it on iOS's clipboard and
+pastes it, without anything coming to the front. Command-V pastes whatever was copied last:
+if you copied inside iOS with Command-C or Command-X after copying on the Mac, it is iOS's own
+that is pasted. **Paste** in the toolbar always takes the Mac's. Text up to 64 KB and pictures
+up to 16 MB (as PNG) go across; files and other kinds do not, and nothing goes from iOS to the
+Mac. Copying by touch inside iOS (Copy in a menu) is not noticed, so after that use iOS's own
+Paste menu rather than Command-V if the Mac's clipboard has changed too. Not on Apple Watch.
 
 ## Location
 
@@ -272,7 +282,8 @@ setup again. Back up anything you need first.
 
 iOS draws with Metal on your Mac's GPU, and the screen goes straight into the window
 ([details](mac-gpu.md)). Most system apps open and work, Maps included; Weather opens but shows
-no forecasts. There is no Apple Account sign-in, so the App Store, iCloud and
+no forecasts. Alerts of iOS's own appear when they are due (a timer in Clock); notifications
+an app's server sends (push) were not tested, so do not count on them. There is no Apple Account sign-in, so the App Store, iCloud and
 FaceTime do not connect. The full list is in [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ## If something goes wrong

@@ -182,7 +182,8 @@ final class GuestVM: NSObject {
         return gpu != nil && state == "Running"
     }
     var ports: [UInt16] { bridges.map(\.port) }
-    var active: Bool { gpu != nil }
+    /// Starting, running or stopping; also while a start waits for the last VM to let go of the disk.
+    var active: Bool { gpu != nil || diskWaits > 0 }
     static let mib: UInt64 = 1 << 20
     static let cpuRange = 1...ProcessInfo.processInfo.activeProcessorCount
     // In GiB steps (start()); the GPU's 2 GiB come on top.
@@ -273,8 +274,12 @@ final class GuestVM: NSObject {
         }
     }
 
-    func start(reset: Bool = false) {
-        guard !active, shouldStart?() != false else { return }
+    /// Seconds a start has waited for the last VM to let go of the disk; 0 when not waiting.
+    private var diskWaits = 0
+
+    func start(reset: Bool = false, waited: Bool = false) {
+        // (A start while one is waiting for the disk is that start.)
+        guard gpu == nil, waited || diskWaits == 0, shouldStart?() != false else { return }
         // A model this Mac's processor cannot run (Models.swift) is not started: its windows
         // say why in place of Start, and so does whatever else asks.
         if let reason = device.model.unavailable {
@@ -307,10 +312,24 @@ final class GuestVM: NSObject {
                 else { report("Stopped") }
                 callbacks.forEach { $0(true) }
             }
+        } catch let error as NSError where error.domain == "Carryseed" && error.code == 4 && diskWaits < 30 {
+            // The last VM is still writing its disk out (the app was opened again within
+            // seconds of quitting, or the device restarted): it takes a few seconds, so wait
+            // for it instead of failing a start nobody would think to repeat.
+            diskLock = nil
+            diskWaits += 1
+            report("Starting")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, self.diskWaits > 0, self.gpu == nil else { return }
+                self.start(reset: reset, waited: true)
+            }
+            return
         } catch { diskLock = nil; report("Failed", error.localizedDescription) }
+        diskWaits = 0
     }
 
     func stop(_ completion: @escaping (Bool) -> Void) {
+        if gpu == nil && diskWaits > 0 { diskWaits = 0; report("Stopped") }
         guard let gpu else { completion(true); return }
         stopCallbacks.append(completion)
         guard !gpu.stopRequested else { return }
