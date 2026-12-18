@@ -1327,6 +1327,9 @@ std::atomic<uint32_t> g_display_surface[kDisplays];
 
 // Whether a picture for `display` is one the panel link shows: the link shows one display
 // (Displays), and moves to the other from that one's first picture on where it becomes the one.
+// Where the hinge names a display, that one; where it names none, the one shown for as long as
+// it is on, and the other one once the one shown is off (display_power() moves at once to one
+// that has drawn).
 bool shows(int display) {
   const int hinged = g_displays->hinged.load(std::memory_order_acquire);
   if (display == g_displays->shown.load(std::memory_order_acquire)) return true;
@@ -1339,8 +1342,18 @@ bool shows(int display) {
   } else if (hinged >= 0) {
     // The hinge's display off: iOS is on this one, whatever the hinge says.
     g_displays->fresh[display].store(false);
-  } else if (!g_displays->fresh[display].exchange(false)) {
+  } else if (g_displays->on[g_displays->shown.load(std::memory_order_acquire)].load(std::memory_order_acquire)) {
+    // No display is the hinge's (half open, or no hinge told yet) and the one shown is on:
+    // it stays. With one panel in use iOS switches the other on and off again and again and
+    // draws it black each time (measured, iOS 27.2.1, an iPhone Duo's hinge half open: the
+    // outer panel with the inner one in use, from flat down, and the inner one with the
+    // outer one in use, from shut up; on for about a second and off, over and over). Taking
+    // each of those as the panel in use showed black in turns with the picture. iOS's real
+    // move ends with the panel it leaves switched off (below, and display_power()).
     return false;
+  } else {
+    // The one shown is off: iOS is on this one.
+    g_displays->fresh[display].store(false);
   }
   g_displays->shown.store(display, std::memory_order_release);
   logf("framebuffer: the panel link shows display %d (%ux%u)%s", display, panel_width(display),

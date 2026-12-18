@@ -89,8 +89,11 @@ Also known:
   keeps the outer screen to about 150 degrees, opened quickly it takes the inner one sooner,
   and shut from flat it keeps the inner one down to about 30. An app that lays itself out
   for a half open phone has not been seen to (the Home Screen and the apps tried draw as
-  they do flat). The slider's drag was tested by its steps (the menu, the buttons and the
-  command), not by a hand on it. The phone does not turn to landscape. The browser's panel shows the inner
+  they do flat). Until 0.8.11 the window went black in turns with the
+  picture while the hinge was part open (iOS switches the panel it is not using on and off
+  there, and each time was taken for the panel in use). Unfolding still shows black for a
+  moment between the two screens: iOS fades the outer one out before it draws the inner one.
+  Now and then the outer screen's picture shows sideways for a few frames as the phone shuts. The phone does not turn to landscape. The browser's panel shows the inner
   screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. Its
   camera works on the outer screen (since 0.8.6: preview, photos, recordings, the back camera
   and the one above the outer screen as the front camera); unfolded, Camera's preview is black
