@@ -117,7 +117,8 @@ Also known:
   in front: it was Maps's location question, which the taps had missed.)
 - Carryseed tells you of a newer version but does not install it: update with Homebrew or by
   replacing the app (the user guide, "Update Carryseed").
-- Carryseed starts again the devices that were running when it quit, but not when it is opened
+- Carryseed starts again the devices that were running when it quit (a single device too, since
+  0.8.10), but not when it is opened
   within a few seconds of quitting (their virtual machines are still shutting down): click
   Start, or wait a moment before opening Carryseed.
 - Fixed in 0.8.9, by report: on a Mac with an M1, M1 Pro or M1 Max, iOS started (its sounds

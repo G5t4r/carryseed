@@ -40,7 +40,11 @@ Your devices and their iOS data stay as they are (they are in
 
 ## Several devices
 
-The Carryseed window (**Window > Devices**, Shift-Command-2) lists your devices
+With one device, Carryseed opens straight to its window, and starts it if it was
+running when you last quit. With several, it opens the ones that were open then and
+starts them.
+
+The Carryseed window (**File > Devices** or **Window > Devices**, Shift-Command-2) lists your devices
 on the left: each one's name and whether it is running, stopped or not set up
 yet. Select one to see it on the right, with **Start** (or **Show Window** and
 **Stop** while it runs), its memory and CPUs, and **Rename**, **Duplicate**,

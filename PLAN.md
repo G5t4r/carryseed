@@ -709,6 +709,8 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - [x] **0.8.7（2026-12-17）** Duo 铰链的任意角度：Device > Hinge（合上 / 半开 / 展平）、工具栏 Hinge 按钮下的滑杆（0°–180°，在 0/90/180 处吸附）、`carryseed fold | unfold | hinge to=…|angle=…`。窗口把内屏画成绕中缝对折的两页（`PanelView.spread`：两个裁剪层各带一个同一 context 的 CALayerHost，透视 + 中缝阴影），跟着铰链角度走（指数跟随，τ=0.09 s），窗口绕中线变宽变窄；触摸按透视反算（`unfolded(_:)`）。窗口的缩放比例和中线单独记（`FoldScale`、`foldMiddle`），否则每次开合取整会漂一点。半开（设备状态 2）时 iOS 自己选屏，和速度、时间有关（慢慢从合上打开：外屏一直留到约 150°；一次扫到 125°–149°：直接上内屏；从展平合上：内屏留到约 30°；20° 这种“开一条缝”会来回跳，所以 30° 以下一律当合上）。内核在状态 2 不再指定屏（`hinged = -1`），面板链路跟随 iOS 点亮并绘制的那块；窗口在外屏阶段把另一半机身的背面画在左边（`PanelView.swing`）。半开时没见到应用有专门布局。滑杆的实时拖动没法用后台自动化验证（点窗口会关掉弹出面板），按钮、菜单、命令和动画中间帧验证过。
 - [x] **0.8.8（2026-12-18）** iPad 相机。黑预览不是渲染问题：0.6.11 把 `devices.json` 里两台 iPad 的 `camera` 能力关掉之后，(1) `fwprep camera` 不再给 iPad Air 写采集插件读的 `D27/AVCaptureSession.plist`（`cameracaptured` 建设备失败 -12780，插件的 `open` 得 ENOENT），(2) Mac 端 `CameraLink` 不启动，流里没有帧。0.8.6 已经在 reims-vgpu 里拒掉会弄崩 Metal 编译器的着色器库，所以把能力开回即可。遗留：iPad 启动时 `cameracaptured` 会 `abort()` 一次（CoreAnimation 查不到显示，backboardd 还没起来），launchd 重新拉起后正常。
 - [x] **0.8.9（2026-12-18）** M1 系列黑屏（issue #6，PR #10，G5t4r；根因由 tyyyyyyyyyyyyyyyy 在 issue 里定位）：Metal 平台的上下文 GPU 地址段写死在 [2 TiB, 3 TiB)（M6 实测可固定），M1 的 Metal 只接受 [96 GiB, 432 GiB)。gpu-host 启动时用一个小的 placement heap 探测 2 TiB 能否固定（`metal_pins_gpu_address`），不能就用 [128 GiB, 384 GiB)、每单位 256 MiB；不按芯片名字判断。`CARRYSEED_GPU_LOW_ADDRESSES=1` 可在任何 Mac 上强制低地址段。本机（M6）两条路径都验证过；没有 M1 可测。
+- [x] **0.8.10（2026-12-18）** File > Devices（和 Window > Devices 同一个首页窗口，快捷键留在 Window 那项）；只有一台设备时，上次退出时它在运行就自动启动（`RunningDevices`），否则停在 Start 页。多台设备的行为不变。
+
 **当前待办（2026-12-18 整理，0.8.9 之后）**
 
 等别人回应：
@@ -917,7 +919,7 @@ Mac 版这一侧：
 | 情况 | 打开什么 |
 | --- | --- |
 | 还没有设备 | 10.2 的空白页 |
-| 只有一台设备 | 直接打开它的窗口 |
+| 只有一台设备 | 直接打开它的窗口；上次退出时在运行就自动启动（0.8.10） |
 | 多台设备，上次退出时有在运行的 | 把那几台的窗口重新打开，首页留在后面 |
 | 多台设备，上次都没运行 | 首页，选中上次用的那台 |
 
