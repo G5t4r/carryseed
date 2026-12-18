@@ -67,6 +67,8 @@ namespace gpu {
 uint32_t g_rows = 64;
 uint32_t surface_row_alignment() { return g_rows; }
 bool surface_ram(int*, uint64_t*) { return false; }
+uint64_t surface_window() { return 0; }
+uint64_t surface_ram_offset() { return 0; }
 bool surface_gone(uint32_t) { return true; }
 void surface_lock(uint32_t, bool) {}
 }  // namespace gpu
