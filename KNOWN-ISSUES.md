@@ -133,7 +133,9 @@ Also known:
   with `dpkg-deb` was), an iPhone 14 or an iPad, RootHide (`tweak setup` refuses it; install
   packages in Sileo there). There is no debugger and no crash report with symbols yet: a
   crash's reason comes from what SpringBoard printed. `tweak install` watches SpringBoard
-  only; a tweak that crashes an app is yours to remove. A device with **Develop on this
+  only; a tweak that crashes an app is yours to remove. There is no motion sensor service
+  (CoreMotion): a tweak that waits for one while SpringBoard starts hangs it, which 0.9.1
+  answers as `hung` and undoes (Graviboard 0.1.4 does). A device with **Develop on this
   device** on logs more (SpringBoard's and apps' output goes to files in the device, cut at
   8 MB each) and anything on the Mac that can run the `carryseed` command, with agents let
   control devices, is root inside that iOS. The iPhone Duo can have packages since 0.9.

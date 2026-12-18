@@ -835,6 +835,23 @@ static NSString *frontApp(void) {
   return front ?: @"";
 }
 
+// "-alive": says in kAlive whether SpringBoard answers, for the host to tell a SpringBoard that
+// came up from one that hangs while starting (a tweak's constructor that never returns). It is
+// asked for its own process id; one that hangs does not answer, so the question runs on a
+// thread of its own and the file appears only with an answer.
+static const char kAlive[] = "/private/var/idroid/springboard-alive";
+
+static void springBoardAliveForHost(void) {
+  unlink(kAlive);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    void *h = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+    int (*pidFor)(CFStringRef, pid_t *) = h ? dlsym(h, "SBSProcessIDForDisplayIdentifier") : NULL;
+    pid_t pid = 0;
+    BOOL up = pidFor && pidFor(CFSTR("com.apple.springboard"), &pid) && pid > 0;
+    [[NSString stringWithFormat:@"%d", up ? pid : 0] writeToFile:@(kAlive) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  });
+}
+
 // "-front": says in kFrontApp which app is in front, for the host to tell an agent where it is.
 static void frontAppForHost(void) {
   [frontApp() writeToFile:@(kFrontApp) atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -1104,6 +1121,10 @@ static void openAppByte(char c) {
   // SpringBoard starts again with the tweaks installed since.
   if (!strcmp(line, "-front")) {
     frontAppForHost();
+    return;
+  }
+  if (!strcmp(line, "-alive")) {
+    springBoardAliveForHost();
     return;
   }
   if (!strcmp(line, "-paste") || !strcmp(line, "-paste-image")) {

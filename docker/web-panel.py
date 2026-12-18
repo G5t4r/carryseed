@@ -13,6 +13,7 @@ import plistlib
 import re
 import secrets
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -1322,12 +1323,23 @@ def trim_logs_forever():
         trim_logs()
 
 
-def watch_springboard(before, tweak=None, settle=6.0, timeout=40.0, proc="/proc", data=None, now=time.monotonic, sleep=time.sleep):
+def springboard_answers(fifo=None, data=None, tries=8, wait=2.5):
+    """Whether SpringBoard answers a question (its own process id, asked by idroid-installd).
+    One that hangs while starting, in a tweak's constructor for one, runs but never does."""
+    for _ in range(tries):
+        answer = _ask_installd(b"-alive\n", "springboard-alive", fifo, data, wait)
+        if answer and answer.strip().isdigit() and int(answer) > 0:
+            return True
+    return False
+
+
+def watch_springboard(before, tweak=None, settle=6.0, timeout=40.0, proc="/proc", data=None, now=time.monotonic, sleep=time.sleep,
+                      answers=springboard_answers):
     """After SpringBoard was told to restart: waits for the new one and says how it went.
-    "loaded": it stays up, with `tweak` (a tweak's name; None: any) mapped where one was to
-    be. "not loaded": up, without it. "crashed": it ended again, or is in safe mode.
-    "not restarted": no new SpringBoard within the timeout. `before`: its process ids when
-    the restart was asked for."""
+    "loaded": it stays up and answers, with `tweak` (a tweak's name; None: any) mapped where
+    one was to be. "not loaded": up, without it. "crashed": it ended again, or is in safe
+    mode. "hung": it runs but does not answer (stuck while starting). "not restarted": no new
+    SpringBoard within the timeout. `before`: its process ids when the restart was asked for."""
     deadline = now() + timeout
     seen, crashes, up_since, current = set(before), 0, None, None
     while now() < deadline:
@@ -1344,6 +1356,9 @@ def watch_springboard(before, tweak=None, settle=6.0, timeout=40.0, proc="/proc"
         if current is not None and now() - up_since >= settle:
             if crashes:
                 return "crashed"
+            if not answers(data=data):
+                # Unless it ended meanwhile, which is a crash.
+                return "hung" if current in guest_processes("SpringBoard", proc) else "crashed"
             if tweak is None:
                 return "loaded"
             return "loaded" if process_maps(current, f"/{tweak}.dylib", proc) else "not loaded"
@@ -1351,20 +1366,34 @@ def watch_springboard(before, tweak=None, settle=6.0, timeout=40.0, proc="/proc"
     return "crashed" if crashes else "not restarted"
 
 
-def end_safe_mode(fifo=None, root=None):
+def end_safe_mode(fifo=None, root=None, hung=False):
     """Has SpringBoard start with tweaks again after the one that crashed it was taken out:
-    ikernel ends its safe mode when it finds this file (kernel/proc.cpp), at the restart."""
+    ikernel ends its safe mode when it finds this file (kernel/proc.cpp), at the restart.
+    hung: SpringBoard is stuck and will not restart by being asked, so its processes are
+    ended here (they are processes of this VM) and launchd starts it again."""
     marker = Path(root or DATA / "root") / "private/var/idroid/safe-mode-reset"
     try:
         marker.write_bytes(b"")
     except OSError:
         return False
+    if hung:
+        for pid in guest_processes("SpringBoard"):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return True
     return restart_springboard(fifo)
 
 
-def crash_words(root=None, lines=40):
-    """The end of what the SpringBoard that crashed printed (its log of the run before)."""
-    for previous in (True, False):
+def failed_start(how):
+    return how in ("crashed", "hung")
+
+
+def crash_words(root=None, lines=40, current=False):
+    """The end of what the SpringBoard that crashed printed (its log of the run before), or,
+    current, of what the one that hangs has printed."""
+    for previous in ((False,) if current else (True, False)):
         found = read_log(SPRINGBOARD, lines, None, previous, root)["lines"]
         if found:
             return found
@@ -1397,8 +1426,8 @@ def install_tweak(name, dylib, plist, fifo=None, data=None, root=None):
         # SpringBoard is the one program a broken tweak takes the whole screen with: see that
         # it comes up with the tweak in it, and take the tweak out again if it does not.
         answer["springboard"] = watch_springboard(before, name, data=data)
-        if answer["springboard"] == "crashed":
-            answer["log"] = crash_words(root)
+        if failed_start(answer["springboard"]):
+            answer["log"] = crash_words(root, current=answer["springboard"] == "hung")
             for file in (f"{folder}/{name}.dylib", f"{folder}/{name}.plist"):
                 try:
                     guest_path(file, root).unlink()
@@ -1406,7 +1435,7 @@ def install_tweak(name, dylib, plist, fifo=None, data=None, root=None):
                     pass
             answer["installed"] = None
             answer["removed"] = name
-            answer["recovered"] = bool(end_safe_mode(fifo, root)) and \
+            answer["recovered"] = bool(end_safe_mode(fifo, root, answer["springboard"] == "hung")) and \
                 watch_springboard(guest_processes("SpringBoard"), None, data=data) == "loaded"
     return answer
 
@@ -1493,12 +1522,12 @@ def install_deb(deb, fifo=None, data=None, root=None):
         answer["reloaded"] = reload_bundles(bundles, fifo, data)
         if answer["reloaded"].get(SPRINGBOARD) == "restarted":
             answer["springboard"] = watch_springboard(springboards, None, data=data)
-            if answer["springboard"] == "crashed" and re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", package):
+            if failed_start(answer["springboard"]) and re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", package):
                 # As for a loose tweak: the package that crashed SpringBoard is taken off again.
-                answer["log"] = crash_words(root)
+                answer["log"] = crash_words(root, current=answer["springboard"] == "hung")
                 gone = run_command([prefix + "/usr/bin/dpkg", "-r", package], "root", 120, None, fifo, data)
                 answer["removed"] = package if gone.get("code") == 0 else None
-                answer["recovered"] = bool(end_safe_mode(fifo, root)) and \
+                answer["recovered"] = bool(end_safe_mode(fifo, root, answer["springboard"] == "hung")) and \
                     watch_springboard(guest_processes("SpringBoard"), None, data=data) == "loaded"
         return answer
     finally:

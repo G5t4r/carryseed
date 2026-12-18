@@ -167,7 +167,9 @@ class DevelopTests(unittest.TestCase):
 
             next(looks)
             return panel.watch_springboard([5], tweak, settle=1.0, timeout=5.0, proc=state["proc"],
-                                           data=self.data, now=now, sleep=sleep)
+                                           data=self.data, now=now, sleep=sleep, answers=lambda data=None: alive[0])
+
+        alive = [True]
 
         old, new, bare = {5: ("SpringBoard", "")}, {9: ("SpringBoard", mapped)}, {9: ("SpringBoard", "")}
         self.assertEqual(run([old, new]), "loaded")
@@ -176,8 +178,35 @@ class DevelopTests(unittest.TestCase):
         self.assertEqual(run([old]), "not restarted")
         self.assertEqual(run([old, new, {}, {11: ("SpringBoard", mapped)}]), "crashed")
         self.assertEqual(run([old, new, {11: ("SpringBoard", mapped)}, {13: ("SpringBoard", "")}]), "crashed")
+        # Up, the tweak in it, but it answers nothing: stuck while starting.
+        alive[0] = False
+        self.assertEqual(run([old, new]), "hung")
+        alive[0] = True
         (self.root / "private/var/idroid/safe-mode.txt").write_text("crashes=2\n")
         self.assertEqual(run([old, bare]), "crashed")
+
+    def test_a_tweak_that_hangs_springboard_is_taken_out_and_springboard_ended(self):
+        dylib = b"\xca\xfe\xba\xbe" + b"\0" * 64
+        plist = b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }'
+        logs = self.root / "private/var/idroid/logs"
+        logs.mkdir()
+        (logs / "com.apple.springboard.log").write_text("Hello world, SpringBoard!\n")
+        ended = []
+        with patch.object(panel, "restart_springboard", return_value=True), \
+                patch.object(panel, "guest_processes", return_value=[7]), \
+                patch.object(panel.os, "kill", lambda pid, sig: ended.append((pid, sig))), \
+                patch.object(panel, "watch_springboard", side_effect=["hung", "loaded"]), patch.object(panel.os, "chown"):
+            done = panel.install_tweak("Demo", dylib, plist, None, self.data, self.root)
+        self.assertEqual((done["removed"], done["springboard"], done["recovered"]), ("Demo", "hung", True))
+        self.assertEqual(done["log"], ["Hello world, SpringBoard!"])
+        self.assertEqual(ended, [(7, panel.signal.SIGKILL)])
+
+    def test_springboard_answers(self):
+        said = iter([None, "0", "412"])
+        with patch.object(panel, "_ask_installd", lambda *a, **k: next(said)):
+            self.assertTrue(panel.springboard_answers(tries=3, wait=0))
+        with patch.object(panel, "_ask_installd", lambda *a, **k: None):
+            self.assertFalse(panel.springboard_answers(tries=2, wait=0))
 
     def test_tweaks_loaded_reads_the_process_table(self):
         proc = self._proc({3: ("SpringBoard", "a /x/TweakInject/Demo.dylib\n"), 4: ("Preferences", "a /x/TweakInject/Other.dylib\n"),

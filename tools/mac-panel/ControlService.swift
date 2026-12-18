@@ -1001,7 +1001,7 @@ final class ControlService: @unchecked Sendable {
                     dylib = try read(copy)
                 }
                 answer = try ask("tweak", ["name": request["name"] as? String ?? file.deletingPathExtension().lastPathComponent,
-                                           "dylib": dylib.base64EncodedString(), "plist": try read(filter).base64EncodedString()], timeout: 180)
+                                           "dylib": dylib.base64EncodedString(), "plist": try read(filter).base64EncodedString()], timeout: 240)
             case "setup":
                 answer = try tweakSetup(device, ask)
             default:

@@ -69,6 +69,7 @@ and says how it went:
 | `loaded` | SpringBoard is up and the tweak is in it. |
 | `not loaded` | SpringBoard is up without it: check the filter and that the dylib has an `arm64e` slice. |
 | `crashed` | SpringBoard ended twice with it. The tweak was taken out again (`removed`), SpringBoard is back as before, and `log` holds the last lines the crashed one printed, the exception among them. |
+| `hung` | SpringBoard ran but never came up (0.9.1): a constructor that does not return, a deadlock. The tweak was taken out, the stuck SpringBoard ended, and `log` holds what it printed. |
 
 ```sh
 carryseed screen out=lock.png          # what is on the screen now
@@ -87,6 +88,17 @@ Install it, lock the Duo, and move the hinge slider in its window, or from the c
 carryseed tweak install file=examples/tweaks/HingeText/HingeText.dylib
 carryseed hinge angle=95
 carryseed log match=HingeText lines=5
+```
+
+[`examples/tweaks/Crease`](https://github.com/everettjf/carryseed/tree/main/examples/tweaks/Crease)
+is the playful one: on the open Duo's Home Screen the icons obey the fold. Close the Duo a
+little and icons, widgets and the Dock's apps slide down the two halves into the crease; open
+it flat and they spring back. It has no hook at all, only `UIHingeInteraction` and transforms.
+
+```sh
+carryseed tweak install file=examples/tweaks/Crease/Crease.dylib
+carryseed hinge to=flat
+carryseed hinge angle=80
 ```
 
 ## Reading what a tweak prints

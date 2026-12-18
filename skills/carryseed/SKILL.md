@@ -167,6 +167,9 @@ The loop:
    - `"crashed"`: the tweak was taken out again and SpringBoard is back. The answer's `log`
      has the crashed SpringBoard's last lines; the exception or the faulting hook is there.
      Fix it and install again.
+   - `"hung"`: SpringBoard ran but never came up, and the tweak was taken out again. Something
+     in the tweak's start does not return: do less in the constructor, and what needs the
+     system running (CoreMotion, UIKit) after SpringBoard has finished launching.
    For an app's bundle the app is ended instead: `open` it, then look.
 3. Look with `screen`, and read your lines with `log match=PREFIX`.
 4. To find what to hook, explore from inside: a tweak that logs class names, a view's

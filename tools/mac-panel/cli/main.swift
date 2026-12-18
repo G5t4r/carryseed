@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.9.0"
+let serverVersion = "0.9.1"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -161,7 +161,7 @@ let tools: [[String: Any]] = [
           "timeout": ["type": "number", "description": "Seconds, up to 60 (default 10)."] as [String: Any]],
          required: ["text"], readOnly: true),
     // Developing: on a device with "Develop on this device" on (its Settings > General), started since.
-    tool("tweak", "Install, list or remove a tweak", "Develop tweaks on a running device. action=setup readies it once (installs ElleKit, which loads tweaks; Packages and Tweaks must be on for the device). action=install puts a tweak in and restarts what its filter names, so it is loaded at once: SpringBoard starts again, an app is ended (`open` it again). `file` is a .deb package, or the tweak's .dylib with its filter (NAME.plist beside it, or `filter`); an unsigned dylib is signed ad hoc. Where SpringBoard was restarted the answer waits for it and says in `springboard` how it went: \"loaded\" (up, with the tweak in it), \"not loaded\" (up without it: check the filter and the architecture), or \"crashed\": then the tweak was taken out again (`removed`), SpringBoard runs as before, and `log` holds the last lines the crashed one printed. action=list lists the loose tweaks, the bundles each goes into and the programs each is loaded in now (`loadedIn`); action=remove takes one out by `name`. After installing, look with `screen`, and read what it printed with `log`.",
+    tool("tweak", "Install, list or remove a tweak", "Develop tweaks on a running device. action=setup readies it once (installs ElleKit, which loads tweaks; Packages and Tweaks must be on for the device). action=install puts a tweak in and restarts what its filter names, so it is loaded at once: SpringBoard starts again, an app is ended (`open` it again). `file` is a .deb package, or the tweak's .dylib with its filter (NAME.plist beside it, or `filter`); an unsigned dylib is signed ad hoc. Where SpringBoard was restarted the answer waits for it and says in `springboard` how it went: \"loaded\" (up, with the tweak in it), \"not loaded\" (up without it: check the filter and the architecture), \"crashed\" (it ended twice with the tweak) or \"hung\" (it ran but never came up, as when a tweak's constructor does not return): in both the tweak was taken out again (`removed`), SpringBoard runs as before, and `log` holds the last lines the failed one printed. action=list lists the loose tweaks, the bundles each goes into and the programs each is loaded in now (`loadedIn`); action=remove takes one out by `name`. After installing, look with `screen`, and read what it printed with `log`.",
          ["action": ["type": "string", "enum": ["setup", "install", "list", "remove"]] as [String: Any],
           "file": ["type": "string", "description": "For install: the path on this Mac of a .deb or a .dylib."] as [String: Any],
           "filter": ["type": "string", "description": "For a .dylib: its filter plist, if not NAME.plist beside it."] as [String: Any],
@@ -397,7 +397,7 @@ func usage() -> Never {
       tweak install file=TWEAK.dylib [filter=TWEAK.plist] [name=NAME]
       tweak install file=PACKAGE.deb            installs it, restarts what it goes into, and
                                                 says whether SpringBoard came up with it; one
-                                                that crashes SpringBoard is taken out again
+                                                that crashes or hangs it is taken out again
       tweak list | tweak remove name=NAME
       log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true]
                                                 what SpringBoard (or an app) printed: NSLog,

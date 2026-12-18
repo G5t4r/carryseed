@@ -118,6 +118,16 @@
 - **没验证的**：真正的 Theos 工程（这台 Mac 没装 Theos；用 `dpkg-deb` 在 iOS 里打的包验证了 `.deb` 路径）；RootHide 下的开发命令（`tweak setup` 明确拒绝）；iPhone 14、iPad 上没实际跑；`tweak new`（模板）没做，示例目录先顶着。
 - **0.9.1 剩下的**：崩溃报告和符号化、单个 app 的安全模式、`tweak install` 对 app（非 SpringBoard）的加载确认。
 
+## 0.9.1 做完的（2026-12-18）
+
+拿第三方源 apt.benjweaver.dev 实测（Duo，rootless + ElleKit）：
+
+- **Mavericks Dock 1.0.1**：装上、注入、不崩（`loaded`）；Duo 的 Dock 是竖在右侧的浮动 Dock，它没有可见效果（它改的是普通 iPhone 底部的 Dock）。
+- **Graviboard 0.1.4**：SpringBoard 起不来。它的构造函数里用 CoreMotion，主线程卡在 CoreMotion 的同步等待里（栈：dyld 初始化 → Graviboard → CoreMotion → `dispatch_sync`）；我们没有运动传感器的服务，那个等待永远不回。属于我们缺的能力，不是它的错。
+- **由此发现并修掉的问题**：0.9.0 对这种情况回答 `loaded`（进程在、dylib 映射了），屏幕却一直转圈，也不会自动撤回。0.9.1 新增第四种结果 `hung`：installd 的 `-alive` 向 SpringBoard 问它自己的进程号，20 秒内不答就算卡死，撤掉刚装的 tweak（`.deb` 用 `dpkg -r`），在 VM 里结束卡住的 SpringBoard，launchd 重新拉起。实测 Graviboard：15 秒回答 `hung`、`removed`、`recovered: true`；正常 tweak 仍是 7 秒 `loaded`。
+- **新示例 `examples/tweaks/Crease`**：受 Graviboard 启发但用 Duo 独有的传感器。内屏主屏幕上，图标、小组件和 Dock 里的 app 随铰链合拢滑向折痕（带倾斜、缩小、远处的晚一拍），摊平弹回；外屏不动。没有任何 hook，只有 `UIHingeInteraction` 和 transform。
+- **还欠的**：CoreMotion（加速度计、陀螺仪）在设备里没有服务，依赖它的 tweak 会卡；可以考虑由铰链和窗口给出合成的运动数据。
+
 ## 不做
 
 - 解密 App Store 的 App、FairPlay、绕过越狱检测或任何保护；不提供"砸壳"命令。Frida 和 objection 能做的事由用户自己负责，文档写明只用于自己有权测试的 App。
