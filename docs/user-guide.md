@@ -40,8 +40,8 @@ models you can add; each says what its first start downloads:
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
 | iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. Camera. No Sileo. |
 | iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folds and unfolds (see below). Camera on the outer screen. |
-| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. No camera. |
-| iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. No camera. |
+| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
+| iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
 
 **Which models your Mac can run.** The iPhone 18 Pro and
@@ -153,8 +153,8 @@ apps that use the heading follow the slider as you move it.
 ## Camera
 
 Choose **Settings > Device > Camera** in Carryseed. Both iOS lenses share one
-1280 × 720 source for preview, photos and recordings. The iPhone 14, iPhone 18 Pro
-and iPhone Duo (folded) have a camera; the iPads do not yet.
+1280 × 720 source for preview, photos and recordings. The iPhone 14, iPhone 18 Pro,
+iPhone Duo (folded) and the iPads have a camera.
 
 - **This Mac's Camera** uses the default camera while iOS has a stream open.
   Allow access when macOS asks. You can change this later in System Settings >

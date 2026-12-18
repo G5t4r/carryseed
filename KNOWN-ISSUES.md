@@ -115,14 +115,16 @@ Also known:
   and the swipe up from the bottom edge do nothing until it is answered, on an iPhone and an iPad alike
   (not compared with a real device): tap one of its buttons. (Until 0.8.2 this was listed as an iPad taking no input while Maps is
   in front: it was Maps's location question, which the taps had missed.)
-- The iPads have no camera (since 0.6.11): Camera opens with a black preview, and its capture
-  service crashes and restarts in the background. From 0.6.7 to 0.6.10 opening Camera on the
-  iPad mini sent it back to the Lock Screen: the capture service's OpenGL ES shaders reach the
-  Mac as libraries its Metal compiler crashes on (macOS 27.2: their bitcode names no
-  `air.version`), and every compile in flight failed with it, iOS's display server's too.
-  Since 0.8.6 such a library is refused before the Mac's compiler sees it, on every model, and
-  the camera service has its GPU again on an iPad; the preview there is still black, for
-  another reason not found yet.
+- Fixed in 0.8.8: the iPads had no camera from 0.6.11 to 0.8.7 (Camera opened with a black
+  preview). From 0.6.7 to 0.6.10 opening Camera on the iPad mini sent it back to the Lock
+  Screen: the capture service's OpenGL ES shaders reach the Mac as libraries its Metal
+  compiler crashes on (macOS 27.2: their bitcode names no `air.version`), and every compile
+  in flight failed with it, iOS's display server's too. 0.6.11 took the camera off the iPads
+  for that; since 0.8.6 such a library is refused before the Mac's compiler sees it, and
+  0.8.8 gives the iPads their camera back. The capture service still stops once while an
+  iPad starts and is started again by iOS before Camera can be opened. Seen once and not again: in
+  the session right after an iPad mini's first start, the preview went black after a switch to
+  the front camera (photos and recordings still saved); restarting the iPad cleared it.
 - The iPhone 18 Pro (since 0.6.10) and iPhone Duo need a Mac whose processor has the
   instructions their iOS is built with (the CSSC and PAuth_LR extensions); on other Macs New
   Device shows them as unavailable. Their cameras work since 0.8.6 (this generation's iOS has
