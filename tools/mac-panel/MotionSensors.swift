@@ -18,7 +18,6 @@ final class MotionSensors {
     private var orientationSend: ((Data) -> Void)?
     // An iPhone Duo's hinge, in degrees: 0 shut, 180 flat. nil on a device without one.
     private var hinge: Float?
-    private var hingeTimer: DispatchSourceTimer?
 
     // Held a little up from flat, top edge raised, as a phone is in the hand: flat on its back it
     // has no portrait or landscape, and the Camera app then takes its photos as landscape.
@@ -69,16 +68,6 @@ final class MotionSensors {
         queue.async { [self] in
             hinge = min(max(degrees, 0), 180)
             orientationSend?(sample(8))
-            if hingeTimer == nil {
-                let timer = DispatchSource.makeTimerSource(queue: queue)
-                timer.schedule(deadline: .now() + 2, repeating: .seconds(2))
-                timer.setEventHandler { [weak self] in
-                    guard let self, self.hinge != nil else { return }
-                    self.orientationSend?(self.sample(8))
-                }
-                hingeTimer = timer
-                timer.resume()
-            }
         }
     }
 

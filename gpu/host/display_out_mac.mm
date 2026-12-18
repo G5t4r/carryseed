@@ -6,7 +6,7 @@
 // private class for a layer tree another process shows; its interface here is only what is used.
 //
 // The link is a Unix stream socket this process listens on, one app at a time, 16-byte packets:
-//   to the app:   'IDCX' context ID, width, height   (once, at connect)
+//   to the app:   'IDCX' context ID, width, height   (at connect, and when the size changes)
 //                 'IDLV' live (1: the layer shows the guest's picture; 0: the app shows its own)
 //                 'IDFR' pictures drawn, in so many milliseconds (about once a second, while they come)
 //   from the app: 'IDSH' showing (1: its window is on screen)
@@ -161,6 +161,25 @@ void DisplayOut::note_presented() {
     send_packet(d.app, kRate, d.drawn, ms, 0);
   }
   d.drawn = 0, d.drawn_since = now;
+}
+
+void DisplayOut::resize(uint32_t width, uint32_t height) {
+  Impl& d = *impl_;
+  if (!width || !height || (width == width_ && height == height_)) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    d.layer.bounds = CGRectMake(0, 0, width, height);
+    d.layer.drawableSize = CGSizeMake(width, height);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+  width_ = width;
+  height_ = height;
+  d.say("the display: %ux%u now", width, height);
+  std::lock_guard<std::mutex> hold(d.lock);
+  send_packet(d.app, kContext, d.context.contextId, width, height);
+  send_packet(d.app, kLive, d.live, 0, 0);
 }
 
 void DisplayOut::set_live(bool live) {

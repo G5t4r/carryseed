@@ -707,19 +707,16 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
-// iPhone Duo (iPhone19,4, V68AP), 24B156. The phone has two screens and a hinge; what runs
-// here is its cover screen (disp0) alone, with no hinge sensor. SpringBoard takes the pose
-// of the hinge from CoreMotion, finds none, and settles on no screen as the one in use: the
-// cover screen's Home Screen, Lock Screen and alerts then sit under its window for the
-// screen not in use (SBWindowSceneAuxiliaryContentWindow), which takes every touch. Icons
-// did not open, pages did not turn and the swipe up from the bottom edge did nothing, while
-// apps and widgets, which have their own contexts, were fine.
-// -[SBFFullyClosedDisplayContentModeResolutionPolicy shouldBeActiveForDevicePose:
-// prevailingPolicy:candidatePolicy:] returns the pose's "fully closed" flag (ldrb w0,
-// [x2, #0x40]); it becomes mov w0, #1: this phone is always closed, the pose in which the
-// cover screen is the one in use. Revisit when the hinge's sensors are emulated.
+// iPhone Duo (iPhone19,4, V68AP). Until its hinge had sensors here (the angle and device
+// state services of registry.go, the second panel), SpringBoard found no pose and one word
+// of -[SBFFullyClosedDisplayContentModeResolutionPolicy shouldBeActiveForDevicePose:
+// prevailingPolicy:candidatePolicy:] was replaced to call the phone always closed (ldrb w0,
+// [x2, #0x40] became mov w0, #1). The pose is the hinge's now, and the patch is taken out
+// of a cache that carries it: the firmware's word goes back where the replaced one is found
+// (sum is of that one), and a cache never patched is left as it is.
 var duoCodePatches = []codePatch{
-	{addr: 0x1BB4A42D0, expect: []uint32{0x39410040}, words: []uint32{0x52800020}},
+	{addr: 0x1BB4A42D0, words: []uint32{0x39410040},
+		sum: "6f048efdbe0ccddd5bae54c2cc2a016eefe51de703c28bfa80993f8e1f90c5aa"},
 }
 
 // 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot

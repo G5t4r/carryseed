@@ -39,7 +39,7 @@ models you can add; each says what its first start downloads:
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
 | iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. No camera, no Sileo. |
-| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folded only (see below). |
+| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folds and unfolds (see below). No camera. |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. No camera. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. No camera. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
@@ -84,9 +84,11 @@ Button** to wake it.
 
 Choose **iPhone Duo** in New Device for Apple's foldable iPhone with iOS 27.2.1
 (24B91034, its own build). Its first start downloads about 12 GB from Apple and
-needs about 36 GB of disk. It is used folded: its outer screen (1398×2034) shows
-iOS and takes touches, as on an iPhone. The inner screen and folding are not
-there yet, and it has no camera.
+needs about 36 GB of disk. It starts folded, on its outer screen (1398×2034).
+Choose **Device > Unfold** (⌥⌘F), or click the fold button at the top of its
+window, to open it flat: iOS moves to the inner screen (2853×2007) with its
+wide layouts, and the window takes that shape. **Fold** shuts it again. The
+device remembers how you left it. It has no camera.
 
 ### iPad
 

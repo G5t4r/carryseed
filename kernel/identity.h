@@ -22,6 +22,8 @@ struct Identity {
   char kern_version[192] =
       "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110";
   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;
+  // The second built-in panel, at the same density (an iPhone Duo's inner one); 0: none.
+  uint32_t panel2_width = 0, panel2_height = 0;
 };
 
 // Optional phone display for this boot. The dimensions are backing pixels.

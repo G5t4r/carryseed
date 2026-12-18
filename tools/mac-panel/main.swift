@@ -2964,9 +2964,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         vm = GuestVM(device: device)
         let panel = PanelLink(heading: device.integer(forKey: MotionSensors.headingKey))
         self.panel = panel
-        // An iPhone Duo has a hinge: shut (CARRYSEED_HINGE, a test's, gives another angle).
-        if device.model.identifier == "iPhone19,4" {
-            panel.motion.setHinge(ProcessInfo.processInfo.environment["CARRYSEED_HINGE"].flatMap(Float.init) ?? 0)
+        // An iPhone Duo has a hinge: as it was left, shut at first.
+        if device.model.hasHinge {
+            unfolded = device.bool(forKey: Self.unfoldedKey)
+            hingeAngle = unfolded ? 180 : 0
+            panel.motion.setHinge(hingeAngle)
         }
         view = PanelView(link: panel, vm: vm)
         let pixels = device.model.pixels
@@ -2977,6 +2979,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         super.init()
         hostDisplay.changed = { [weak self] context, size, live in
             guard let self else { return }
+            if context != 0, vm.device.model.hasHinge { panelSized(size) }
             view.showHost(context: context, size: size, live: live)
             hostLive = context != 0 && live
             present()
@@ -3300,11 +3303,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
         if let image = snapshot.image {
             let size = CGSize(width: image.width, height: image.height)
-            if size != view.panelSize {
-                view.panelSize = size
-                view.needsLayout = true
-                fitWindowToPicture(width: view.bounds.width)
-            }
+            panelSized(size)
             latestImage = image
             if screenshotDue {
                 screenshotDue = false
@@ -3381,6 +3380,23 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         return CGSize(width: width, height: width * size.height / size.width)
     }
 
+    // The panel's size, from its picture or from gpu-host's display. Where it is another than
+    // before (an iPhone Duo's other screen), the picture keeps its scale: points of the window
+    // a pixel of the panel.
+    private func panelSized(_ size: CGSize) {
+        guard size.width > 0, size.height > 0, size != view.panelSize else { return }
+        let before = view.displaySize
+        let scale = before.width > 0 ? view.bounds.width / before.width : 0
+        view.panelSize = size
+        if vm.device.model.hasHinge {
+            // The inner panel is scanned on its side: iOS draws its wide layout a quarter turn
+            // round in it, as the phone is held open like a book.
+            view.turn = size == vm.device.model.pixels ? 0 : -1
+        }
+        view.needsLayout = true
+        fitWindowToPicture(width: scale > 0 ? view.displaySize.width * scale : view.bounds.width)
+    }
+
     // The window's shape is the picture's, upright or turned.
     private func fitWindowToPicture(width: CGFloat) {
         let size = view.displaySize
@@ -3388,6 +3404,52 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.contentAspectRatio = size
         window.contentMinSize = minimumSize(for: size)
         resizeWindow(width: width)
+    }
+
+    // Device > Unfold / Fold (and the toolbar's button): an iPhone Duo opened flat, onto its
+    // inner screen, or shut, onto its outer one. The hinge moves through its angles in
+    // between, as a hand's would, so iOS plays the fold; the window takes the shape of the
+    // screen iOS then draws.
+    static let unfoldedKey = "Unfolded"
+    private(set) var unfolded = false
+    private var hingeMove: Timer?
+    private var hingeAngle: Float = 0
+
+    @objc func toggleFold(_ sender: Any?) {
+        setUnfolded(!unfolded)
+    }
+
+    /// false: this model has no hinge.
+    @discardableResult
+    func setUnfolded(_ open: Bool) -> Bool {
+        guard vm.device.model.hasHinge else { return false }
+        guard open != unfolded else { return true }
+        unfolded = open
+        vm.device.set(open, forKey: Self.unfoldedKey)
+        view.cancelTouch()
+        hingeMove?.invalidate()
+        let from = hingeAngle, to: Float = open ? 180 : 0
+        let start = Date()
+        hingeMove = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let t = Float(min(Date().timeIntervalSince(start) / 0.45, 1))
+            let eased = t * t * (3 - 2 * t)
+            self.hingeAngle = from + (to - from) * eased
+            self.panel.motion.setHinge(self.hingeAngle)
+            if t >= 1 { timer.invalidate() }
+        }
+        updateFoldItem()
+        return true
+    }
+
+    private static let foldItem = NSToolbarItem.Identifier("fold")
+    private func updateFoldItem() {
+        guard let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Self.foldItem }) else { return }
+        let title = unfolded ? "Fold" : "Unfold"
+        item.label = title
+        item.toolTip = unfolded ? "Fold onto the outer screen" : "Unfold onto the inner screen"
+        item.image = NSImage(systemSymbolName: unfolded ? "rectangle.portrait" : "rectangle.split.2x1",
+                             accessibilityDescription: title)
     }
 
     // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
@@ -3731,6 +3793,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.title = ControlService.shared.stopped ? "Let Agents Continue" : "Stop Agents"
             return ControlService.actions
         case #selector(rotateDevice(_:)): return vm.device.model.supportsRotation
+        case #selector(toggleFold(_:)):
+            item.title = unfolded ? "Fold" : "Unfold"
+            item.isHidden = !vm.device.model.hasHinge
+            return vm.device.model.hasHinge
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
         case #selector(restartSpringBoard): return vm.device.model.supportsAppInstall && vm.webPanelURL != nil
         default: break
@@ -3779,7 +3845,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + toolbarCommands.map(\.id) + [.space, Self.settingsItem]
+        [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem] : []) + toolbarCommands.map(\.id)
+            + [.space, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -3798,6 +3865,18 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.action = #selector(AppDelegate.showSettings)
             // A narrow window moves the device buttons into the overflow menu before this one.
             item.visibilityPriority = .high
+            return item
+        }
+        if id == Self.foldItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            let title = unfolded ? "Fold" : "Unfold"
+            item.label = title
+            item.paletteLabel = "Unfold / Fold"
+            item.toolTip = unfolded ? "Fold onto the outer screen" : "Unfold onto the inner screen"
+            item.image = NSImage(systemSymbolName: unfolded ? "rectangle.portrait" : "rectangle.split.2x1",
+                                 accessibilityDescription: title)
+            item.target = self
+            item.action = #selector(toggleFold(_:))
             return item
         }
         guard let command = toolbarCommands.first(where: { $0.id == id }) else { return nil }
@@ -4277,6 +4356,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             item.tag = tag
             item.image = NSImage(systemSymbolName: tag > 0 ? "rotate.left" : "rotate.right", accessibilityDescription: title)
         }
+        device.addItem(withTitle: "Unfold", action: #selector(DeviceController.toggleFold(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.command, .option]
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
                        keyEquivalent: "")
         device.addItem(.separator())

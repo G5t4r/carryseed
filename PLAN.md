@@ -704,7 +704,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 **0.8.3（2026-12-17）**：机型精简（用户定）。只提供并在发版前测试六个型号：iPhone 14、iPhone 18 Pro、iPhone Duo、iPad mini、iPad Air、Apple Watch Series 9。iPhone 14 Plus 和 iPhone 18 Pro Max 在表里标 `retired`：新建设备的列表里不再出现，已有的这两种设备照常启动，但不再测试、不再修。另：skill 补了"按 Home 没反应先回答系统询问"，"iPad 地图不收输入"查清不是 bug。
 
 之后分批发 patch 版（用户定：修好一项发一版）：
-- [ ] iPhone Duo 内屏和开合：上游 tiann/iDroid#2456（未合并）已做了两块屏、铰链角度（HID 传感器页 0xE4，事件类型 44）和设备状态，移植到我们的内核和 Mac 窗口；做完撤掉 `duoCodePatches` 那条"恒为合上"。
+- [x] **0.8.5（2026-12-17，跳过 0.8.4）** iPhone Duo 内屏和开合：已做。除两块屏和铰链服务外还需要三样：`kern.bootargs` 里的 `display-support=3`；SpringBoard、backboardd、MobileGestaltHelper 不被告知是虚拟机（CoreMotion 在虚拟机上不打开物理 HID 传感器；MobileGestalt 的答案缓存在 Data 卷，注册表重建时清一次）；不是虚拟机后合成器输出 10 位 XR 颜色 + 8 位透明度的双平面表面，面板链路读颜色平面。Mac 端：Device > Unfold/Fold（⌥⌘F）和只在 Duo 上出现的工具栏按钮，gpu-host 的显示层跟随当前屏的尺寸，内屏画面转 90°。未做：半开姿态、`carryseed fold`、浏览器面板里内屏是侧的。原计划：上游 tiann/iDroid#2456（未合并）已做了两块屏、铰链角度（HID 传感器页 0xE4，事件类型 44）和设备状态，移植到我们的内核和 Mac 窗口；做完撤掉 `duoCodePatches` 那条"恒为合上"。
 - [ ] iPhone Duo / 18 Pro 的相机：采集配置已能匹配（本地分支 `wip/duo-camera`：外屏上方的 "Outer Wide Camera" 当前置），但这一代的 cameracaptured 不加载 `ISP.mediacapture`，而是打开 `AppleCamera` 服务（type 42）直接调驱动接口，预览是黑的。要么找到它加载插件的条件，要么在内核里答这套接口。
 - [ ] iPad 相机（着色器让 Mac 的 Metal 编译器崩）；Wi-Fi 显示已连接；卫星图；权限弹窗小地图；退出后几秒内重开。
 

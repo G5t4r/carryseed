@@ -36,6 +36,9 @@ class DisplayOut {
   void note_presented();
   // Whether the layer has the guest's picture (presents drawn), else the app shows its own.
   void set_live(bool live);
+  // The panel shown is another size (an iPhone Duo's other screen): the layer takes it, and the
+  // app is told the context again with it.
+  void resize(uint32_t width, uint32_t height);
 
  private:
   struct Impl;

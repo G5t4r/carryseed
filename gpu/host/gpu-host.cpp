@@ -803,7 +803,7 @@ class Host {
         case gpulink::kPresent:
           rp.scalars_out = 1;
           rp.result = present(static_cast<uint32_t>(rq.in[0]), &rp.out[0], rq.scalars_in > 1 ? rq.in[1] : 0,
-                              rq.scalars_in > 2 ? rq.in[2] : 0);
+                              rq.scalars_in > 2 ? rq.in[2] : 0, rq.scalars_in > 3 ? rq.in[3] : 0);
           break;
         case gpulink::kSurfaceRam:
           if (!surfaces_in_place_) {
@@ -3367,9 +3367,14 @@ class Host {
   // `since_ns`, where nonzero, is when the compositor gave the swap (CLOCK_MONOTONIC) and
   // `period_ns` the panel's refresh period: a present the window drew reports how long its frame
   // took from there to the window's picture to the frame hint (frame_hint.hpp).
-  int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns) {
+  int32_t present(uint32_t surface, uint64_t* copied, uint64_t since_ns, uint64_t period_ns, uint64_t panel) {
     *copied = 0;
     if (!display_out_) return kIOReturnUnsupported;
+#ifdef __APPLE__
+    // The panel the surface is for, where it is another than the display's so far.
+    if (surface && panel)
+      display_out_->resize(static_cast<uint32_t>(panel >> 32), static_cast<uint32_t>(panel));
+#endif
     if (surface == 0 || !display_out_->showing()) {
 #ifdef __APPLE__
       if (surface == 0) display_out_->set_live(false);

@@ -79,14 +79,18 @@ Also known:
   need the phone (Messages, Phone, syncing) have nothing to talk to, and it has no heart,
   motion or wrist sensors. Its screen is composited on the CPU (its apps still draw on the
   GPU), as upstream iDroid does; with the compositor on the GPU the face never shows.
-- An iPhone Duo (since 0.6.6) runs folded, on its outer screen only: the inner screen, the
-  hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
-  firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
+- An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
+  the top of its window): the hinge, the inner screen and its touches are there, and the
+  window takes the shape of the screen in use. The hinge is shut or flat, with nothing held
+  in between, and the phone does not turn to landscape. The browser's panel shows the inner
+  screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. It
+  has no camera (its firmware's capture profile does not match the iPhone 14's lenses the
+  camera relay offers).
   From 0.6.6 to 0.8.1 its Home Screen's icons and pages, the Lock Screen's swipe and iOS's own
   questions ("Allow … to use your location?") took no touch, while apps and widgets did: with
   no hinge to read, iOS took neither screen for the one in use and kept a window of its own
-  over the outer one. Fixed in 0.8.2: iOS is told the phone is closed. A device set up
-  before gets the fix the next time it starts.
+  over the outer one. Fixed in 0.8.2 by telling iOS the phone is closed, and since 0.8.5 by
+  the hinge itself.
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
   Wi-Fi only. Sileo and tweaks are for the iPhone 14.
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
