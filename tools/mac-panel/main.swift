@@ -4553,6 +4553,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     func controlStart(_ id: String) -> String? {
         guard !quitting, let device = store?.devices.first(where: { $0.id == id }) else { return "There is no such device." }
         if let why = device.model.unavailable { return why }
+        guard !device.moving else { return "\(device.name) is being moved to another place: start it when that is done." }
         guard device.connected else {
             return "\(device.name)'s storage is not connected: \(device.storage.path). Connect the disk it is on."
         }

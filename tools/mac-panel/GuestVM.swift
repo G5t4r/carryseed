@@ -232,6 +232,10 @@ final class GuestVM: NSObject {
 
     private func prepareDisk(reset: Bool) throws {
         let directory = disk.deletingLastPathComponent()
+        guard !device.moving else {
+            throw NSError(domain: "Carryseed", code: 10, userInfo: [
+                NSLocalizedDescriptionKey: "\(device.name) is being moved to another place. Start it when that is done."])
+        }
         guard device.connected else {
             throw NSError(domain: "Carryseed", code: 7, userInfo: [
                 NSLocalizedDescriptionKey: "\(device.name)'s storage is not connected: \(directory.path). Connect the disk it is on and start it again."])

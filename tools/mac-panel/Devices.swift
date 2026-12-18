@@ -20,6 +20,8 @@ final class Device {
     /// may be made at that path meanwhile (it would land on the startup disk).
     var connected: Bool { !external || FileManager.default.fileExists(atPath: storage.path) }
     var disk: URL { storage.appendingPathComponent("data.img") }
+    /// While DeviceStore.move() is taking its disk to another place: it cannot start.
+    fileprivate(set) var moving = false
     var name: String { values["name"] as? String ?? model.name }
     var created: Date { values["created"] as? Date ?? .distantPast }
     fileprivate var values: [String: Any]
@@ -249,6 +251,81 @@ final class DeviceStore {
         return device
     }
 
+    /// Takes the device's disk and GPU caches to `location` (a folder chosen, nil for
+    /// Carryseed's own), the device stopped. `work` does the files off the main thread and
+    /// can be cancelled; `completion` gets nil when the device is at the new place, or when
+    /// it was there already. Until the new place is whole and device.plist names it, the old
+    /// one is untouched: a move that fails, is cancelled or is cut off leaves the device as
+    /// it was.
+    func move(_ device: Device, to location: URL?, work: DiskMove, completion: @escaping (Error?) -> Void) {
+        do {
+            guard !device.moving, device.connected else { throw CocoaError(.fileNoSuchFile) }
+            let old = device.storage
+            let target = location.map {
+                $0.appendingPathComponent("Carryseed").appendingPathComponent(device.id)
+            } ?? device.folder
+            guard target.standardizedFileURL.path != old.standardizedFileURL.path else { return completion(nil) }
+            if let location { try Self.check(location: location) }
+            let lock = try Device.lock(old)
+            var held: [FileHandle?] = [lock]
+            do { held.append(try Device.lockDisk(old)) } catch { try? lock.close(); throw error }
+            let release = { for handle in held { try? handle?.close() } }
+            // Room for what the disk really holds, where it goes to another volume.
+            let parent = location ?? device.folder
+            var here = stat(), there = stat()
+            if stat(old.path, &here) == 0, stat(parent.path, &there) == 0, here.st_dev != there.st_dev {
+                let used = ["data.img", "gpu"].reduce(Int64(0)) { $0 + Self.allocated(old.appendingPathComponent($1)) }
+                // The larger of the two counts: the one for important uses is 0 on some volumes
+                // (a disk image's), the plain one leaves out what macOS can clear.
+                let room = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+                                                                .volumeAvailableCapacityKey])
+                let free = room.map { max($0.volumeAvailableCapacityForImportantUsage ?? 0,
+                                          Int64($0.volumeAvailableCapacity ?? 0)) } ?? .max
+                if used + (1 << 30) > free {
+                    release()
+                    let need = ByteCountFormatter.string(fromByteCount: used, countStyle: .file)
+                    let have = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+                    throw NSError(domain: "Carryseed", code: 8, userInfo: [
+                        NSLocalizedDescriptionKey: "There is not enough room for \(device.name) there.",
+                        NSLocalizedRecoverySuggestionErrorKey: "Its disk holds \(need); \(have) is free."])
+                }
+            }
+            device.moving = true
+            let own = location == nil, wasOwn = !device.external
+            let values = device.values
+            DispatchQueue.global(qos: .userInitiated).async {
+                var failure: Error?
+                do { try work.take(from: old, to: target, intoExisting: own) } catch { failure = error }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if failure == nil {
+                            var updated = values
+                            updated["storage"] = own ? nil : target.path
+                            do { try device.save(updated) } catch { failure = error }
+                        }
+                        // The old place goes only once the device names the new one.
+                        if failure == nil { work.leave(old, wholeFolder: !wasOwn) }
+                        device.moving = false
+                        release()
+                        completion(failure)
+                    }
+                }
+            }
+        } catch { completion(error) }
+    }
+
+    /// The bytes a file, or all the files in a folder, really take on disk.
+    nonisolated static func allocated(_ url: URL) -> Int64 {
+        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .isDirectoryKey]
+        guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return 0 }
+        guard values.isDirectory == true else { return Int64(values.totalFileAllocatedSize ?? 0) }
+        var total = Int64(0)
+        for case let file as URL in FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) ?? .init() {
+            total += Int64((try? file.resourceValues(forKeys: Set(keys)))?.totalFileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
     func rename(_ device: Device, to name: String) throws {
         var values = device.values
         values["name"] = name
@@ -266,5 +343,143 @@ final class DeviceStore {
         }
         try files.trashItem(at: device.folder, resultingItemURL: nil)
         devices.removeAll { $0 === device }
+    }
+}
+
+/// The file work of DeviceStore.move(), off the main thread: the disk and the GPU caches go to
+/// a staging folder beside the new place (renamed where that is the same volume, else copied,
+/// the disk as the sparse file it is), and one rename makes the new place. Cancel stops a copy.
+final class DiskMove: @unchecked Sendable {
+    private static let items = ["data.img", "gpu"]
+    private let lock = NSLock()
+    private var stop = false
+    private var copying: (from: URL, to: URL)?
+    private var copied = [String]()
+
+    var cancelled: Bool { lock.withLock { stop } }
+    func cancel() { lock.withLock { stop = true } }
+
+    /// How far the disk's copy is, 0 to 1; nil while nothing is being copied (a rename).
+    var fraction: Double? {
+        guard let copying = lock.withLock({ self.copying }) else { return nil }
+        let whole = DeviceStore.allocated(copying.from)
+        return whole > 0 ? min(1, Double(DeviceStore.allocated(copying.to)) / Double(whole)) : nil
+    }
+
+    fileprivate func take(from old: URL, to target: URL, intoExisting: Bool) throws {
+        let files = FileManager.default
+        let stage = intoExisting ? target.appendingPathComponent(".moving")
+            : target.deletingLastPathComponent().appendingPathComponent("." + target.lastPathComponent + ".moving")
+        if !intoExisting, files.fileExists(atPath: target.path) {
+            // Left by a move cut off after its copy, or not ours: only an empty one is in the way.
+            guard (try? files.contentsOfDirectory(atPath: target.path))?.isEmpty == true else {
+                throw NSError(domain: "Carryseed", code: 9, userInfo: [
+                    NSLocalizedDescriptionKey: "There is already a folder for this device there: \(target.path)",
+                    NSLocalizedRecoverySuggestionErrorKey: "Move it away or choose another folder."])
+            }
+            try files.removeItem(at: target)
+        }
+        try? files.removeItem(at: stage)
+        try files.createDirectory(at: stage, withIntermediateDirectories: true)
+        var renamed = [String]()
+        do {
+            for item in Self.items where files.fileExists(atPath: old.appendingPathComponent(item).path) {
+                let from = old.appendingPathComponent(item), to = stage.appendingPathComponent(item)
+                if Darwin.rename(from.path, to.path) == 0 { renamed.append(item); continue }
+                guard errno == EXDEV else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+                if item == "data.img" {
+                    lock.withLock { copying = (from, to) }
+                    try copySparse(from, to)
+                } else {
+                    try files.copyItem(at: from, to: to)
+                }
+                lock.withLock { copied.append(item) }
+                if cancelled { throw CocoaError(.userCancelled) }
+            }
+            if intoExisting {
+                for item in renamed + lock.withLock({ copied }) {
+                    try files.moveItem(at: stage.appendingPathComponent(item), to: target.appendingPathComponent(item))
+                }
+                try files.removeItem(at: stage)
+            } else {
+                try files.moveItem(at: stage, to: target)
+            }
+        } catch {
+            for item in renamed {
+                _ = Darwin.rename(stage.appendingPathComponent(item).path, old.appendingPathComponent(item).path)
+            }
+            try? files.removeItem(at: stage)
+            // And the "Carryseed" folder made for it, if nothing else is in it.
+            let made = stage.deletingLastPathComponent()
+            if !intoExisting, made.lastPathComponent == "Carryseed",
+               (try? files.contentsOfDirectory(atPath: made.path))?.isEmpty == true {
+                try? files.removeItem(at: made)
+            }
+            lock.withLock { copied = [] }
+            throw cancelled ? CocoaError(.userCancelled) : error
+        }
+    }
+
+    /// Clears the place the device has left: what was copied from it, its lock, and the
+    /// folder itself where that was one made for this device.
+    fileprivate func leave(_ old: URL, wholeFolder: Bool) {
+        let files = FileManager.default
+        if wholeFolder {
+            try? files.removeItem(at: old)
+            // The "Carryseed" folder that held it, once nothing else is in it.
+            let parent = old.deletingLastPathComponent()
+            if parent.lastPathComponent == "Carryseed",
+               (try? files.contentsOfDirectory(atPath: parent.path).filter { $0 != ".DS_Store" })?.isEmpty == true {
+                try? files.removeItem(at: parent)
+            }
+        } else {
+            for item in lock.withLock({ copied }) + ["vm.lock"] {
+                try? files.removeItem(at: old.appendingPathComponent(item))
+            }
+        }
+    }
+
+    // Copies the disk as the sparse file it is: 64 GiB long, holding a part of that. Each
+    // run of data (SEEK_DATA to SEEK_HOLE) is copied and the holes are left as holes.
+    // (copyfile(3)'s COPYFILE_DATA_SPARSE does this too but seeks before every block: about
+    // 8 MB a second on such a file, measured.) A cancel stops it between blocks.
+    private func copySparse(_ from: URL, _ to: URL) throws {
+        func failure() -> Error { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let source = open(from.path, O_RDONLY | O_CLOEXEC)
+        guard source >= 0 else { throw failure() }
+        defer { close(source) }
+        let target = open(to.path, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0o600)
+        guard target >= 0 else { throw failure() }
+        defer { close(target) }
+        var info = stat()
+        guard fstat(source, &info) == 0, ftruncate(target, info.st_size) == 0 else { throw failure() }
+        let block = 4 << 20
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: block, alignment: 16384)
+        defer { buffer.deallocate() }
+        var offset = off_t(0)
+        while offset < info.st_size {
+            let data = lseek(source, offset, SEEK_DATA)
+            if data < 0 {
+                if errno == ENXIO { break }   // only a hole is left
+                throw failure()
+            }
+            var end = lseek(source, data, SEEK_HOLE)
+            if end < 0 { end = info.st_size }
+            offset = data
+            while offset < end {
+                if cancelled { throw CocoaError(.userCancelled) }
+                let count = pread(source, buffer, min(block, Int(end - offset)), offset)
+                guard count > 0 else { if count == 0 { break }; throw failure() }
+                var written = 0
+                while written < count {
+                    let wrote = pwrite(target, buffer + written, count - written, offset + off_t(written))
+                    guard wrote > 0 else { throw failure() }
+                    written += wrote
+                }
+                offset += off_t(count)
+            }
+            offset = max(offset, end)
+        }
+        guard fsync(target) == 0 else { throw failure() }
     }
 }

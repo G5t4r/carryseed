@@ -79,8 +79,14 @@ to be formatted as APFS. Carryseed offers the folder you chose last again the
 next time. While that disk is not connected the device stays in the list as
 "Storage not connected" and cannot start; connect it and it is as it was. macOS
 may ask once to let Carryseed use files on a removable volume or in Desktop or
-Documents. A device you already have stays where it is: there is no moving one
-yet.
+Documents.
+
+To take a device you already have to another place, stop it, select it and click
+**Move…**: choose where, as in New Device, and its disk goes there. On the same
+volume that is immediate; to another volume the disk is copied, with a bar that
+shows how far it is and a **Cancel**. The device stays as it was until the copy
+is whole, so a move that is cancelled, fails or is cut off loses nothing. Carryseed
+says so first when the other volume has too little room.
 
 To get a second iPhone without downloading iOS again, select your
 iPhone, stop it, then click **Duplicate**. Each device has its own apps, files

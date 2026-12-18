@@ -149,14 +149,19 @@ Also known:
   one set up before gets the camera the next time it starts). They have no Sileo: Sileo opens on the iPhone
   18 Pro, but loading a tweak there is not verified. On these models the search service crashes
   repeatedly during the first start (not on later ones), which does not get in the way.
-- Since 0.8.12 New Device has a Location for the device's disk. A device that exists cannot
-  be moved to another place yet. Only APFS volumes are taken. Its settings (name, memory,
-  CPUs, packages) and its logs stay on this Mac. Moving to the Trash a device whose storage is
-  not connected removes its entry only and leaves its disk where it is. Tried with a folder on
-  the startup volume (made, started, copied) and with an APFS disk image as the other volume
-  (made, detached, attached again); not tried: a physical external disk, the Trash for a
-  device kept on another volume, and the message for a volume that is not APFS (such a
-  folder remembered from before is not offered, which is the same check).
+- Since 0.8.12 New Device has a Location for the device's disk, and since 0.8.13 **Move…**
+  takes a device you have to another place. Only APFS volumes are taken. A device's settings
+  (name, memory, CPUs, packages) and its logs stay on this Mac. Moving to the Trash a device
+  whose storage is not connected removes its entry only and leaves its disk where it is.
+  Quitting Carryseed during a move's copy leaves the device where it was and a hidden,
+  partial folder (`.<id>.moving`) at the place it was going to; moving there again clears it.
+  Tried: a folder on the startup volume (made, started, copied, moved there and started), and
+  an APFS disk image as the other volume (made, detached, attached again; a disk of 8 GB
+  moved there and back with its contents and its holes checked, a move cancelled, and one
+  refused for lack of room). Not tried: a physical external disk, an iOS disk moved to
+  another volume and started (the Mac used had no room for the copy), the Trash for a device
+  kept on another volume, and the message for a volume that is not APFS (such a folder
+  remembered from before is not offered, which is the same check).
 - Since 0.8.3 the iPhone 14 Plus and iPhone 18 Pro Max (both added in 0.6.10) are no longer
   offered in New Device, to keep the list to models that are tried before each release: iPhone
   14, iPhone 18 Pro, iPhone Duo, iPad mini, iPad Air and Apple Watch Series 9. A device of
