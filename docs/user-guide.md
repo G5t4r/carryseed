@@ -8,7 +8,9 @@ from source for development is in [building.md](building.md).
 
 ## What you need
 
-- An Apple silicon Mac with macOS 27 or newer.
+- An Apple silicon Mac with macOS 27 or newer. The iPhone 18 Pro and iPhone Duo
+  need an M5 or later (see [Which models your Mac can run](#several-devices)); the other
+  models run on any Apple silicon Mac.
 - About 40 GB of free disk space and an internet connection for first setup.
 
 ## Set up
@@ -63,17 +65,37 @@ models you can add; each says what its first start downloads:
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
 
-**Which models your Mac can run.** The iPhone 18 Pro and
-iPhone Duo are built with processor instructions that older Apple silicon chips
-do not have, and Carryseed runs iOS's code directly on the Mac's processor. On
-a Mac without them these models are dimmed in New Device with "Needs a newer
-Mac", and a device of such a model copied from another Mac does not start.
-Carryseed asks the Mac itself, so there is no list of chips to keep up with:
-Macs with an M5 or later have what is needed, those with an M1 to M4 do not.
-(Before 0.8.14 these models needed an M6; a Mac with an M5 was turned away.
-On an M5 they have not been tried by the project itself yet: if one does not
-start there, please open an issue.) The other models run on every Apple
-silicon Mac.
+**Which models your Mac can run.** Carryseed runs iOS's code directly on the
+Mac's processor, so the Mac's chip must have the instructions that iOS is built
+with. The iPhone 18 Pro and iPhone Duo are built for a newer chip than the
+other models:
+
+| Mac's chip | iPhone 14, iPads, Apple Watch | iPhone 18 Pro, iPhone Duo | What the chip lacks |
+| --- | --- | --- | --- |
+| M1, M2, M3, M4 | Yes | **No** | CSSC, PAuth_LR, CPA |
+| M5 | Yes | Yes, since 0.8.14 | PAuth_LR, CPA (Carryseed replaces them) |
+| M6 | Yes | Yes | Nothing |
+
+- **CSSC** (Armv8.9: `abs`, `cnt`, `ctz`, `smax`, `smin`, `umax`, `umin` on
+  general registers) is the one that decides. This generation's system
+  libraries use it in some 680,000 places and there is no single older
+  instruction that does the same, so a chip without it (M1 to M4) cannot run
+  these two models.
+- **PAuth_LR** (Armv9.5: `pacibsppc`, `autibsppc`, `retabsppc`, which sign a
+  return address together with the place that signed it) and **CPA** (Armv9.5:
+  `addpt`, `subpt`, `maddpt`, `msubpt`, checked pointer arithmetic) are used
+  in some 26 million places. Only the M6 has them. Since 0.8.14 Carryseed puts
+  plain instructions (`nop`, `ret`, `add`, `sub`, `madd`, `msub`) in their
+  place, which do the same here because pointer signing is off; that is what
+  lets an M5 in. Before 0.8.14 these two models needed an M6.
+
+Carryseed asks the Mac itself and keeps no list of chips: on a Mac that
+cannot run a model, New Device dims it with "Needs a newer Mac", and a device
+of such a model copied from another Mac does not start. To ask yourself, run
+`sysctl hw.optional.arm.FEAT_CSSC` in Terminal: `1` means the iPhone 18 Pro
+and iPhone Duo will run. The project has checked the M6; the M5 has not been
+tried by the project itself yet, so if a device does not start there, please
+open an issue.
 
 **Location** in New Device says where the device's disk goes. It is Carryseed's
 own folder on this Mac unless you pick **Choose…** and a folder, on an external
