@@ -41,6 +41,7 @@ export default {
       items: [
         { type: 'docSidebar', sidebarId: 'docs', position: 'left', label: 'Docs' },
         { to: '/blog/', label: 'Blog', position: 'left' },
+        { href: 'https://mtweak.dev/', label: 'Modern Tweaks', position: 'left' },
         { href: `${github}/releases/latest`, label: 'Download', position: 'right' },
         { href: github, label: 'GitHub', position: 'right' },
       ],
@@ -69,6 +70,7 @@ export default {
           items: [
             { label: 'Blog', to: '/blog/' },
             { label: 'GitHub', href: github },
+            { label: 'Modern Tweaks: techniques and a package source', href: 'https://mtweak.dev/' },
             { label: 'iDroid, where it comes from', href: 'https://github.com/tiann/iDroid' },
           ],
         },

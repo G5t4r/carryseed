@@ -177,6 +177,17 @@ looks at the screen with `screen`, and reads `log` when the hook does not take. 
 costs it ten seconds and nothing else: a crash is undone before it looks again. You watch all
 of it on the device's window and can stop it there.
 
+## From here: Modern Tweaks
+
+[Modern Tweaks](https://mtweak.dev/) is where this goes next: short notes on how tweaks are
+made for current iOS, a package source built in the open (add `https://mtweak.dev/repo/` in
+Sileo), and a directory of open-source tweaks. Its first tweak,
+[Tumble](https://mtweak.dev/tweaks/tumble/), grew out of Crease and was made with the commands
+on this page: five effects that move the Home Screen's icons with the device's tilt
+(`carryseed tilt`) and, on an iPhone Duo, with the hinge. Carryseed is where a tweak is
+developed and previewed; the package it becomes is published from that source, for
+Carryseed devices and for jailbroken iPhones and iPads.
+
 ## What is different from a jailbroken iPhone
 
 - Pointer authentication is not enforced and code signatures are not checked beyond being

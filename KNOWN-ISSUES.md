@@ -129,12 +129,16 @@ Also known:
   Paste in the toolbar. Nothing goes from iOS to the Mac, files and other kinds do not go
   across, and a copy made by touch inside iOS (Copy in a menu) is not noticed: Command-V then
   pastes the Mac's if that changed since. Not on Apple Watch.
-- Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo
-  with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
-  with `dpkg-deb` was), an iPhone 14 or an iPad, RootHide (`tweak setup` refuses it; install
+- Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo and
+  an iPhone 14 with rootless packages on a Mac with an M6; the iPads do not take packages
+  yet, so no tweaks there. Not tried: a real Theos project (a package made
+  with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install
   packages in Sileo there). There is no debugger and no crash report with symbols yet: a
   crash's reason comes from what SpringBoard printed. `tweak install` watches SpringBoard
-  only; a tweak that crashes an app is yours to remove. Of what `os_log`
+  only; a tweak that crashes an app is yours to remove. Installing a package again whose
+  filter file has the same date and size as the installed one restarts nothing (0.9.2), and
+  `tweak remove` on a tweak that a package installed deletes its files and leaves the
+  package's record: remove those with `dpkg -r` in the device. Of what `os_log`
   writes, only `NSLog`'s lines are in `carryseed log` since 0.9.2 (0.9.0 and 0.9.1 set
   `OS_ACTIVITY_DT_MODE` to have all of it, and that hung SpringBoard with a tweak that starts
   CoreMotion in its constructor, Graviboard 0.1.4 for one). On an iPhone Duo the raw
