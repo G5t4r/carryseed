@@ -36,6 +36,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     private let name = NSTextField(labelWithString: "")
     private let subtitle = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
+    /// Where the disk is, for a device kept outside Carryseed's own folder.
+    private let place = NSTextField(labelWithString: "")
     private lazy var primary = button("Start", #selector(primaryPressed))
     private lazy var stop = button("Stop", #selector(stopSelected))
     private let firstStart = NSTextField(wrappingLabelWithString: "")
@@ -170,6 +172,11 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         subtitle.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor
+        place.font = .systemFont(ofSize: 11)
+        place.textColor = .tertiaryLabelColor
+        place.lineBreakMode = .byTruncatingMiddle
+        place.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        place.widthAnchor.constraint(lessThanOrEqualToConstant: 420).isActive = true
 
         primary.bezelStyle = .push
         primary.controlSize = .large
@@ -204,12 +211,13 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         more.setHuggingPriority(.required, for: .horizontal)
         for item in [rename, duplicate, reveal, delete] { item.controlSize = .small }
 
-        let column = NSStackView(views: [picture, name, subtitle, status, actions, firstStart, resources, note, more])
+        let column = NSStackView(views: [picture, name, subtitle, status, place, actions, firstStart, resources, note, more])
         column.orientation = .vertical
         column.alignment = .centerX
         column.spacing = 6
         column.setCustomSpacing(14, after: picture)
         column.setCustomSpacing(10, after: status)
+        column.setCustomSpacing(10, after: place)
         column.setCustomSpacing(10, after: actions)
         column.setCustomSpacing(26, after: firstStart)
         column.setCustomSpacing(4, after: resources)
@@ -316,7 +324,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let state = delegate.state(of: device)
         switch state {
         case "Running": return ("Running", .systemGreen)
-        case "Stopped": return device.installed ? ("Stopped", .secondaryLabelColor) : ("Not set up", .tertiaryLabelColor)
+        case "Stopped":
+            guard device.connected else { return ("Storage not connected", .systemOrange) }
+            return device.installed ? ("Stopped", .secondaryLabelColor) : ("Not set up", .tertiaryLabelColor)
         default: return (state, .systemOrange)
         }
     }
@@ -359,6 +369,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             let size = try? device.disk.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize
             line += " · " + ByteCountFormatter.string(fromByteCount: Int64(size ?? 0), countStyle: .file) + " on disk"
         }
+        place.isHidden = !device.external
+        (status.superview as? NSStackView)?.setCustomSpacing(device.external ? 2 : 10, after: status)
+        place.stringValue = (device.storage.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+        place.toolTip = device.storage.path
         status.stringValue = line
         status.textColor = color == .tertiaryLabelColor ? .secondaryLabelColor : color
         let stopped = state == "Stopped"
@@ -366,10 +380,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         primary.image = NSImage(systemSymbolName: stopped ? "play.fill" : "macwindow", accessibilityDescription: nil)
         // A model this Mac cannot run (Models.swift) says why where the first start's note is.
         let unavailable = device.model.unavailable
-        primary.isEnabled = state != "Stopping" && (unavailable == nil || !stopped)
+        primary.isEnabled = state != "Stopping" && ((unavailable == nil && device.connected) || !stopped)
         stop.isHidden = stopped || state == "Stopping"
         firstStart.stringValue = unavailable ?? device.model.firstStart
-        firstStart.isHidden = unavailable == nil && device.installed
+        firstStart.isHidden = unavailable == nil && (device.installed || !device.connected)
         duplicate.isEnabled = stopped && device.installed
         delete.isEnabled = stopped
         cpu.integerValue = device.cpu
@@ -398,7 +412,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     }
 
     @objc private func revealSelected() {
-        if let selected { NSWorkspace.shared.activateFileViewerSelecting([selected.folder]) }
+        if let selected { NSWorkspace.shared.activateFileViewerSelecting([selected.connected ? selected.storage : selected.folder]) }
     }
 
     private func add(_ makeDevice: () throws -> Device) {
@@ -416,7 +430,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let sheet = NewDeviceSheet(store: store)
         window.beginSheet(sheet.window) { [weak self] response in
             guard response == .OK, let self else { return }
-            self.add { try self.store.create(model: sheet.model, name: sheet.chosenName) }
+            self.add { try self.store.create(model: sheet.model, name: sheet.chosenName, location: sheet.location) }
             _ = sheet
         }
     }
@@ -449,7 +463,8 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         guard let selected, delegate.state(of: selected) == "Stopped" else { return }
         let alert = NSAlert()
         alert.messageText = "Move \(selected.name) to the Trash?"
-        alert.informativeText = "This removes its apps, files and settings."
+        alert.informativeText = selected.connected ? "This removes its apps, files and settings."
+            : "Its storage is not connected, so its disk stays there: \(selected.storage.path). Only its entry here is removed."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
         guard alert.runModal() == .alertSecondButtonReturn, delegate.state(of: selected) == "Stopped" else { return }
@@ -474,6 +489,10 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
     private let note = NSTextField(wrappingLabelWithString: "")
     private let nameField = NSTextField(string: "")
     private var nameEdited = false
+    private let place = NSPopUpButton()
+    /// The folder chosen for the device's disk; nil is Carryseed's own (Application Support).
+    private(set) var location: URL?
+    private static let locationKey = "NewDeviceLocation"
 
     var chosenName: String {
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -508,13 +527,29 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         note.textColor = .secondaryLabelColor
         nameField.delegate = self
         nameField.setAccessibilityLabel("Name")
-        let name = NSStackView(views: [NSTextField(labelWithString: "Name:"), nameField])
+        let nameLabel = NSTextField(labelWithString: "Name:")
+        let name = NSStackView(views: [nameLabel, nameField])
+        // Where its disk goes: the last folder chosen, while it is still there and fit.
+        if let last = UserDefaults.standard.string(forKey: Self.locationKey) {
+            let url = URL(fileURLWithPath: last, isDirectory: true)
+            if (try? DeviceStore.check(location: url)) != nil { location = url }
+        }
+        place.target = self
+        place.action = #selector(placeChosen)
+        place.setAccessibilityLabel("Location")
+        place.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        (place.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
+        fillPlaces()
+        let placeLabel = NSTextField(labelWithString: "Location:")
+        let places = NSStackView(views: [placeLabel, place])
+        nameLabel.alignment = .right
+        placeLabel.alignment = .right
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
         cancel.keyEquivalent = "\u{1b}"
         let create = NSButton(title: "Create", target: self, action: #selector(create))
         create.keyEquivalent = "\r"
         let buttons = NSStackView(views: [NSView(), cancel, create])
-        let column = NSStackView(views: [title, list, note, name, buttons])
+        let column = NSStackView(views: [title, list, note, name, places, buttons])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 14
@@ -529,7 +564,8 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
             column.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             column.widthAnchor.constraint(equalToConstant: 520),
         ])
-        for view in [list, note, name, buttons] {
+        placeLabel.widthAnchor.constraint(equalTo: nameLabel.widthAnchor).isActive = true
+        for view in [list, note, name, places, buttons] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
         }
         window.initialFirstResponder = nameField
@@ -551,6 +587,41 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ obj: Notification) { nameEdited = true }
+
+    // The menu: Carryseed's own folder, the folder chosen (if any), and Choose….
+    private func fillPlaces() {
+        place.removeAllItems()
+        place.addItem(withTitle: "Carryseed’s Folder (This Mac)")
+        if let location {
+            place.addItem(withTitle: (location.path as NSString).abbreviatingWithTildeInPath)
+            place.lastItem?.image = NSWorkspace.shared.icon(forFile: location.path)
+            place.lastItem?.image?.size = NSSize(width: 16, height: 16)
+        }
+        place.menu?.addItem(.separator())
+        place.addItem(withTitle: "Choose…")
+        place.selectItem(at: location == nil ? 0 : 1)
+    }
+
+    @objc private func placeChosen() {
+        if place.indexOfSelectedItem == 0 {
+            location = nil
+        } else if place.indexOfSelectedItem == place.numberOfItems - 1 {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.prompt = "Choose"
+            panel.message = "The device’s disk goes in a folder named Carryseed inside the one you choose. It needs an APFS volume."
+            if panel.runModal() == .OK, let url = panel.url {
+                do {
+                    try DeviceStore.check(location: url)
+                    location = url
+                } catch { NSAlert(error: error).runModal() }
+            }
+        }
+        UserDefaults.standard.set(location?.path, forKey: Self.locationKey)
+        fillPlaces()
+    }
 
     @objc private func cancel() { window.sheetParent?.endSheet(window, returnCode: .cancel) }
     @objc private func create() { window.sheetParent?.endSheet(window, returnCode: .OK) }

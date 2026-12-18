@@ -232,6 +232,10 @@ final class GuestVM: NSObject {
 
     private func prepareDisk(reset: Bool) throws {
         let directory = disk.deletingLastPathComponent()
+        guard device.connected else {
+            throw NSError(domain: "Carryseed", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "\(device.name)'s storage is not connected: \(directory.path). Connect the disk it is on and start it again."])
+        }
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         diskLock = try Device.lock(directory)
         // Probe before changing the disk or logs. krun-vm takes this lock itself at launch.

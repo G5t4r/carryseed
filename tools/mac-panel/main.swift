@@ -4553,6 +4553,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     func controlStart(_ id: String) -> String? {
         guard !quitting, let device = store?.devices.first(where: { $0.id == id }) else { return "There is no such device." }
         if let why = device.model.unavailable { return why }
+        guard device.connected else {
+            return "\(device.name)'s storage is not connected: \(device.storage.path). Connect the disk it is on."
+        }
         guard device.installed else { return "\(device.name) is not set up yet: finish its setup in Carryseed." }
         open(device, start: true)
         return nil
