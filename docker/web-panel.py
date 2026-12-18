@@ -1459,8 +1459,41 @@ def list_tweaks(data=None, root=None):
     return found
 
 
+def tweak_files(package, fifo=None, data=None):
+    """The names of the tweaks a package installed (its NAME.dylib files in the tweaks' folder,
+    under either of its two names), from dpkg's list of the package's files."""
+    prefix = _jb_prefix(data)
+    if prefix is None or not re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", package or ""):
+        return []
+    listed = run_command([prefix + "/usr/bin/dpkg", "-L", package], "root", 60, None, fifo, data)
+    if listed.get("code") != 0:
+        return []
+    found = re.findall(r"^.*/(?:DynamicLibraries|TweakInject)/([^/\n]+)\.dylib$", listed.get("output") or "", re.M)
+    return [name for name in found if _TWEAK_NAME.match(name)]
+
+
+def tweak_package(name, fifo=None, data=None):
+    """The package that installed the tweak NAME, or None when it was put there loose."""
+    prefix = _jb_prefix(data)
+    if prefix is None:
+        return None
+    try:
+        owner = run_command([prefix + "/usr/bin/dpkg", "-S", f"*/{name}.dylib"], "root", 60, None, fifo, data)
+    except (OSError, ValueError):
+        return None
+    if owner.get("code") != 0:
+        return None
+    for line in (owner.get("output") or "").splitlines():
+        package, _, path = line.partition(": ")
+        if re.search(r"/(?:DynamicLibraries|TweakInject)/" + re.escape(name) + r"\.dylib$", path) \
+                and re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", package):
+            return package
+    return None
+
+
 def remove_tweak(name, fifo=None, data=None, root=None):
-    """Removes a tweak that install_tweak put there (a package's tweak is dpkg's to remove)."""
+    """Removes a tweak: one install_tweak put there by deleting its two files, one a package
+    installed by removing the package, so that dpkg does not go on listing it."""
     if not isinstance(name, str) or not _TWEAK_NAME.match(name):
         raise ValueError("name must be letters, digits, and . _ + -")
     folder = tweak_folder(data)
@@ -1472,13 +1505,21 @@ def remove_tweak(name, fifo=None, data=None, root=None):
         bundles = _filter_bundles(plist.read_bytes())
     except (OSError, ValueError):
         bundles = []
-    dylib.unlink()
-    try:
-        plist.unlink()
-    except OSError:
-        pass
     before = guest_processes("SpringBoard")
-    answer = {"removed": name, "reloaded": reload_bundles(bundles, fifo, data)}
+    answer = {"removed": name}
+    package = tweak_package(name, fifo, data)
+    if package:
+        gone = run_command([_jb_prefix(data) + "/usr/bin/dpkg", "-r", package], "root", 120, None, fifo, data)
+        if gone.get("code") != 0:
+            raise ValueError(f"dpkg could not remove {package}: " + (gone.get("output") or gone.get("result") or "")[-300:].strip())
+        answer["package"] = package
+    else:
+        dylib.unlink()
+        try:
+            plist.unlink()
+        except OSError:
+            pass
+    answer["reloaded"] = reload_bundles(bundles, fifo, data)
     if answer["reloaded"].get(SPRINGBOARD) == "restarted":
         if packages_state(data).get("safeMode"):
             end_safe_mode(fifo, root)
@@ -1513,10 +1554,13 @@ def install_deb(deb, fifo=None, data=None, root=None):
         answer["package"] = package or None
         bundles = []
         if answer.get("code") == 0:
+            # What to restart: the programs of every tweak the package has (its dylib may be
+            # new where its filter is the same file as before), and of any filter that changed.
+            own = {name + ".plist" for name in tweak_files(package, fifo, data)}
             for name, (mtime, size, file) in filters().items():
-                if before.get(name, (None, None))[:2] != (mtime, size):
+                if name in own or before.get(name, (None, None))[:2] != (mtime, size):
                     try:
-                        bundles += _filter_bundles(file.read_bytes())
+                        bundles += [b for b in _filter_bundles(file.read_bytes()) if b not in bundles]
                     except (OSError, ValueError):
                         pass
         answer["reloaded"] = reload_bundles(bundles, fifo, data)

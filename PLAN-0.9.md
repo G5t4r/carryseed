@@ -142,6 +142,15 @@
 - 不承诺做成 Xcode 的运行目标：那要实现 Xcode 的设备协议（lockdown、DeviceLink 等），和上面这套无关。0.9.3 之后可以回答"lldb 能连"，这对多数想调试的人已经够了。
 - 不往守护进程里注入 tweak（上游也没做完），0.9 之后再看。
 
+## 0.9.3 做完的（2026-12-18）
+
+做 Modern Tweaks 的第一个 tweak（Tumble，mtweak.dev）时碰到的三件事：
+
+- **重装同一个包不重启**：`tweak install file=X.deb` 以前只看过滤文件的日期和大小有没有变；现在包里每个 tweak 的进程都重启（`dpkg -L` 列出包的 dylib）。
+- **`tweak remove` 留下包记录**：tweak 是包装的就 `dpkg -r` 整个包（`dpkg -S` 找属主），散装的照旧删两个文件。
+- **iPad 能装包**：`devices.json` 里 iPad mini、iPad Air 的 `packages` 打开。iPad mini 实测 rootless、Sileo、ElleKit 1.2、Tumble（竖屏和横屏）正常；iPad Air 没试。
+- **发现没修的**：转屏不会转 CoreMotion 的重力（写进了 KNOWN-ISSUES）。
+
 ## 风险
 
 - **18 Pro、Duo 上 ElleKit 能否工作**没验证过。缓存被改写过（函数开头的 `pacibsp` 可能是 NOP），ElleKit 跨 128 MB 的 hook 靠 `brk` 加 Mach 异常端口，而我们现在不投递异常。iPhone 14 上 0.4 验收时是好的；新机型可能需要给 ikernel 补 `EXC_BREAKPOINT` 投递，或限定只用近跳转。0.9.4 才碰，结果可能是"0.9 只支持 iPhone 14"。

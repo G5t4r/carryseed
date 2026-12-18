@@ -105,7 +105,8 @@ Also known:
   over the outer one. Fixed in 0.8.2 by telling iOS the phone is closed, and since 0.8.5 by
   the hinge itself.
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
-  Wi-Fi only. Sileo and tweaks are for the iPhone 14.
+  Wi-Fi only. They take Sileo, its packages and tweaks since 0.9.3 (tried on the iPad mini; not
+  yet on the iPad Air).
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
@@ -129,16 +130,16 @@ Also known:
   Paste in the toolbar. Nothing goes from iOS to the Mac, files and other kinds do not go
   across, and a copy made by touch inside iOS (Copy in a menu) is not noticed: Command-V then
   pastes the Mac's if that changed since. Not on Apple Watch.
-- Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo and
-  an iPhone 14 with rootless packages on a Mac with an M6; the iPads do not take packages
-  yet, so no tweaks there. Not tried: a real Theos project (a package made
+- Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo, an
+  iPhone 14 and (since 0.9.3) an iPad mini with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
   with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install
   packages in Sileo there). There is no debugger and no crash report with symbols yet: a
   crash's reason comes from what SpringBoard printed. `tweak install` watches SpringBoard
-  only; a tweak that crashes an app is yours to remove. Installing a package again whose
-  filter file has the same date and size as the installed one restarts nothing (0.9.2), and
-  `tweak remove` on a tweak that a package installed deletes its files and leaves the
-  package's record: remove those with `dpkg -r` in the device. Of what `os_log`
+  only; a tweak that crashes an app is yours to remove. Before 0.9.3, installing a package
+  again whose filter file had the same date and size restarted nothing, and `tweak remove`
+  on a package's tweak deleted its files and left the package's record. Turning a device
+  (Rotate Left, `carryseed rotate`) does not turn what CoreMotion reports: gravity stays as
+  for a device held upright, so a tweak that follows tilt sees a lean in landscape. Of what `os_log`
   writes, only `NSLog`'s lines are in `carryseed log` since 0.9.2 (0.9.0 and 0.9.1 set
   `OS_ACTIVITY_DT_MODE` to have all of it, and that hung SpringBoard with a tweak that starts
   CoreMotion in its constructor, Graviboard 0.1.4 for one). On an iPhone Duo the raw

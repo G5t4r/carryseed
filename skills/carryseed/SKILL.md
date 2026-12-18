@@ -141,7 +141,7 @@ carryseed tweak setup                                # once per device: installs
 carryseed tweak install file=/path/Tweak.dylib       # with Tweak.plist, its filter, beside it
 carryseed tweak install file=/path/package.deb       # a Theos package (rootless scheme)
 carryseed tweak list                                 # with the programs each is loaded in
-carryseed tweak remove name=Tweak
+carryseed tweak remove name=Tweak                    # a package's tweak: removes the package
 carryseed log match=Tweak                            # what SpringBoard printed (NSLog, stderr; not os_log alone)
 carryseed log bundle=com.apple.Preferences lines=50  # what an app printed
 carryseed log previous=true                          # the run before: a crash's last words

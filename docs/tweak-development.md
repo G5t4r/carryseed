@@ -152,7 +152,7 @@ package: `carryseed exec sh="dpkg -r com.example.mytweak"`, or in Sileo.
 | `tweak setup` | Installs ElleKit, once per device. |
 | `tweak install file=X.dylib [filter=X.plist] [name=NAME]` | Puts a loose tweak in, restarts what its filter names, and says how SpringBoard took it. |
 | `tweak install file=X.deb` | The same for a package. |
-| `tweak list`, `tweak remove name=NAME` | The loose tweaks, with the programs each is loaded in; takes one out. |
+| `tweak list`, `tweak remove name=NAME` | The tweaks, with the programs each is loaded in; takes one out (one that a package installed, by removing the package). |
 | `log [bundle=B] [lines=N] [match=TEXT] [previous=true]` | What SpringBoard (or an app) printed. |
 | `exec [user=mobile] [timeout=S] -- /path/of/program ARGS` | Runs a program in iOS, as root unless `user=mobile`; answers with its output and how it ended. |
 | `exec sh="a shell line"` | The same through the packages' shell, with their tools on the path. |

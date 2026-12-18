@@ -119,6 +119,57 @@ class DevelopTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 panel.install_tweak(name, body, filt, None, self.data, self.root)
 
+    def test_a_package_installed_again_restarts_what_its_tweaks_go_into(self):
+        # The filter file is the same as before (same date, same size): the dylib may still be new.
+        folder = self.root / "private/var/jb/usr/lib/TweakInject"
+        (folder / "Demo.dylib").write_bytes(b"\xca\xfe\xba\xbe")
+        (folder / "Demo.plist").write_bytes(b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }')
+        (folder / "Other.plist").write_bytes(b'{ Filter = { Bundles = ( "com.example.other" ); }; }')
+
+        def run(argv, *rest):
+            if argv[0].endswith("dpkg-deb"):
+                return {"result": "exit 0", "code": 0, "output": "dev.example.demo\n"}
+            if argv[1] == "-L":
+                return {"result": "exit 0", "code": 0, "output": "/var/jb/Library/MobileSubstrate/DynamicLibraries\n"
+                        "/var/jb/Library/MobileSubstrate/DynamicLibraries/Demo.dylib\n"
+                        "/var/jb/Library/MobileSubstrate/DynamicLibraries/Demo.plist\n"}
+            return {"result": "exit 0", "code": 0, "output": ""}
+
+        with patch.object(panel, "run_command", run), patch.object(panel, "restart_springboard", return_value=True), \
+                patch.object(panel, "watch_springboard", return_value="loaded"), patch.object(panel.os, "chown"):
+            done = panel.install_deb(b"!<arch>\n" + b"\0" * 16, None, self.data, self.root)
+        self.assertEqual(done["reloaded"], {"com.apple.springboard": "restarted"})
+        self.assertEqual((done["package"], done["springboard"]), ("dev.example.demo", "loaded"))
+
+    def test_removing_a_tweak_a_package_installed_removes_the_package(self):
+        folder = self.root / "private/var/jb/usr/lib/TweakInject"
+        (folder / "Demo.dylib").write_bytes(b"\xca\xfe\xba\xbe")
+        (folder / "Demo.plist").write_bytes(b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }')
+        ran = []
+
+        def run(argv, *rest):
+            ran.append(argv[1:])
+            if argv[1] == "-S":
+                return {"result": "exit 0", "code": 0, "output": "dev.example.other: /var/jb/usr/share/doc/Demo.dylib\n"
+                        "dev.example.demo: /var/jb/Library/MobileSubstrate/DynamicLibraries/Demo.dylib\n"}
+            return {"result": "exit 0", "code": 0, "output": ""}
+
+        with patch.object(panel, "run_command", run), patch.object(panel, "restart_springboard", return_value=True), \
+                patch.object(panel, "watch_springboard", return_value="loaded"):
+            done = panel.remove_tweak("Demo", None, self.data, self.root)
+        self.assertEqual((done["removed"], done["package"], done["springboard"]), ("Demo", "dev.example.demo", "restarted"))
+        self.assertEqual(ran, [["-S", "*/Demo.dylib"], ["-r", "dev.example.demo"]])
+        self.assertTrue((folder / "Demo.dylib").exists())  # dpkg's to delete, not ours
+
+        def refuses(argv, *rest):
+            return {"result": "exit 1", "code": 1, "output": "" if argv[1] == "-S" else "dpkg: error\n"}
+
+        # No package owns it: its files are deleted, as before.
+        with patch.object(panel, "run_command", refuses), patch.object(panel, "restart_springboard", return_value=True), \
+                patch.object(panel, "watch_springboard", return_value="loaded"):
+            self.assertNotIn("package", panel.remove_tweak("Demo", None, self.data, self.root))
+        self.assertFalse((folder / "Demo.dylib").exists())
+
     def test_a_tweak_that_crashes_springboard_is_taken_out_again(self):
         dylib = b"\xca\xfe\xba\xbe" + b"\0" * 64
         plist = b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }'
