@@ -66,6 +66,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#if defined(__APPLE__) && defined(CARRYSEED_GPU_HOST_METAL) && CARRYSEED_GPU_HOST_METAL
+#include <sys/sysctl.h>
+#endif
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
@@ -104,31 +107,41 @@
 #include "RgfxSubmitGate.hpp"
 #include "RgfxUserClientABI.hpp"
 
-// Where the contexts' GPU addresses lie, and the unit they are handed out in. On the Vulkan
-// platform, the guest's band [RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END) in units of
-// RGFX_CONTEXT_VA_UNIT (RgfxContextSlots.hpp). On the Metal platform (built with
-// CARRYSEED_GPU_HOST_METAL), Metal pins its buffers and heaps where the guest picks, and on an
-// Apple M6 under macOS 27.2 it pins nothing at 2^43 or above (measured 2026-12-15: only
-// [64 GiB, 432 GiB) and [1040 GiB, 3 TiB)), so the contexts take [2 TiB, 3 TiB) there, the same
-// 1024 units of 1 GiB each. The bundle takes its base and span from OpenContext's answer.
+// 来宾从 OpenContext 读取起点和长度。分配槽位及报告长度必须使用同一单位。
+struct ContextAddressRange {
+  uint64_t base;
+  uint64_t unit;
+};
+
 #if defined(CARRYSEED_GPU_HOST_METAL) && CARRYSEED_GPU_HOST_METAL
-constexpr uint64_t kContextVaBase = 0x200'0000'0000ull;
-constexpr uint64_t kContextVaUnit = 0x4000'0000ull;
+static ContextAddressRange metal_context_range() {
+#ifdef __APPLE__
+  char brand[128] = {};
+  size_t size = sizeof brand;
+  if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0) {
+    // 包括 M1、M1 Pro、M1 Max 和 M1 Ultra，排除名称以 M10 等开头的后续型号。
+    const std::string_view chip(brand);
+    if (chip == "Apple M1" || chip.rfind("Apple M1 ", 0) == 0)
+      return {128ull << 30, 256ull << 20};  // 1024 个槽位覆盖 [128, 384) GiB。
+  }
+#endif
+  return {2ull << 40, 1ull << 30};
+}
+static const ContextAddressRange kContextRange = metal_context_range();
 #else
-constexpr uint64_t kContextVaBase = RGFX_CONTEXT_VA_BASE;
-constexpr uint64_t kContextVaUnit = RGFX_CONTEXT_VA_UNIT;
+static constexpr ContextAddressRange kContextRange = {RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_UNIT};
 #endif
 
 // The GPU address unit `first` starts at.
 static uint64_t context_base(uint32_t first) {
-  return kContextVaBase + static_cast<uint64_t>(first) * kContextVaUnit;
+  return kContextRange.base + static_cast<uint64_t>(first) * kContextRange.unit;
 }
 
 // The units a context holds: the least power of two, at most kRgfxContextOldSpanUnits, whose
 // span holds twice the device's maxBufferLength (0 where it names none).
 static uint32_t context_units_for(uint64_t max_buffer_length) {
   uint32_t units = 1;
-  while (units < kRgfxContextOldSpanUnits && units * kContextVaUnit / 2 < max_buffer_length)
+  while (units < kRgfxContextOldSpanUnits && units * kContextRange.unit / 2 < max_buffer_length)
     units *= 2;
   return units;
 }
@@ -702,6 +715,9 @@ class Host {
     // A context's units hold twice the device's largest buffer.
     context_units_ = context_units_for(
         info.version == RGFX_DEVICE_INFO_VERSION ? info.sizes[RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH] : 0);
+    say("图形上下文地址起点 %#llx，每槽 %llu MiB，每个上下文 %u 槽",
+        static_cast<unsigned long long>(kContextRange.base),
+        static_cast<unsigned long long>(kContextRange.unit >> 20), context_units_);
     say("wire %u, region %llu MiB, features 0x%llx ext 0x%x, taken 0x%llx, device info "
         "version %u",
         RGFX_VERSION, (unsigned long long)(size_ >> 20), (unsigned long long)features_,
@@ -1814,7 +1830,7 @@ class Host {
           VERBOSE("client %llu: context %u at unit %u (%u units)", (unsigned long long)c.id, c.context,
                   first, want);
         }
-        const uint64_t span = static_cast<uint64_t>(c.units) * kContextVaUnit;
+        const uint64_t span = static_cast<uint64_t>(c.units) * kContextRange.unit;
         if (!span_asked && span < RGFX_CONTEXT_VA_SPAN) return kIOReturnBadArgument;
         out[0] = c.context;
         out[1] = static_cast<uint64_t>(c.context) << RGFX_CONTEXT_OBJ_ID_SHIFT;
