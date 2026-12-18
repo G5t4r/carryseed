@@ -143,8 +143,15 @@ Also known:
   the session right after an iPad mini's first start, the preview went black after a switch to
   the front camera (photos and recordings still saved); restarting the iPad cleared it.
 - The iPhone 18 Pro (since 0.6.10) and iPhone Duo need a Mac whose processor has the
-  instructions their iOS is built with (the CSSC and PAuth_LR extensions); on other Macs New
-  Device shows them as unavailable. Their cameras work since 0.8.6 (this generation's iOS has
+  instructions their iOS is built with (the CSSC extension: an M5 or later); on other Macs New
+  Device shows them as unavailable. Up to 0.8.13 they asked for the PAuth_LR extension too, which
+  only the M6 has, and a Mac with an M5 was turned away; since 0.8.14 Carryseed puts plain
+  instructions in the place of that extension's and of CPA's (some 26 million in the system's
+  libraries), which do the same where pointer signing is off, as it is here. That was checked
+  on an M6, which runs the rewritten system like the original; nobody has run it on an M5
+  yet, where anything else that chip lacks would show as an app or service stopping with
+  "illegal instruction" in the device's log. On an M5 the system's cryptography library is
+  slower than on an M6: it checks its own code, so its instructions are done one at a time. Their cameras work since 0.8.6 (this generation's iOS has
   Apple's capture plug-in inside its shared cache, which was loaded in place of Carryseed's;
   one set up before gets the camera the next time it starts). They have no Sileo: Sileo opens on the iPhone
   18 Pro, but loading a tweak there is not verified. On these models the search service crashes

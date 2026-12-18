@@ -57,8 +57,8 @@ models you can add; each says what its first start downloads:
 | Model | System | Notes |
 | --- | --- | --- |
 | iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
-| iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. Camera. No Sileo. |
-| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folds and unfolds (see below). Camera on the outer screen. |
+| iPhone 18 Pro | iOS 27.2.1 | Needs a Mac with an M5 or later (see below). 1206×2622. Camera. No Sileo. |
+| iPhone Duo | iOS 27.2.1 | Needs a Mac with an M5 or later. Folds and unfolds (see below). Camera on the outer screen. |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
@@ -68,8 +68,12 @@ iPhone Duo are built with processor instructions that older Apple silicon chips
 do not have, and Carryseed runs iOS's code directly on the Mac's processor. On
 a Mac without them these models are dimmed in New Device with "Needs a newer
 Mac", and a device of such a model copied from another Mac does not start.
-Carryseed asks the Mac itself, so there is no list of chips to keep up with.
-The other models run on every Apple silicon Mac.
+Carryseed asks the Mac itself, so there is no list of chips to keep up with:
+Macs with an M5 or later have what is needed, those with an M1 to M4 do not.
+(Before 0.8.14 these models needed an M6; a Mac with an M5 was turned away.
+On an M5 they have not been tried by the project itself yet: if one does not
+start there, please open an issue.) The other models run on every Apple
+silicon Mac.
 
 **Location** in New Device says where the device's disk goes. It is Carryseed's
 own folder on this Mac unless you pick **Choose…** and a folder, on an external
