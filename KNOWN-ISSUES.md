@@ -89,8 +89,11 @@ Also known:
   keeps the outer screen to about 150 degrees, opened quickly it takes the inner one sooner,
   and shut from flat it keeps the inner one down to about 30. An app that lays itself out
   for a half open phone has not been seen to (the Home Screen and the apps tried draw as
-  they do flat). The slider's drag was tested by its steps (the menu, the buttons and the
-  command), not by a hand on it. The phone does not turn to landscape. The browser's panel shows the inner
+  they do flat). Until 0.8.11 the window went black in turns with the
+  picture while the hinge was part open (iOS switches the panel it is not using on and off
+  there, and each time was taken for the panel in use). Unfolding still shows black for a
+  moment between the two screens: iOS fades the outer one out before it draws the inner one.
+  Now and then the outer screen's picture shows sideways for a few frames as the phone shuts. The phone does not turn to landscape. The browser's panel shows the inner
   screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. Its
   camera works on the outer screen (since 0.8.6: preview, photos, recordings, the back camera
   and the one above the outer screen as the front camera); unfolded, Camera's preview is black
@@ -115,6 +118,12 @@ Also known:
   and the swipe up from the bottom edge do nothing until it is answered, on an iPhone and an iPad alike
   (not compared with a real device): tap one of its buttons. (Until 0.8.2 this was listed as an iPad taking no input while Maps is
   in front: it was Maps's location question, which the taps had missed.)
+- Carryseed tells you of a newer version but does not install it: update with Homebrew or by
+  replacing the app (the user guide, "Update Carryseed").
+- Carryseed starts again the devices that were running when it quit (a single device too, since
+  0.8.10), but not when it is opened
+  within a few seconds of quitting (their virtual machines are still shutting down): click
+  Start, or wait a moment before opening Carryseed.
 - Fixed in 0.8.9, by report: on a Mac with an M1, M1 Pro or M1 Max, iOS started (its sounds
   played) and the window stayed black, from 0.3 to 0.8.8 (#6). iOS's GPU memory was put at
   GPU addresses that Macs with the M6 accept and those with an M1 refuse, so nothing it drew
@@ -140,6 +149,19 @@ Also known:
   one set up before gets the camera the next time it starts). They have no Sileo: Sileo opens on the iPhone
   18 Pro, but loading a tweak there is not verified. On these models the search service crashes
   repeatedly during the first start (not on later ones), which does not get in the way.
+- Since 0.8.12 New Device has a Location for the device's disk, and since 0.8.13 **Move…**
+  takes a device you have to another place. Only APFS volumes are taken. A device's settings
+  (name, memory, CPUs, packages) and its logs stay on this Mac. Moving to the Trash a device
+  whose storage is not connected removes its entry only and leaves its disk where it is.
+  Quitting Carryseed during a move's copy leaves the device where it was and a hidden,
+  partial folder (`.<id>.moving`) at the place it was going to; moving there again clears it.
+  Tried: a folder on the startup volume (made, started, copied, moved there and started), and
+  an APFS disk image as the other volume (made, detached, attached again; a disk of 8 GB
+  moved there and back with its contents and its holes checked, a move cancelled, and one
+  refused for lack of room). Not tried: a physical external disk, an iOS disk moved to
+  another volume and started (the Mac used had no room for the copy), the Trash for a device
+  kept on another volume, and the message for a volume that is not APFS (such a folder
+  remembered from before is not offered, which is the same check).
 - Since 0.8.3 the iPhone 14 Plus and iPhone 18 Pro Max (both added in 0.6.10) are no longer
   offered in New Device, to keep the list to models that are tried before each release: iPhone
   14, iPhone 18 Pro, iPhone Duo, iPad mini, iPad Air and Apple Watch Series 9. A device of

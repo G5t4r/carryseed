@@ -4640,8 +4640,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         NSApp.activate()
         if initial.isEmpty || (store?.devices.count ?? 0) > 1 { showDevices() }
         if store?.devices.isEmpty == true { home?.newDevice() }
+        // Several devices: the ones open at the last quit start again. One: it starts again if it
+        // was running then, and else waits at its Start page.
         let restoring = (store?.devices.count ?? 0) > 1
-        for device in initial { open(device, start: restoring) }
+        let ran = UserDefaults.standard.stringArray(forKey: "RunningDevices") ?? []
+        for device in initial { open(device, start: restoring || ran.contains(device.id)) }
         launched = true
         if !pendingFiles.isEmpty { application(NSApp, open: pendingFiles); pendingFiles = [] }
         updates.checkAtLaunch()
@@ -4686,6 +4689,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     func controlStart(_ id: String) -> String? {
         guard !quitting, let device = store?.devices.first(where: { $0.id == id }) else { return "There is no such device." }
         if let why = device.model.unavailable { return why }
+        guard !device.moving else { return "\(device.name) is being moved to another place: start it when that is done." }
+        guard device.connected else {
+            return "\(device.name)'s storage is not connected: \(device.storage.path). Connect the disk it is on."
+        }
         guard device.installed else { return "\(device.name) is not set up yet: finish its setup in Carryseed." }
         open(device, start: true)
         return nil
@@ -4790,6 +4797,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         if launched, store != nil {
             let ids = controllers.values.filter { !$0.closing }.map { $0.vm.device.id }
             UserDefaults.standard.set(ids, forKey: "OpenDevices")
+            UserDefaults.standard.set(controllers.values.filter { !$0.closing && $0.vm.active }.map { $0.vm.device.id },
+                                      forKey: "RunningDevices")
         }
         let running = controllers.values.filter { $0.vm.active }
         guard !running.isEmpty else { return .terminateNow }
@@ -4958,6 +4967,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         let file = menu("File")
         if store != nil {
             file.addItem(withTitle: "New Device…", action: #selector(newDevice), keyEquivalent: "n").target = self
+            // The home window, where someone with one device (who never sees it at launch) looks
+            // for it; Window > Devices has the key.
+            file.addItem(withTitle: "Devices", action: #selector(showDevices), keyEquivalent: "").target = self
             file.addItem(.separator())
         }
         file.addItem(withTitle: "Install App…", action: #selector(DeviceController.chooseApp), keyEquivalent: "o")

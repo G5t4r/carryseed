@@ -23,9 +23,28 @@ iOS and boots the iPhone. An interrupted download can resume. The first boot
 migrates the system apps and takes several minutes. The window switches to
 the phone screen automatically. Later starts reuse the prepared system.
 
+## Update Carryseed
+
+Carryseed tells you when a newer version is out (it looks once a day as it opens;
+**Carryseed > Check for Updates…** looks now), but it does not install it yet. Quit
+Carryseed, then:
+
+- With Homebrew: `brew update`, then `brew upgrade --cask everettjf/tap/carryseed`.
+- Otherwise: download the newest `Carryseed-…-macos.zip` from the
+  [releases page](https://github.com/everettjf/carryseed/releases/latest) and replace
+  **Carryseed.app** in Applications.
+
+Your devices and their iOS data stay as they are (they are in
+`~/Library/Application Support/Carryseed`): nothing is downloaded or prepared again.
+**Carryseed > About Carryseed** shows the version.
+
 ## Several devices
 
-The Carryseed window (**Window > Devices**, Shift-Command-2) lists your devices
+With one device, Carryseed opens straight to its window, and starts it if it was
+running when you last quit. With several, it opens the ones that were open then and
+starts them.
+
+The Carryseed window (**File > Devices** or **Window > Devices**, Shift-Command-2) lists your devices
 on the left: each one's name and whether it is running, stopped or not set up
 yet. Select one to see it on the right, with **Start** (or **Show Window** and
 **Stop** while it runs), its memory and CPUs, and **Rename**, **Duplicate**,
@@ -52,9 +71,27 @@ Mac", and a device of such a model copied from another Mac does not start.
 Carryseed asks the Mac itself, so there is no list of chips to keep up with.
 The other models run on every Apple silicon Mac.
 
+**Location** in New Device says where the device's disk goes. It is Carryseed's
+own folder on this Mac unless you pick **Choose…** and a folder, on an external
+disk for example: the disk, which holds iOS and all the device's apps and files,
+then goes in a folder named `Carryseed` inside the one you chose. The volume has
+to be formatted as APFS. Carryseed offers the folder you chose last again the
+next time. While that disk is not connected the device stays in the list as
+"Storage not connected" and cannot start; connect it and it is as it was. macOS
+may ask once to let Carryseed use files on a removable volume or in Desktop or
+Documents.
+
+To take a device you already have to another place, stop it, select it and click
+**Move…**: choose where, as in New Device, and its disk goes there. On the same
+volume that is immediate; to another volume the disk is copied, with a bar that
+shows how far it is and a **Cancel**. The device stays as it was until the copy
+is whole, so a move that is cancelled, fails or is cut off loses nothing. Carryseed
+says so first when the other volume has too little room.
+
 To get a second iPhone without downloading iOS again, select your
 iPhone, stop it, then click **Duplicate**. Each device has its own apps, files
-and settings, and they run side by side.
+and settings, and they run side by side. A copy is made beside the device
+it is a copy of, on the same volume.
 
 With one device, Carryseed opens it directly. With several, it opens again the
 ones running when you quit, or else the device list. Closing a device's window
@@ -103,9 +140,8 @@ Choose **iPad mini** (6th generation) or **iPad Air** (11-inch, M4) in New
 Device for an iPad with iPadOS 27.2.1. The first start downloads about 10 GB
 (mini) or 11 GB (Air) from Apple and needs about 35 to 40 GB of disk. The
 window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
-**Rotate Right**, and iPadOS lays out apps for landscape. The iPads have no
-camera for now: the Camera app opens with a black preview. Sileo and its
-packages are for the iPhone 14.
+**Rotate Right**, and iPadOS lays out apps for landscape. Their camera works
+(see Camera below). Sileo and its packages are for the iPhone 14.
 
 ## Use it
 
@@ -204,7 +240,8 @@ agent the `carryseed` command (or connect it to `carryseed mcp`), and ask: see
 
 Quit Carryseed to shut down Linux. Open it again to resume using your iOS data.
 Settings > General shows the CPU and memory allocation and the space used by
-`~/Library/Application Support/Carryseed/Devices/<UUID>/data.img`. This sparse disk grows as
+`~/Library/Application Support/Carryseed/Devices/<UUID>/data.img` (or, for a device given
+another Location, `Carryseed/<UUID>/data.img` in the folder chosen). This sparse disk grows as
 needed up to 64 GiB. Resource changes apply at the next start.
 
 **Reset iOS… permanently deletes all apps, files and settings on the built-in
