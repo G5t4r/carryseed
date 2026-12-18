@@ -84,13 +84,15 @@ struct Found {
   int64_t start, len;
 };
 
+static pid_t forked_child();
+
 // Asks a query in a child process - another guest process - and checks its answer.
 // `path` opens the child its own descriptor (its own open file description), for an
 // OFD lock, which a query from the holder's own description does not see.
 static void check_query(const char* what, const char* path, int fd, int cmd, DFlock df,
                         Found want, int& failures) {
   fflush(stdout);  // a child's flush must not print the parent's buffered lines again
-  pid_t c = fork();
+  pid_t c = forked_child();
   if (c == 0) {
     int qfd = path ? open(path, O_RDWR) : fd;
     trap::Sys r = guest_lock(qfd, cmd, df);
@@ -107,6 +109,15 @@ static void check_query(const char* what, const char* path, int fd, int cmd, DFl
   if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) failures++;
 }
 
+// fork(), and in the child what ikernel does after its own (proc.cpp): the lock keeps its
+// holder's thread id in a thread-local, which a child would otherwise inherit from its
+// parent, and a killed child's lock would look held by the living parent for ever.
+static pid_t forked_child() {
+  pid_t c = fork();
+  if (c == 0) shm::forked();
+  return c;
+}
+
 int main() {
   shm::init();
   Shared* s = shm::make<Shared>();
@@ -115,7 +126,7 @@ int main() {
   // 1. Eight processes add to a counter under the lock.
   constexpr int kProcs = 8, kRounds = 200000;
   for (int p = 0; p < kProcs; ++p)
-    if (fork() == 0) {
+    if (forked_child() == 0) {
       for (int i = 0; i < kRounds; ++i) {
         shm::Hold h(s->lock);
         s->counter++;
@@ -127,7 +138,7 @@ int main() {
   failures += s->counter != static_cast<uint64_t>(kProcs) * kRounds;
 
   // 2. The owner is killed holding the lock; three lockers wait for it.
-  pid_t owner = fork();
+  pid_t owner = forked_child();
   if (owner == 0) {
     s->lock.lock();
     s->held.store(1);
@@ -138,7 +149,7 @@ int main() {
   s->counter = 0;
   pid_t waiters[3];
   for (pid_t& w : waiters)
-    if ((w = fork()) == 0) {
+    if ((w = forked_child()) == 0) {
       {
         shm::Hold h(s->lock);
         s->counter++;
@@ -209,7 +220,7 @@ int main() {
   bool refill_ok = true;
   for (int trial = 0; trial < 8; ++trial) {
     fflush(stdout);
-    pid_t runner = fork();
+    pid_t runner = forked_child();
     if (runner == 0) {
       shm::init();
       auto* go = static_cast<std::atomic<uint32_t>*>(
@@ -221,7 +232,7 @@ int main() {
       if (!pad) _exit(2);
       pid_t racers[4];
       for (int i = 0; i < 4; ++i) {
-        if ((racers[i] = fork()) == 0) {
+        if ((racers[i] = forked_child()) == 0) {
           while (!go->load(std::memory_order_acquire)) {}
           void* p = shm::alloc(512);  // 1024-byte class (batch=4)
           if (!p) _exit(1);
