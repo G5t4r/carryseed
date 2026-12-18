@@ -140,9 +140,8 @@ Choose **iPad mini** (6th generation) or **iPad Air** (11-inch, M4) in New
 Device for an iPad with iPadOS 27.2.1. The first start downloads about 10 GB
 (mini) or 11 GB (Air) from Apple and needs about 35 to 40 GB of disk. The
 window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
-**Rotate Right**, and iPadOS lays out apps for landscape. The iPads have no
-camera for now: the Camera app opens with a black preview. Sileo and its
-packages are for the iPhone 14.
+**Rotate Right**, and iPadOS lays out apps for landscape. Their camera works
+(see Camera below). Sileo and its packages are for the iPhone 14.
 
 ## Use it
 
