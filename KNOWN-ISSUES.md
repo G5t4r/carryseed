@@ -115,6 +115,11 @@ Also known:
   and the swipe up from the bottom edge do nothing until it is answered, on an iPhone and an iPad alike
   (not compared with a real device): tap one of its buttons. (Until 0.8.2 this was listed as an iPad taking no input while Maps is
   in front: it was Maps's location question, which the taps had missed.)
+- Carryseed does not update itself: update it with Homebrew or by replacing the app (the user
+  guide, "Update Carryseed").
+- Carryseed starts again the devices that were running when it quit, but not when it is opened
+  within a few seconds of quitting (their virtual machines are still shutting down): click
+  Start, or wait a moment before opening Carryseed.
 - Fixed in 0.8.9, by report: on a Mac with an M1, M1 Pro or M1 Max, iOS started (its sounds
   played) and the window stayed black, from 0.3 to 0.8.8 (#6). iOS's GPU memory was put at
   GPU addresses that Macs with the M6 accept and those with an M1 refuse, so nothing it drew

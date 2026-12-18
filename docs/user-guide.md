@@ -23,6 +23,19 @@ iOS and boots the iPhone. An interrupted download can resume. The first boot
 migrates the system apps and takes several minutes. The window switches to
 the phone screen automatically. Later starts reuse the prepared system.
 
+## Update Carryseed
+
+Carryseed does not update itself yet. Quit it, then:
+
+- With Homebrew: `brew update`, then `brew upgrade --cask everettjf/tap/carryseed`.
+- Otherwise: download the newest `Carryseed-…-macos.zip` from the
+  [releases page](https://github.com/everettjf/carryseed/releases/latest) and replace
+  **Carryseed.app** in Applications.
+
+Your devices and their iOS data stay as they are (they are in
+`~/Library/Application Support/Carryseed`): nothing is downloaded or prepared again.
+**Carryseed > About Carryseed** shows the version.
+
 ## Several devices
 
 The Carryseed window (**Window > Devices**, Shift-Command-2) lists your devices
