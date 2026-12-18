@@ -81,8 +81,16 @@ Also known:
   GPU), as upstream iDroid does; with the compositor on the GPU the face never shows.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the
-  window takes the shape of the screen in use. The hinge is shut or flat, with nothing held
-  in between, and the phone does not turn to landscape. The browser's panel shows the inner
+  window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in
+  between (Device > Hinge, or the slider under the toolbar's Hinge button), and the window
+  shows the phone as far open as the hinge is: the inner screen folded about its crease, or
+  the outer one with the other half beside it. Under 30 degrees is shut. Part open, iOS
+  chooses the screen itself, and the window and agents follow it: opened slowly from shut it
+  keeps the outer screen to about 150 degrees, opened quickly it takes the inner one sooner,
+  and shut from flat it keeps the inner one down to about 30. An app that lays itself out
+  for a half open phone has not been seen to (the Home Screen and the apps tried draw as
+  they do flat). The slider's drag was tested by its steps (the menu, the buttons and the
+  command), not by a hand on it. The phone does not turn to landscape. The browser's panel shows the inner
   screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. Its
   camera works on the outer screen (since 0.8.6: preview, photos, recordings, the back camera
   and the one above the outer screen as the front camera); unfolded, Camera's preview is black

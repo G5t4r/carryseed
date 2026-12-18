@@ -2312,8 +2312,15 @@ void send_device_state(uint64_t time_ns) {
 // are used (the outer one shut, the inner one flat).
 void device_state_from_hinge(double degrees, uint64_t time_ns) {
   g_state_hinge = degrees >= 150 ? 3 : degrees >= 30 ? 2 : 1;
-  // The panel in use: the link shows it from the compositor's next picture of it on.
-  if (g_displays) g_displays->hinged.store(g_state_hinge == 1 ? 0 : 1, std::memory_order_release);
+  // The panel in use: the link shows it from the compositor's next picture of it on. Half
+  // open the hinge names none, and the link goes by the panel iOS switches on and draws
+  // (shows(), display_power()): which one that is depends on more than the angle (measured,
+  // iOS 27.2.1: opened slowly from shut it keeps the outer panel to 149 degrees and for
+  // seconds past, opened there in one sweep it takes the inner one; shut from flat it keeps
+  // the inner one to 31 degrees, and leaves it there after some seconds).
+  if (g_displays) {
+    g_displays->hinged.store(g_state_hinge == 2 ? -1 : g_state_hinge == 1 ? 0 : 1, std::memory_order_release);
+  }
   // Each time, changed or not: the host says the angle again as iOS's readers come up.
   send_device_state(time_ns);
 }

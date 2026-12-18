@@ -87,8 +87,14 @@ Choose **iPhone Duo** in New Device for Apple's foldable iPhone with iOS 27.2.1
 needs about 36 GB of disk. It starts folded, on its outer screen (1398×2034).
 Choose **Device > Unfold** (⌥⌘F), or click the fold button at the top of its
 window, to open it flat: iOS moves to the inner screen (2853×2007) with its
-wide layouts, and the window takes that shape. **Fold** shuts it again. The
-device remembers how you left it. Its camera works folded, on the outer screen;
+wide layouts, and the window opens with it, about the crease. **Fold** shuts it
+again. To hold it part of the way, click **Hinge** beside the fold button and
+drag the slider from shut to flat (it holds at shut, half open and flat), or
+choose **Device > Hinge**: the window shows the phone as far open as its hinge
+is, and clicks land where the picture shows them. Part open, iOS chooses the
+screen: shut from flat it stays on the inner one down to about 30 degrees, and
+opened slowly from shut it stays on the outer one, with the phone's other half
+showing beside it, to about 150. The device remembers how you left it. Its camera works folded, on the outer screen;
 unfolded, Camera shows a black preview for now.
 
 ### iPad
