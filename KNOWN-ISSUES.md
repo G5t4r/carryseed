@@ -52,7 +52,8 @@ Also known:
 - Little motion: iOS sees a phone held still, tilted up a little. Compass follows the heading set
   in Settings > Device. Since 0.6.0 Device > Rotate Left / Right turns it to landscape, and apps
   with a landscape layout turn with it; the Home Screen stays upright, as on this iPhone. There is
-  no shake (shake to undo).
+  no shake by hand; since 0.9.2 `carryseed tilt pitch=60 roll=20` holds the phone another way
+  and `carryseed shake` shakes it, for apps and tweaks that read CoreMotion.
 - Since 0.6.0 apps in the background are closed when memory runs low, as on an iPhone: an app
   you go back to may start again. Before, every app opened stayed in memory, and after a few
   dozen Safari could no longer load pages.
@@ -133,9 +134,12 @@ Also known:
   with `dpkg-deb` was), an iPhone 14 or an iPad, RootHide (`tweak setup` refuses it; install
   packages in Sileo there). There is no debugger and no crash report with symbols yet: a
   crash's reason comes from what SpringBoard printed. `tweak install` watches SpringBoard
-  only; a tweak that crashes an app is yours to remove. There is no motion sensor service
-  (CoreMotion): a tweak that waits for one while SpringBoard starts hangs it, which 0.9.1
-  answers as `hung` and undoes (Graviboard 0.1.4 does). A device with **Develop on this
+  only; a tweak that crashes an app is yours to remove. Of what `os_log`
+  writes, only `NSLog`'s lines are in `carryseed log` since 0.9.2 (0.9.0 and 0.9.1 set
+  `OS_ACTIVITY_DT_MODE` to have all of it, and that hung SpringBoard with a tweak that starts
+  CoreMotion in its constructor, Graviboard 0.1.4 for one). On an iPhone Duo the raw
+  accelerometer and gyro give no samples (iOS reads them from the motion coprocessor there,
+  which Carryseed does not have); device motion and the magnetometer work. A device with **Develop on this
   device** on logs more (SpringBoard's and apps' output goes to files in the device, cut at
   8 MB each) and anything on the Mac that can run the `carryseed` command, with agents let
   control devices, is root inside that iOS. The iPhone Duo can have packages since 0.9.

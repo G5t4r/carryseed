@@ -100,8 +100,7 @@ Eighteen seconds, start to finish: SpringBoard crashed twice, the tweak was remo
 mode was ended, SpringBoard came back with your other tweaks, and the reason is in the answer.
 
 And for everything that does not crash but does not work either, there is the log. On a
-device you develop on, Carryseed keeps what SpringBoard and every app print, `NSLog` and
-`os_log` included:
+device you develop on, Carryseed keeps what SpringBoard and every app print, `NSLog` included:
 
 ```sh
 carryseed log match=LockText

@@ -1272,7 +1272,7 @@ def log_folder(root=None):
 
 
 def read_log(bundle, lines=200, match=None, previous=False, root=None):
-    """What an app (or SpringBoard) printed since it started: stderr, stdout, NSLog and os_log,
+    """What an app (or SpringBoard) printed since it started: stderr, stdout and NSLog (not os_log alone),
     which ikernel keeps on a device started for development. previous: the run before, which
     is where a crash's last words are. Returns the last `lines` lines (of those containing
     `match`, if given)."""

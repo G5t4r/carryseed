@@ -44,6 +44,9 @@ protocol ControlHost: AnyObject {
     /// Turns a device: 0 portrait, 1 a quarter left, -1 a quarter right. false: it does not turn.
     func controlTurn(_ id: String, to turn: Int) -> Bool
     func controlHinge(_ id: String, to degrees: Float) -> Bool
+    /// Tilts a device (degrees; nil: as it is), or shakes it. false: it is not running.
+    func controlTilt(_ id: String, pitch: Float?, roll: Float?) -> Bool
+    func controlShake(_ id: String) -> Bool
     /// Opens a device's window and starts it. nil: it is starting; else why it cannot.
     func controlStart(_ id: String) -> String?
     /// Shuts a device down; its window stays. false: it was not running.
@@ -676,7 +679,7 @@ final class ControlService: @unchecked Sendable {
         case "screen": return try screen(request)
         case "apps": return try apps(request)
         case "wait": return try wait(request)
-        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "start", "stop", "install":
+        case "tap", "press", "swipe", "drag", "type", "key", "open", "rotate", "hinge", "tilt", "shake", "start", "stop", "install":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -1473,6 +1476,24 @@ final class ControlService: @unchecked Sendable {
             watching = link.watch()
             let moved = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlHinge(device.id, to: Float(degrees)) ?? false } }
             guard moved else { throw ControlError(message: "\(device.name) has no hinge: only an iPhone Duo folds.") }
+        case "tilt":
+            // How the phone is held: iOS's motion sensors say so until it is tilted again.
+            let pitch = number(request, "pitch"), roll = number(request, "roll")
+            guard pitch != nil || roll != nil, (-180...180).contains(pitch ?? 0), (-180...180).contains(roll ?? 0) else {
+                throw ControlError(message: "`tilt` needs \"pitch\" (0 flat on its back, 90 upright; it starts at 15) or \"roll\" (positive: right edge down), or both: -180 to 180 degrees.")
+            }
+            try permit(device, "tilt the device", request, label: nil)
+            show(device, ControlMark(text: "Tilt", from: nil, to: nil))
+            watching = link.watch()
+            let tilted = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlTilt(device.id, pitch: pitch.map(Float.init), roll: roll.map(Float.init)) ?? false } }
+            guard tilted else { throw ControlError(message: "\(device.name) is not running.") }
+        case "shake":
+            try permit(device, "shake the device", request, label: nil)
+            show(device, ControlMark(text: "Shake", from: nil, to: nil))
+            watching = link.watch()
+            let shaken = DispatchQueue.main.sync { MainActor.assumeIsolated { host?.controlShake(device.id) ?? false } }
+            guard shaken else { throw ControlError(message: "\(device.name) is not running.") }
+            Thread.sleep(forTimeInterval: MotionSensors.shakeSeconds)
         case "open":
             guard let bundle = request["bundle"] as? String, !bundle.isEmpty else { throw ControlError(message: "`open` needs \"bundle\" (`apps` lists them).") }
             guard !Self.blocked.contains(bundle) else {

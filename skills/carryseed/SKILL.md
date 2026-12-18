@@ -67,6 +67,8 @@ carryseed apps                        # the apps on the device, with bundle iden
 carryseed rotate to=left              # portrait, left or right; then look again: width and height change
 carryseed unfold                      # an iPhone Duo only: open it onto its inner screen (fold: shut it); look again
 carryseed hinge to=half               # its hinge: shut, half or flat, or angle=0..180; part open iOS picks the screen, so look again
+carryseed tilt pitch=60 roll=20       # how the phone is held, for what reads motion: pitch 0 flat, 90 upright (15 at first)
+carryseed shake                       # shaken for a moment (CoreMotion's user acceleration)
 carryseed wait text="Sign In" timeout=20      # until the text is on the screen (gone=true: until it is not)
 ```
 
@@ -140,7 +142,7 @@ carryseed tweak install file=/path/Tweak.dylib       # with Tweak.plist, its fil
 carryseed tweak install file=/path/package.deb       # a Theos package (rootless scheme)
 carryseed tweak list                                 # with the programs each is loaded in
 carryseed tweak remove name=Tweak
-carryseed log match=Tweak                            # what SpringBoard printed (NSLog, os_log)
+carryseed log match=Tweak                            # what SpringBoard printed (NSLog, stderr; not os_log alone)
 carryseed log bundle=com.apple.Preferences lines=50  # what an app printed
 carryseed log previous=true                          # the run before: a crash's last words
 carryseed exec sh="ls /var/jb/usr/lib/TweakInject"   # a shell line in iOS, as root

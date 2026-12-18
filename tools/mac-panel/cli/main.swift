@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.9.1"
+let serverVersion = "0.9.2"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -146,6 +146,11 @@ let tools: [[String: Any]] = [
          ["bundle": ["type": "string", "description": "The app's bundle identifier."] as [String: Any]], required: ["bundle"]),
     tool("rotate", "Turn the device", "Turn the device to portrait, or a quarter turn to the left or right (landscape), as a person turns a phone: for an app that shows sideways. The screen's width and height change, and so do coordinates: look again with `screen`. Apple Watch does not turn.",
          ["to": ["type": "string", "enum": ["portrait", "left", "right"]] as [String: Any]], required: ["to"]),
+    tool("tilt", "Tilt the device", "Hold the device another way, for what reads its motion sensors (gravity, attitude): pitch in degrees about the axis to its right (0 flat on its back, 90 upright; it starts at 15), roll about the axis to its top (positive: right edge down). It stays so until tilted again. Apps and tweaks see it in CoreMotion's device motion; on an iPhone Duo the raw accelerometer and gyro give no samples.",
+         ["pitch": ["type": "number", "description": "Degrees, -180 to 180."] as [String: Any],
+          "roll": ["type": "number", "description": "Degrees, -180 to 180."] as [String: Any]], required: []),
+    tool("shake", "Shake the device", "Shake the device from side to side for a moment (0.7 s of acceleration on top of gravity): for what reacts to shaking through CoreMotion.",
+         [:], required: []),
     tool("hinge", "Fold or unfold an iPhone Duo", "Move an iPhone Duo's hinge: shut (folded, on its outer screen), flat (unfolded, on its inner screen) or half open, or to an angle in degrees (0 shut, 180 flat; under 30 is shut). Part open, iOS stays on the screen it was on: opened from shut it keeps the outer screen until 150 degrees, and shut from flat the inner one down to 30. The screen's width and height change with the screen in use, and so do coordinates: look again with `screen`. Other models have no hinge.",
          ["to": ["type": "string", "enum": ["shut", "half", "flat"]] as [String: Any],
           "angle": ["type": "number", "description": "Degrees, 0 to 180, in place of `to`."] as [String: Any]]),
@@ -183,7 +188,7 @@ let tools: [[String: Any]] = [
          ["path": ["type": "string", "description": "The file's absolute path in iOS."] as [String: Any],
           "file": ["type": "string", "description": "Where to save it on this Mac."] as [String: Any]],
          required: ["path", "file"]),
-    tool("log", "Read what an app printed", "The last lines SpringBoard (the default) or an app printed since it started: NSLog, os_log and what it wrote to stderr and stdout, a tweak's lines among them. `match` keeps only the lines containing a text (a tweak's own prefix, \"error\", \"exception\"). previous=true reads the run before the current one, which is where a crash's last words are.",
+    tool("log", "Read what an app printed", "The last lines SpringBoard (the default) or an app printed since it started: NSLog and what it wrote to stderr and stdout (not what it logged with os_log alone), a tweak's lines among them. `match` keeps only the lines containing a text (a tweak's own prefix, \"error\", \"exception\"). previous=true reads the run before the current one, which is where a crash's last words are.",
          ["bundle": ["type": "string", "description": "The app's bundle identifier (default com.apple.springboard)."] as [String: Any],
           "lines": ["type": "integer", "description": "How many lines, from the end (default 200, up to 5000)."] as [String: Any],
           "match": ["type": "string", "description": "Only lines containing this text."] as [String: Any],
@@ -386,6 +391,9 @@ func usage() -> Never {
       type text=TEXT [paste=true]               any text; what a US keyboard lacks is pasted in
       key name=home|lock|volume_up|volume_down|return|escape|delete|tab|space|left|right|up|down|next_keyboard
       rotate to=portrait|left|right
+      tilt [pitch=DEGREES] [roll=DEGREES]       how it is held: pitch 0 flat, 90 upright (15 at
+                                                first); roll positive: right edge down
+      shake                                     shaken from side to side for a moment
       fold | unfold | hinge to=shut|half|flat | hinge angle=DEGREES     an iPhone Duo's hinge
       open bundle=BUNDLE
       start [device=NAME] [timeout=SECONDS]     start a stopped device, wait for its Home Screen
@@ -401,7 +409,7 @@ func usage() -> Never {
       tweak list | tweak remove name=NAME
       log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true]
                                                 what SpringBoard (or an app) printed: NSLog,
-                                                os_log, stderr; previous: the run before
+                                                stderr, stdout; previous: the run before
       exec [user=mobile] [timeout=SECONDS] -- /path/of/program [ARGUMENT...]
       exec sh="a shell line"                    with the packages' shell
       push file=FILE path=/path/in/ios [owner=mobile] [mode=755]

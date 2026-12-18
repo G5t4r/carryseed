@@ -603,7 +603,10 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     // --develop (a device its user develops on): what SpringBoard and apps write to stderr and
     // stdout is kept in /private/var/idroid/logs/BUNDLE.log, the run before in
     // BUNDLE.previous.log, for `carryseed log`. launchd gives them /dev/null; only that is
-    // replaced. OS_ACTIVITY_DT_MODE has os_log and NSLog write there too, as under Xcode.
+    // replaced. NSLog writes to a stderr that is a file by itself. os_log does not, and is not
+    // made to: with OS_ACTIVITY_DT_MODE a thread that logs composes its message in the
+    // process, which takes dyld's lock, and a tweak whose constructor waits for such a
+    // thread (CoreMotion's, in Graviboard 0.1.4) never returns, SpringBoard with it.
     if (g_develop && is_tweak_target(path_buf)) {
       char exe_hp[path::kMax], id[256] = {}, dir_hp[path::kMax];
       if (is_springboard) snprintf(id, sizeof id, "com.apple.springboard");
@@ -629,16 +632,6 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
           dup2(lfd, 2);
           if (out_too) dup2(lfd, 1);
           if (lfd > 2) close(lfd);
-          bool has = false;
-          for (int i = 0; i < nenv && !has; ++i) has = strncmp(envp[i], "OS_ACTIVITY_DT_MODE=", 20) == 0;
-          if (!has) {
-            char** new_envp = static_cast<char**>(realloc(envp, static_cast<size_t>(nenv + 2) * sizeof(char*)));
-            if (new_envp) {
-              envp = new_envp;
-              envp[nenv++] = strdup("OS_ACTIVITY_DT_MODE=1");
-              envp[nenv] = nullptr;
-            }
-          }
         }
       }
     }

@@ -3,7 +3,8 @@
 import Foundation
 import simd
 
-// A stationary phone, held a little up from flat. The panel protocol and sensor numbers are in kernel/hostlink.h.
+// A phone held a little up from flat, still unless it is tilted or shaken (`carryseed tilt`,
+// `shake`). The panel protocol and sensor numbers are in kernel/hostlink.h.
 final class MotionSensors {
     static let headingKey = "MotionHeading"
     private let queue = DispatchQueue(label: "mac-panel.motion")
@@ -27,7 +28,52 @@ final class MotionSensors {
         setAttitude(heading: heading)
     }
 
-    func setAttitude(heading: Int, pitch: Float = MotionSensors.pitch, roll: Float = 0) {
+    // How it is held, degrees, until tilted otherwise: pitch about the axis to its right (0
+    // flat on its back, 90 upright), roll about the axis to its top (positive: its right
+    // edge down).
+    private var pitch = MotionSensors.pitch
+    private var roll: Float = 0
+    private var headingDegrees = 0
+    // A shake: until when, and when it began.
+    private var shakeStart: DispatchTime?
+    static let shakeSeconds = 0.7
+
+    func setAttitude(heading: Int) {
+        queue.async { [self] in
+            headingDegrees = heading
+            hold()
+        }
+    }
+
+    /// Tilts the phone (nil: as it is); it stays so until tilted again.
+    func setTilt(pitch: Float?, roll: Float?) {
+        queue.async { [self] in
+            if let pitch { self.pitch = pitch }
+            if let roll { self.roll = roll }
+            hold()
+        }
+    }
+
+    /// Shakes the phone from side to side for a moment: acceleration on top of gravity, in the
+    /// accelerometer's samples and device motion's, for as long as iOS takes them.
+    func shake() {
+        queue.async { [self] in shakeStart = .now() }
+    }
+
+    // What shaking adds now, g, on the device's axes.
+    private var userAcceleration: SIMD3<Float> {
+        guard let start = shakeStart else { return .zero }
+        let t = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+        guard t < Self.shakeSeconds else {
+            shakeStart = nil
+            return .zero
+        }
+        return [Float(2.5 * sin(2 * Double.pi * 5 * t)), 0, 0]
+    }
+
+    // On the queue.
+    private func hold() {
+        let heading = headingDegrees
         // Degrees. At zero, device right/top/out coincide with east/magnetic north/up.
         // As in MotionAxes.java, q rotates device vectors into the world. Clockwise
         // heading is negative about +Z, then pitch about local X and roll about local Y.
@@ -35,11 +81,9 @@ final class MotionSensors {
         let q = simd_quatf(angle: -Float(heading) * radians, axis: [0, 0, 1])
               * simd_quatf(angle: pitch * radians, axis: [1, 0, 0])
               * simd_quatf(angle: roll * radians, axis: [0, 1, 0])
-        queue.async {
-            self.held = q.normalized
-            self.attitude = self.turned(self.held)
-            self.heading = Float(((heading % 360) + 360) % 360)
-        }
+        self.held = q.normalized
+        self.attitude = self.turned(self.held)
+        self.heading = Float(((heading % 360) + 360) % 360)
     }
 
     private var held = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
@@ -119,7 +163,7 @@ final class MotionSensors {
     private func sample(_ sensor: UInt32) -> Data {
         let v: SIMD3<Float>
         switch sensor {
-        case 1: v = attitude.inverse.act([0, 0, -1])    // gravity, g
+        case 1: v = attitude.inverse.act([0, 0, -1]) + userAcceleration  // gravity and shaking, g
         case 2: v = .zero                               // gyro, rad/s
         case 3: v = attitude.inverse.act([0, 25, -40])  // magnetic field, µT
         case 4:
@@ -127,7 +171,12 @@ final class MotionSensors {
             let q = attitude.vector
             var packet = inputRecord(0x4d444449, q.x.bitPattern, q.y.bitPattern,
                                      q.z.bitPattern, q.w.bitPattern)  // IDDM
-            packet.append(Data(count: 28))  // rotation rate, user acceleration, reserved
+            packet.append(Data(count: 12))  // rotation rate
+            let shaking = userAcceleration
+            for f in [shaking.x, shaking.y, shaking.z] {
+                withUnsafeBytes(of: f.bitPattern.littleEndian) { packet.append(contentsOf: $0) }
+            }
+            packet.append(Data(count: 4))  // reserved
             return packet
         case 5: v = [orientation, 0, 0]
         case 6, 7: v = [heading, 5, 0]  // the coprocessor's compass: degrees from magnetic north, accuracy

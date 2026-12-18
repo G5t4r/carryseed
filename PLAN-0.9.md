@@ -123,10 +123,17 @@
 拿第三方源 apt.benjweaver.dev 实测（Duo，rootless + ElleKit）：
 
 - **Mavericks Dock 1.0.1**：装上、注入、不崩（`loaded`）；Duo 的 Dock 是竖在右侧的浮动 Dock，它没有可见效果（它改的是普通 iPhone 底部的 Dock）。
-- **Graviboard 0.1.4**：SpringBoard 起不来。它的构造函数里用 CoreMotion，主线程卡在 CoreMotion 的同步等待里（栈：dyld 初始化 → Graviboard → CoreMotion → `dispatch_sync`）；我们没有运动传感器的服务，那个等待永远不回。属于我们缺的能力，不是它的错。
+- **Graviboard 0.1.4**：SpringBoard 起不来（原因见下面 0.9.2：是我们自己的开发模式造成的死锁，不是缺 CoreMotion）。
 - **由此发现并修掉的问题**：0.9.0 对这种情况回答 `loaded`（进程在、dylib 映射了），屏幕却一直转圈，也不会自动撤回。0.9.1 新增第四种结果 `hung`：installd 的 `-alive` 向 SpringBoard 问它自己的进程号，20 秒内不答就算卡死，撤掉刚装的 tweak（`.deb` 用 `dpkg -r`），在 VM 里结束卡住的 SpringBoard，launchd 重新拉起。实测 Graviboard：15 秒回答 `hung`、`removed`、`recovered: true`；正常 tweak 仍是 7 秒 `loaded`。
 - **新示例 `examples/tweaks/Crease`**：受 Graviboard 启发但用 Duo 独有的传感器。内屏主屏幕上，图标、小组件和 Dock 里的 app 随铰链合拢滑向折痕（带倾斜、缩小、远处的晚一拍），摊平弹回；外屏不动。没有任何 hook，只有 `UIHingeInteraction` 和 transform。
-- **还欠的**：CoreMotion（加速度计、陀螺仪）在设备里没有服务，依赖它的 tweak 会卡；可以考虑由铰链和窗口给出合成的运动数据。
+- **还欠的**：见 0.9.2。
+
+## 0.9.2 做完的（2026-12-18）
+
+- **Graviboard 卡死的真正原因**：不是没有 CoreMotion（运动传感器的服务从 0.5 起就有，Mac 端 `MotionSensors.swift` 一直在送“静止的手机”）。是 0.9.0 的开发模式给 SpringBoard 和 app 设了 `OS_ACTIVITY_DT_MODE=1`：这样 `os_log` 在进程内拼消息，要拿 dyld 的锁；Graviboard 的构造函数（主线程握着 dyld 的锁）等 CoreMotion 的线程，那个线程正好在 `os_log` 里等同一把锁。去掉这个环境变量后 Graviboard 正常加载。代价：`carryseed log` 里只有 NSLog 和 stderr/stdout，纯 `os_log` 的行没有了。0.9.1 的 `hung` 检测保留，对别的卡死仍然有用。
+- **Graviboard 在 iOS 27 的 Duo 上仍然触发不出来**（常开、状态栏长按都试了；它用到的类里只有 `SBDock` 不存在）。它标的是 iOS 15 起，没在 27 上适配过；不再追。
+- **`carryseed tilt pitch= roll=` 和 `carryseed shake`**（也是 MCP 工具）：改变“手机怎么拿着”，摇一下。实测：Duo 上 `CMDeviceMotion` 的重力随 tilt 变（pitch 90 → g = 0,-1,0；pitch 45 roll 30 → 0.354,-0.707,-0.612）；iPhone 14 上 shake 时加速度计和 userAcceleration 的峰值都是 2.48 g。
+- **Duo 的原始加速度计和陀螺仪没有数据**（iPhone 14 上有）。Duo 的 locationd 不走 HID 服务，而是找协处理器的端点 `com.apple.aop2.motion…ap.client-fwd`（AFKEndpointInterface），我们没有；上游也没有。device motion 和磁力计在 Duo 上是通的。要做就得弄清那个端点的协议，单独立项。
 
 ## 不做
 

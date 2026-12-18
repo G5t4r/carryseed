@@ -101,10 +101,25 @@ carryseed hinge to=flat
 carryseed hinge angle=80
 ```
 
+## Motion
+
+iOS in Carryseed sees a phone held still, tilted up 15 degrees. For a tweak that reads
+CoreMotion, hold it another way or shake it:
+
+```sh
+carryseed tilt pitch=90            # upright; 0 is flat on its back
+carryseed tilt pitch=45 roll=30    # roll: positive puts the right edge down
+carryseed shake                    # 0.7 s from side to side, up to 2.5 g
+```
+
+Gravity, attitude and user acceleration in `CMDeviceMotion` follow at once, and it stays as
+tilted until you tilt it again.
+
 ## Reading what a tweak prints
 
-On a device you develop on, Carryseed keeps what SpringBoard and every app print: `NSLog`,
-`os_log`, and anything written to stderr or stdout, a tweak's lines among them.
+On a device you develop on, Carryseed keeps what SpringBoard and every app print: `NSLog`
+and anything written to stderr or stdout, a tweak's lines among them. What a program logs
+with `os_log` alone is not kept: print with `NSLog` in a tweak.
 
 ```sh
 carryseed log                                   # SpringBoard, the last 200 lines
@@ -173,9 +188,13 @@ of it on the device's window and can stop it there.
 - RootHide: `tweak setup` and loose tweaks are for rootless. With RootHide, install packages
   in Sileo.
 - Apple Watch has no packages and no development commands.
-- A device you develop on runs with `OS_ACTIVITY_DT_MODE` set for SpringBoard and apps, as
-  under Xcode, so that their logging can be read. Turn **Develop on this device** off for a
-  device you do not develop on.
+- On a device you develop on, SpringBoard's and apps' stderr and stdout go to files in the
+  device instead of nowhere. Turn **Develop on this device** off for a device you do not
+  develop on.
+- On an iPhone Duo the raw accelerometer and gyro (`CMMotionManager`'s
+  `startAccelerometerUpdates`, `startGyroUpdates`) give no samples; device motion
+  (`startDeviceMotionUpdates`: gravity, attitude, user acceleration) does. On the other
+  models all of them do.
 
 ## How it works
 

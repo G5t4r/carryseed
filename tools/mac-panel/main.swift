@@ -4073,6 +4073,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     /// The device turned to portrait (0), or a quarter left (1) or right (-1). false: this model
     /// does not turn.
     @discardableResult
+    /// For agents and tweak developers: how the phone is held, and a shake (MotionSensors).
+    func tilt(pitch: Float?, roll: Float?) { panel.motion.setTilt(pitch: pitch, roll: roll) }
+    func shake() { panel.motion.shake() }
+
     func turnDevice(to wanted: Int) -> Bool {
         guard vm.device.model.supportsRotation else { return false }
         let turn = max(-1, min(1, wanted))
@@ -4697,6 +4701,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     func controlTurn(_ id: String, to turn: Int) -> Bool {
         guard let controller = controllers[id], !controller.closing else { return false }
         return controller.turnDevice(to: turn)
+    }
+
+    func controlTilt(_ id: String, pitch: Float?, roll: Float?) -> Bool {
+        guard let controller = controllers[id], !controller.closing else { return false }
+        controller.tilt(pitch: pitch, roll: roll)
+        return true
+    }
+
+    func controlShake(_ id: String) -> Bool {
+        guard let controller = controllers[id], !controller.closing else { return false }
+        controller.shake()
+        return true
     }
 
     func controlShow(_ id: String, _ mark: ControlMark) { controllers[id]?.showAgent(mark) }
