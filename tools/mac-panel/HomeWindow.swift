@@ -364,10 +364,12 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let stopped = state == "Stopped"
         primary.title = stopped ? "Start" : state == "Stopping" ? "Stopping…" : "Show Window"
         primary.image = NSImage(systemSymbolName: stopped ? "play.fill" : "macwindow", accessibilityDescription: nil)
-        primary.isEnabled = state != "Stopping"
+        // A model this Mac cannot run (Models.swift) says why where the first start's note is.
+        let unavailable = device.model.unavailable
+        primary.isEnabled = state != "Stopping" && (unavailable == nil || !stopped)
         stop.isHidden = stopped || state == "Stopping"
-        firstStart.stringValue = device.model.firstStart
-        firstStart.isHidden = device.installed
+        firstStart.stringValue = unavailable ?? device.model.firstStart
+        firstStart.isHidden = unavailable == nil && device.installed
         duplicate.isEnabled = stopped && device.installed
         delete.isEnabled = stopped
         cpu.integerValue = device.cpu
@@ -385,6 +387,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
 
     @objc private func primaryPressed() {
         guard let selected, delegate.state(of: selected) != "Stopping" else { return }
+        guard selected.model.unavailable == nil || delegate.state(of: selected) != "Stopped" else { return }
         delegate.openDevice(selected)
         refreshStates()
     }
@@ -458,14 +461,16 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     }
 }
 
-// New Device: a card for each model, what its first start needs, and its name.
+// New Device: the models of the table (Models.swift) in one list, by kind, each with its
+// system and what its first start downloads; then what the chosen one needs, and its name.
+// A model this Mac's processor cannot run is dimmed, says why, and cannot be chosen.
 @MainActor
 private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 260),
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
                           styleMask: [.titled], backing: .buffered, defer: false)
     private let store: DeviceStore
-    private(set) var model = DeviceModel.phone
-    private var cards = [DeviceModel: ModelCard]()
+    private(set) var model = DeviceModel.first
+    private var rows = [DeviceModel: ModelRow]()
     private let note = NSTextField(wrappingLabelWithString: "")
     private let nameField = NSTextField(string: "")
     private var nameEdited = false
@@ -480,13 +485,24 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         super.init()
         let title = NSTextField(labelWithString: "New Device")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
-        let row = NSStackView()
-        row.distribution = .fillEqually
-        row.spacing = 10
-        for model in DeviceModel.allCases {
-            let card = ModelCard(model: model) { [weak self] in self?.choose(model) }
-            cards[model] = card
-            row.addArrangedSubview(card)
+        let list = NSStackView()
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 6
+        for (family, heading) in [(DeviceModel.Family.phone, "iPhone"), (.pad, "iPad"), (.watch, "Apple Watch")] {
+            let models = DeviceModel.offered.filter { $0.family == family }
+            guard !models.isEmpty else { continue }
+            let header = NSTextField(labelWithString: heading)
+            header.font = .systemFont(ofSize: 11, weight: .semibold)
+            header.textColor = .secondaryLabelColor
+            if let last = list.arrangedSubviews.last { list.setCustomSpacing(14, after: last) }
+            list.addArrangedSubview(header)
+            for model in models {
+                let row = ModelRow(model: model) { [weak self] in self?.choose(model) }
+                rows[model] = row
+                list.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+            }
         }
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
@@ -498,7 +514,7 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
         let create = NSButton(title: "Create", target: self, action: #selector(create))
         create.keyEquivalent = "\r"
         let buttons = NSStackView(views: [NSView(), cancel, create])
-        let column = NSStackView(views: [title, row, note, name, buttons])
+        let column = NSStackView(views: [title, list, note, name, buttons])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 14
@@ -513,16 +529,23 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
             column.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             column.widthAnchor.constraint(equalToConstant: 520),
         ])
-        for view in [row, note, name, buttons] {
+        for view in [list, note, name, buttons] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -40).isActive = true
         }
         window.initialFirstResponder = nameField
-        choose(.phone)
+        // The first model this Mac can run; with none (no table lists such a Mac), nothing to create.
+        if let first = DeviceModel.offered.first(where: { $0.unavailable == nil }) {
+            choose(first)
+        } else {
+            create.isEnabled = false
+            note.stringValue = DeviceModel.first.unavailable ?? ""
+        }
     }
 
     private func choose(_ model: DeviceModel) {
+        guard model.unavailable == nil else { return }
         self.model = model
-        for (each, card) in cards { card.selected = each == model }
+        for (each, row) in rows { row.selected = each == model }
         note.stringValue = model.firstStart
         if !nameEdited { nameField.stringValue = store.freeName(for: model) }
     }
@@ -533,52 +556,75 @@ private final class NewDeviceSheet: NSObject, NSTextFieldDelegate {
     @objc private func create() { window.sheetParent?.endSheet(window, returnCode: .OK) }
 }
 
+// A model in New Device's list: its symbol, its name, and under it its system and what the
+// first start downloads, or why this Mac cannot run it.
 @MainActor
-private final class ModelCard: NSBox {
+private final class ModelRow: NSBox {
     private let chosen: () -> Void
     private let icon: NSImageView
+    private let available: Bool
 
     var selected = false {
         didSet {
             borderWidth = selected ? 2 : 1
             borderColor = selected ? .controlAccentColor : .separatorColor
             fillColor = selected ? .controlAccentColor.withAlphaComponent(0.08) : .controlBackgroundColor
-            icon.contentTintColor = selected ? .controlAccentColor : .secondaryLabelColor
+            icon.contentTintColor = selected ? .controlAccentColor : available ? .secondaryLabelColor : .tertiaryLabelColor
             setAccessibilityValue(selected ? "Selected" : nil)
         }
     }
 
     init(model: DeviceModel, chosen: @escaping () -> Void) {
         self.chosen = chosen
+        let reason = model.unavailable
+        available = reason == nil
         icon = NSImageView(image: NSImage(systemSymbolName: model.cardSymbol, accessibilityDescription: nil)!)
         super.init(frame: .zero)
         boxType = .custom
-        cornerRadius = 12
+        cornerRadius = 8
         titlePosition = .noTitle
         contentViewMargins = .zero
-        icon.symbolConfiguration = .init(pointSize: 24, weight: .regular)
-        icon.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        let name = NSTextField(labelWithString: model.name)
+        icon.symbolConfiguration = .init(pointSize: 18, weight: .regular)
+        icon.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        let name = NSTextField(labelWithString: model.title)
         name.font = .systemFont(ofSize: 13, weight: .semibold)
-        let detail = NSTextField(labelWithString: model.short)
+        name.textColor = available ? .labelColor : .tertiaryLabelColor
+        let facts = [model.detail, "\(model.system.name) \(model.system.version)",
+                     "first start downloads about \(model.download.downloadGB) GB"].compactMap { $0 }
+        let detail = NSTextField(labelWithString: reason ?? facts.joined(separator: " · "))
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
-        let body = NSStackView(views: [icon, name, detail])
-        body.orientation = .vertical
-        body.spacing = 4
+        detail.lineBreakMode = .byTruncatingTail
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let labels = NSStackView(views: [name, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 1
+        let body = NSStackView(views: [icon, labels])
+        body.spacing = 8
         body.translatesAutoresizingMaskIntoConstraints = false
         contentView?.addSubview(body)
-        body.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
-        body.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
-        heightAnchor.constraint(equalToConstant: 100).isActive = true
+        NSLayoutConstraint.activate([
+            body.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            body.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -10),
+            body.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: 44),
+        ])
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(model.name)
+        setAccessibilityLabel(model.title)
+        setAccessibilityHelp(detail.stringValue)
+        setAccessibilityEnabled(available)
+        toolTip = reason
         selected = false
     }
 
     required init?(coder: NSCoder) { nil }
 
-    override func mouseDown(with event: NSEvent) { chosen() }
-    override func accessibilityPerformPress() -> Bool { chosen(); return true }
+    override func mouseDown(with event: NSEvent) { if available { chosen() } }
+    override func accessibilityPerformPress() -> Bool {
+        guard available else { return false }
+        chosen()
+        return true
+    }
 }

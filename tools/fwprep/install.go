@@ -18,21 +18,11 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// The IPSW and the members of it the app downloads, with their sizes unpacked: as in
-// FirmwareDownload.java, which changes with them (it has the device tree's packed size).
-const (
-	ipswSize       = 11435790353
-	systemImage    = "141-10327-223.dmg.aea"
-	systemSize     = 8388608000
-	cryptexImage   = "141-09773-235.dmg.aea"
-	cryptexSize    = 2415919104
-	deviceTree     = "DeviceTree.d27ap.im4p"
-	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
-	deviceTreeSize = 51568
-)
+// Where the device tree is in an IPSW; the download keeps the base name.
+const deviceTreeDir = "Firmware/all_flash/"
 
-// A device's firmware: its IPSW and the members of it install reads. A watch has no OS
-// cryptex: its shared cache is on the System volume.
+// A device's firmware: its IPSW and the members of it install reads, with their sizes
+// unpacked. A watch has no OS cryptex: its shared cache is on the System volume.
 type firmwareSet struct {
 	ipswSize        int64
 	systemImage     string
@@ -52,17 +42,19 @@ const (
 	macDevice   = "MacBookAir10,1"
 )
 
-// The firmwares install knows, by device. Device.java lists the same IPSW members.
-var firmwares = map[string]firmwareSet{
-	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, "", 0, deviceTree, deviceTreeSize, ipswMember{}},
-	// iPhone Duo (V68AP), iOS 27.2.1 (24B91034).
-	duoDevice:  {13445557143, "141-28898-100.dmg.aea", 9529458688, "141-28400-104.dmg.aea", 2415919104, "", 0, "DeviceTree.v68ap.im4p", 74522, ipswMember{"141-27521-110.dmg.aea", 553648128, true}},
-	"Watch7,1": {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, ipswMember{}},
+// The firmwares install knows, by device: the table's models (devices.json, which
+// docker/fetch-firmware.py downloads the same members from), and the Mac, which is fwprep's
+// alone (Carryseed offers no macOS device).
+var firmwares = func() map[string]firmwareSet {
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
-	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, ipswMember{}},
-	// iPad mini (6th generation), Wi-Fi: iPadOS 27.2.1 (24B156), laid out as the phone's.
-	"iPad14,1": {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "", 0, "DeviceTree.j310ap.im4p", 40079, ipswMember{}},
-}
+	all := map[string]firmwareSet{
+		macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, ipswMember{}},
+	}
+	for id, m := range modelsByID {
+		all[id] = m.firmware()
+	}
+	return all
+}()
 
 // members are what install reads of the firmware's IPSW, the device tree first; the
 // large AEA images are read in place, so they must be stored, not compressed.

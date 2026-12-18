@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 import zlib
@@ -434,6 +435,47 @@ class OpenAppTests(unittest.TestCase):
             try:
                 self.assertTrue(panel.open_app("com.apple.calculator", fifo))
                 self.assertEqual(os.read(r, 100), b"com.apple.calculator\n")
+            finally:
+                os.close(r)
+
+    def test_asking_the_helper(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo = Path(d) / "fifo"
+            os.mkfifo(fifo)
+            folder = Path(d) / "root/private/var/idroid"
+            folder.mkdir(parents=True)
+            # iOS is not up: nobody reads the commands.
+            self.assertIsNone(panel.front_app(fifo, d, wait=0.2))
+            self.assertEqual(panel.paste_text("hello", fifo, d, wait=0.2), "iOS does not answer")
+            with self.assertRaises(ValueError):
+                panel.paste_text("", fifo, d)
+            with self.assertRaises(ValueError):
+                panel.paste_text("x" * 65537, fifo, d)
+            r = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                # An answer left by an earlier request is not taken for this one's.
+                (folder / "front-app").write_text("com.apple.Maps")
+                self.assertIsNone(panel.front_app(fifo, d, wait=0.2))
+                self.assertEqual(os.read(r, 64), b"-front\n")
+
+                def answer(name, text):
+                    def run():
+                        while not os.read(r, 64):  # the command (nothing while nobody writes)
+                            time.sleep(0.01)
+                        (folder / name).write_text(text)
+                    return run
+
+                os.set_blocking(r, True)
+                helper = threading.Thread(target=answer("front-app", "com.apple.Preferences\n"))
+                helper.start()
+                self.assertEqual(panel.front_app(fifo, d, wait=3), "com.apple.Preferences")
+                helper.join()
+                helper = threading.Thread(target=answer("paste-result", "ok"))
+                helper.start()
+                self.assertEqual(panel.paste_text("你好", fifo, d, wait=3), "ok")
+                helper.join()
+                self.assertEqual((folder / "paste-text").read_text(), "你好")
+                self.assertEqual(stat.S_IMODE((folder / "paste-text").stat().st_mode), 0o600)
             finally:
                 os.close(r)
 

@@ -79,11 +79,73 @@ Also known:
   need the phone (Messages, Phone, syncing) have nothing to talk to, and it has no heart,
   motion or wrist sensors. Its screen is composited on the CPU (its apps still draw on the
   GPU), as upstream iDroid does; with the compositor on the GPU the face never shows.
-- An iPhone Duo (since 0.6.6) runs folded, on its outer screen only: the inner screen, the
-  hinge and the fold postures are not emulated, so iOS never unfolds. It has no camera (its
-  firmware's capture profile does not match the iPhone 14's lenses the camera relay offers).
-- An iPad (since 0.6.7) is an iPad mini (6th generation), Wi-Fi only. Sileo and tweaks are for the
-  iPhone 14 only.
+- An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
+  the top of its window): the hinge, the inner screen and its touches are there, and the
+  window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in
+  between (Device > Hinge, or the slider under the toolbar's Hinge button), and the window
+  shows the phone as far open as the hinge is: the inner screen folded about its crease, or
+  the outer one with the other half beside it. Under 30 degrees is shut. Part open, iOS
+  chooses the screen itself, and the window and agents follow it: opened slowly from shut it
+  keeps the outer screen to about 150 degrees, opened quickly it takes the inner one sooner,
+  and shut from flat it keeps the inner one down to about 30. An app that lays itself out
+  for a half open phone has not been seen to (the Home Screen and the apps tried draw as
+  they do flat). The slider's drag was tested by its steps (the menu, the buttons and the
+  command), not by a hand on it. The phone does not turn to landscape. The browser's panel shows the inner
+  screen on its side. A Duo set up before 0.8.5 gets all of this the next time it starts. Its
+  camera works on the outer screen (since 0.8.6: preview, photos, recordings, the back camera
+  and the one above the outer screen as the front camera); unfolded, Camera's preview is black
+  (the inner screen's preview takes a compressed picture format nothing here writes yet).
+  From 0.6.6 to 0.8.1 its Home Screen's icons and pages, the Lock Screen's swipe and iOS's own
+  questions ("Allow … to use your location?") took no touch, while apps and widgets did: with
+  no hinge to read, iOS took neither screen for the one in use and kept a window of its own
+  over the outer one. Fixed in 0.8.2 by telling iOS the phone is closed, and since 0.8.5 by
+  the hinge itself.
+- An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
+  Wi-Fi only. Sileo and tweaks are for the iPhone 14.
+- An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
+  plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
+  text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
+  asks you before an agent's action that looks risky (since 0.8) by the words on the control and
+  by what the agent says of it: a control without a label, or with an unusual one, is not
+  recognized. Tried on an iPhone 14, an iPad Air and an iPhone Duo (0.8.1): a watch was not.
+  Text on the screen is read by macOS's text recognition: Chinese, Japanese and English read
+  well, also mixed in one line (since 0.7.1); a line that mixes Korean with another script, and
+  single letters such as keyboard keys, are often misread.
+- While iOS asks a question of its own ("Allow “Maps” to use your location?"), the Home button
+  and the swipe up from the bottom edge do nothing until it is answered, on an iPhone and an iPad alike
+  (not compared with a real device): tap one of its buttons. (Until 0.8.2 this was listed as an iPad taking no input while Maps is
+  in front: it was Maps's location question, which the taps had missed.)
+- Fixed in 0.8.9, by report: on a Mac with an M1, M1 Pro or M1 Max, iOS started (its sounds
+  played) and the window stayed black, from 0.3 to 0.8.8 (#6). iOS's GPU memory was put at
+  GPU addresses that Macs with the M6 accept and those with an M1 refuse, so nothing it drew
+  was carried out. Carryseed now asks the Mac's Metal as it starts and uses a range both
+  accept where the first is refused. That range was checked on an M6 (forced with
+  `CARRYSEED_GPU_LOW_ADDRESSES=1`) and, in 0.6 builds, by three people on M1 Macs; 0.8.9
+  itself was not run on an M1 before release. The M2 to M5 were not measured: they keep the
+  range they had unless their Metal refuses it too.
+- Fixed in 0.8.8: the iPads had no camera from 0.6.11 to 0.8.7 (Camera opened with a black
+  preview). From 0.6.7 to 0.6.10 opening Camera on the iPad mini sent it back to the Lock
+  Screen: the capture service's OpenGL ES shaders reach the Mac as libraries its Metal
+  compiler crashes on (macOS 27.2: their bitcode names no `air.version`), and every compile
+  in flight failed with it, iOS's display server's too. 0.6.11 took the camera off the iPads
+  for that; since 0.8.6 such a library is refused before the Mac's compiler sees it, and
+  0.8.8 gives the iPads their camera back. The capture service still stops once while an
+  iPad starts and is started again by iOS before Camera can be opened. Seen once and not again: in
+  the session right after an iPad mini's first start, the preview went black after a switch to
+  the front camera (photos and recordings still saved); restarting the iPad cleared it.
+- The iPhone 18 Pro (since 0.6.10) and iPhone Duo need a Mac whose processor has the
+  instructions their iOS is built with (the CSSC and PAuth_LR extensions); on other Macs New
+  Device shows them as unavailable. Their cameras work since 0.8.6 (this generation's iOS has
+  Apple's capture plug-in inside its shared cache, which was loaded in place of Carryseed's;
+  one set up before gets the camera the next time it starts). They have no Sileo: Sileo opens on the iPhone
+  18 Pro, but loading a tweak there is not verified. On these models the search service crashes
+  repeatedly during the first start (not on later ones), which does not get in the way.
+- Since 0.8.3 the iPhone 14 Plus and iPhone 18 Pro Max (both added in 0.6.10) are no longer
+  offered in New Device, to keep the list to models that are tried before each release: iPhone
+  14, iPhone 18 Pro, iPhone Duo, iPad mini, iPad Air and Apple Watch Series 9. A device of
+  either model that you already have keeps starting, as it is: fixes are no longer tried on it
+  (on the iPhone 18 Pro Max the GPS service crashes about fifteen times at each start and then
+  stays down).
 - Before 0.6.9 a non-English keyboard froze after a few letters (Russian at the third) until iOS
   was restarted, and a system app deleted from the Home Screen (TV, for one) came back at the next
   start. Both are fixed in 0.6.9, with other fixes taken from upstream iDroid. On its first start

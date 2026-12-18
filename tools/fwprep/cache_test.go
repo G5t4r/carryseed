@@ -602,6 +602,7 @@ func TestIOSCachePatches(t *testing.T) {
 	}{
 		{"phone", "24B156-iPhone14,7/24B156__iPhone14,7", phoneCacheUUID, codePatches},
 		{"pad", "ipad/24B156__iPad14,1_2", padCacheUUID, padCodePatches},
+		{"air", "ipadair/cache/24B156__iPad16,8_9_10_11", airCacheUUID, airCodePatches},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(root, tc.path)
@@ -690,6 +691,7 @@ func TestIOSPatchTargets(t *testing.T) {
 	}{
 		{phoneCacheUUID, 0x902434B4, 0x9136C294, 0xD0204448, 0xD020DD28, 0xF9476D00},
 		{padCacheUUID, 0x902432D4, 0x91264294, 0xB02043C8, 0xB020DCA8, 0xF9460D00},
+		{airCacheUUID, 0x90243214, 0x91184294, 0xB0204408, 0xB020DCE8, 0xF943C900},
 	} {
 		dir := t.TempDir()
 		main := filepath.Join(dir, arm64eCache)

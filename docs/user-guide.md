@@ -32,9 +32,27 @@ yet. Select one to see it on the right, with **Start** (or **Show Window** and
 **Show in Finder** and **Move to Trash**. Each device runs in a window of its
 own that shows only its screen.
 
-**File > New Device** (Command-N), or **New Device** under the list, adds an
-iPhone, iPhone Duo, iPad or Apple Watch; each says what its first start
-downloads. To get a second iPhone without downloading iOS again, select your
+**File > New Device** (Command-N), or **New Device** under the list, shows the
+models you can add; each says what its first start downloads:
+
+| Model | System | Notes |
+| --- | --- | --- |
+| iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
+| iPhone 18 Pro | iOS 27.2.1 | Needs a newer Mac (see below). 1206×2622. Camera. No Sileo. |
+| iPhone Duo | iOS 27.2.1 | Needs a newer Mac. Folds and unfolds (see below). Camera on the outer screen. |
+| iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
+| iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
+| Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
+
+**Which models your Mac can run.** The iPhone 18 Pro and
+iPhone Duo are built with processor instructions that older Apple silicon chips
+do not have, and Carryseed runs iOS's code directly on the Mac's processor. On
+a Mac without them these models are dimmed in New Device with "Needs a newer
+Mac", and a device of such a model copied from another Mac does not start.
+Carryseed asks the Mac itself, so there is no list of chips to keep up with.
+The other models run on every Apple silicon Mac.
+
+To get a second iPhone without downloading iOS again, select your
 iPhone, stop it, then click **Duplicate**. Each device has its own apps, files
 and settings, and they run side by side.
 
@@ -66,17 +84,28 @@ Button** to wake it.
 
 Choose **iPhone Duo** in New Device for Apple's foldable iPhone with iOS 27.2.1
 (24B91034, its own build). Its first start downloads about 12 GB from Apple and
-needs about 36 GB of disk. It is used folded: its outer screen (1398×2034) shows
-iOS and takes touches, as on an iPhone. The inner screen and folding are not
-there yet, and it has no camera.
+needs about 36 GB of disk. It starts folded, on its outer screen (1398×2034).
+Choose **Device > Unfold** (⌥⌘F), or click the fold button at the top of its
+window, to open it flat: iOS moves to the inner screen (2853×2007) with its
+wide layouts, and the window opens with it, about the crease. **Fold** shuts it
+again. To hold it part of the way, click **Hinge** beside the fold button and
+drag the slider from shut to flat (it holds at shut, half open and flat), or
+choose **Device > Hinge**: the window shows the phone as far open as its hinge
+is, and clicks land where the picture shows them. Part open, iOS chooses the
+screen: shut from flat it stays on the inner one down to about 30 degrees, and
+opened slowly from shut it stays on the outer one, with the phone's other half
+showing beside it, to about 150. The device remembers how you left it. Its camera works folded, on the outer screen;
+unfolded, Camera shows a black preview for now.
 
 ### iPad
 
-Choose **iPad** in New Device for an iPad mini (6th generation) with iPadOS
-27.2.1. Its first start downloads about 10 GB from Apple and needs about 35 GB
-of disk. Its window (1488×2266) turns with **Device > Rotate Left** and
-**Rotate Right**, and iPadOS lays out apps for landscape. Sileo and its
-packages are for the iPhone only.
+Choose **iPad mini** (6th generation) or **iPad Air** (11-inch, M4) in New
+Device for an iPad with iPadOS 27.2.1. The first start downloads about 10 GB
+(mini) or 11 GB (Air) from Apple and needs about 35 to 40 GB of disk. The
+window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
+**Rotate Right**, and iPadOS lays out apps for landscape. The iPads have no
+camera for now: the Camera app opens with a black preview. Sileo and its
+packages are for the iPhone 14.
 
 ## Use it
 
@@ -130,8 +159,8 @@ apps that use the heading follow the slider as you move it.
 ## Camera
 
 Choose **Settings > Device > Camera** in Carryseed. Both iOS lenses share one
-1280 × 720 source for preview and photos. Videos cannot be recorded yet (they are
-saved empty).
+1280 × 720 source for preview, photos and recordings. The iPhone 14, iPhone 18 Pro,
+iPhone Duo (folded) and the iPads have a camera.
 
 - **This Mac's Camera** uses the default camera while iOS has a stream open.
   Allow access when macOS asks. You can change this later in System Settings >
@@ -163,6 +192,13 @@ Sileo package manager and the rootless Procursus packages, with **Tweaks** loadi
 install into SpringBoard and every app; **RootHide** installs RootHide's, with tweaks only in the
 apps you pick with **Choose Apps…**. One kind at a time: to change, remove the packages first. Each
 asks before it turns on, and a change applies when iOS restarts. How to set them up and use them is in [Packages and tweaks](packages.md).
+
+## Let an AI operate it
+
+A program you run on the Mac, such as Claude Code, can look at a device's screen and operate
+it for you. Turn it on in **Settings > Agents**, run `carryseed skill install` to teach your
+agent the `carryseed` command (or connect it to `carryseed mcp`), and ask: see
+[Agents](agents.md).
 
 ## Stop, restart, start over
 

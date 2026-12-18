@@ -9,16 +9,27 @@ mkdir -p "$output_dir"
 module_cache=$(mktemp -d "$source_dir/.module-cache.XXXXXXXX")
 trap 'rm -rf "$module_cache"' EXIT
 swiftc -O -target arm64-apple-macos27 -framework AVFoundation -module-cache-path "$module_cache" \
-    "$source_dir/Devices.swift" "$source_dir/HomeWindow.swift" \
+    "$source_dir/Models.swift" "$source_dir/Devices.swift" "$source_dir/HomeWindow.swift" \
     "$source_dir/GuestVM.swift" "$source_dir/MapPicker.swift" "$source_dir/MotionSensors.swift" "$source_dir/SeedView.swift" \
-    "$source_dir/CameraLink.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"
+    "$source_dir/CameraLink.swift" "$source_dir/ControlService.swift" "$source_dir/main.swift" -o "$output_dir/mac-panel"
 
 # The same binary as an application bundle, so that macOS gives it a name, a Dock icon
 # and an identity that accessibility tools can address: open build/mac-panel/Carryseed.app
 app="$output_dir/Carryseed.app/Contents"
 mkdir -p "$app/MacOS"
 cp "$output_dir/mac-panel" "$app/MacOS/mac-panel"
+# The `carryseed` command, through which agents reach the app's device control service.
+swiftc -O -target arm64-apple-macos27 -module-cache-path "$module_cache" \
+    "$source_dir/cli/main.swift" -o "$app/MacOS/carryseed"
 cp "$source_dir/Info.plist" "$app/Info.plist"
+# The model table (tools/fwprep/devices.json: fwprep embeds it and the VM's image has it too),
+# which the binary just built must be able to read (Models.swift).
+mkdir -p "$app/Resources"
+cp "$repo_dir/tools/fwprep/devices.json" "$app/Resources/devices.json"
+# The skill for coding agents, which `carryseed skill` prints and installs.
+mkdir -p "$app/Resources/skills/carryseed"
+cp "$repo_dir/skills/carryseed/SKILL.md" "$app/Resources/skills/carryseed/SKILL.md"
+"$output_dir/mac-panel" --check-models "$app/Resources/devices.json" >/dev/null
 # The icon, from icon.svg.
 icon="$app/Resources/Carryseed.icns"
 if [ ! -s "$icon" ] || [ "$source_dir/icon.svg" -nt "$icon" ] || [ "$source_dir/render-icon.swift" -nt "$icon" ]; then

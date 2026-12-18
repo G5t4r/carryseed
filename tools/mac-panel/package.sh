@@ -25,6 +25,8 @@ GPU_SIGN_IDENTITY="$identity" "$source_dir/build.sh"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 zip="$output_dir/Carryseed-$version-macos.zip"
 
+# The `carryseed` command first: a program of its own inside the bundle, with no entitlements.
+codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/carryseed"
 codesign --force --options runtime --entitlements "$source_dir/Carryseed.entitlements" --timestamp --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
 

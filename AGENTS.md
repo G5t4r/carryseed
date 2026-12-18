@@ -67,11 +67,13 @@ emulation:
 | `gpu/` | Hardware rendering: `gpu-host`, patches to `reims-vgpu`/`metal2vulkan`, iOS Metal bundle compat stubs, device records, GPU tests & perf scripts |
 | `guest/` | iDroid code running inside iOS (arm64e, iOS SDK): speaker audio and haptics plugin (`guest/audio/`), IPv4 DNS bridge (`guest/dns/`), IPA installer daemon (`guest/installer/`) |
 | `tools/fwprep/` | Firmware preparation tool (Go + cgo LZFSE), built for both Android and host |
+| `tools/mac-panel/` | The Mac app (Swift, `build.sh`): windows, VM, devices, and the device control service for agents (`ControlService.swift`) with its `carryseed` command and MCP server (`cli/`) |
 | `tools/` | `panel.py` (panel/audio client), `display-relay.c`, `gen_logo.py`, `gen_*_names.py` |
 | `fw/` | Firmware analysis (`isa_census.py`) |
 | `scripts/` | Build, deploy, boot, test, and symbolication scripts (`device.sh` defines `IDROID_TARGET`) |
-| `tests/` | `tests/guest/` (arm64e iOS self-checking tests), `tests/abi/` (programs run on both XNU and ikernel, whose records must agree) and `tests/host/` (ikernel unit tests on device) |
+| `tests/` | `tests/guest/` (arm64e iOS self-checking tests), `tests/abi/` (programs run on both XNU and ikernel, whose records must agree), `tests/host/` (ikernel unit tests on device) and `tests/agent/` (how often a coding agent with the skill gets tasks done on a device; run by hand) |
 | `docs/` | Developer documentation (`architecture.md`, `building.md`, `development.md`, `gpu/`) |
+| `skills/` | Skills for users' coding agents: `carryseed/SKILL.md` teaches one to operate a device with the `carryseed` command; the Mac app carries it (`carryseed skill install`) and the site serves it at `/skills/carryseed/SKILL.md` |
 | `site/` | Project website ([carryseed.com](https://carryseed.com/)), Docusaurus: home page, blog, and the docs built from `docs/` (`site/README.md`) |
 | `spikes/` | Host capability probes (`p0probe.c`) |
 | `work/`, `build/` | Git-ignored working files (firmware, rootfs, `work/src/` reference repos) and build outputs |

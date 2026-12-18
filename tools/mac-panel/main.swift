@@ -694,6 +694,81 @@ private final class Banner: NSView {
     }
 }
 
+// What an agent is doing on the device (ControlService), over the top of the screen while it
+// works, with the button that stops agents; while they are stopped it stays, and lets them go on.
+private final class AgentBar: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private let button = NSButton(title: "Stop", target: nil, action: nil)
+    private var hide: DispatchWorkItem?
+    private var stopped = false
+    var toggle: (() -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.94).cgColor
+        layer?.cornerRadius = 10
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
+        layer?.borderWidth = 1
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.target = self
+        button.action = #selector(pressed)
+        let row = NSStackView(views: [label, button])
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+        ])
+        setAccessibilityLabel("Agent")
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func pressed() { toggle?() }
+
+    func show(_ text: String) {
+        guard !stopped else { return }
+        label.stringValue = "Agent: " + text
+        button.title = "Stop"
+        isHidden = false
+        hide?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.isHidden = true
+        }
+        hide = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
+    }
+
+    func setStopped(_ value: Bool) {
+        stopped = value
+        hide?.cancel()
+        label.stringValue = "Agents are stopped"
+        button.title = "Resume"
+        layer?.borderColor = (value ? NSColor.systemOrange : NSColor.white.withAlphaComponent(0.35)).cgColor
+        layer?.borderWidth = value ? 1.5 : 1
+        isHidden = !value
+    }
+
+    // Only the button takes clicks: the rest of the bar lets them through to the screen.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, let inside = superview.map({ convert(point, from: $0) }) else { return nil }
+        let frame = button.convert(button.bounds, to: self)
+        return frame.contains(inside) ? button : nil
+    }
+}
+
 private final class SetupView: NSView {
     private struct Status: Decodable {
         let stage: String
@@ -833,12 +908,15 @@ private final class SetupView: NSView {
         state = newState
         if newState != .ready { seed.plant() }  // Start iOS: the seed sprouts
         content?.removeFromSuperview()
-        let watch = vm.device.model == .watch
+        let watch = vm.device.model.family == .watch
         let stack = column(watch ? [] : [seed], spacing: watch ? 10 : 16)
         content = stack
         addSubview(stack)
         let preferred = stack.widthAnchor.constraint(equalTo: widthAnchor, constant: -40)
-        preferred.priority = .defaultHigh
+        // Below what keeps a window its size (windowSizeStayPut): a window made wider than
+        // the column's most while this page shows (an iPhone Duo starting unfolded) is not
+        // pulled back to it.
+        preferred.priority = .defaultLow
         let place = !watch && newState != .ready && headerTop != nil
             ? stack.topAnchor.constraint(equalTo: topAnchor, constant: headerTop!)
             : stack.centerYAnchor.constraint(equalTo: centerYAnchor)
@@ -869,11 +947,15 @@ private final class SetupView: NSView {
             switch newState {
             case .ready:
                 add(label(vm.device.model.subtitle, size: 14, weight: .semibold))
+                if let reason = vm.device.model.unavailable {
+                    add(label(reason, size: 12, color: .secondaryLabelColor))
+                    return
+                }
                 let button = NSButton(title: "Start watchOS", target: self, action: #selector(pressedStart))
                 button.keyEquivalent = "\r"
                 stack.addArrangedSubview(button)
                 if !vm.device.installed {
-                    add(label("The first start downloads about 5 GB from Apple.", size: 12, color: .secondaryLabelColor))
+                    add(label("The first start downloads about \(vm.device.model.download.downloadGB) GB from Apple.", size: 12, color: .secondaryLabelColor))
                 }
             case .starting, .stopping:
                 stack.addArrangedSubview(spinner())
@@ -907,6 +989,17 @@ private final class SetupView: NSView {
 
         switch newState {
         case .ready:
+            // A model this Mac cannot run (Models.swift): why, in place of the Start button.
+            if let reason = vm.device.model.unavailable {
+                let heading = NSStackView(views: [
+                    symbol("exclamationmark.triangle.fill", size: 15, color: .systemOrange),
+                    label("Not available on this Mac", size: 15, weight: .semibold),
+                ])
+                heading.spacing = 8
+                stack.addArrangedSubview(heading)
+                add(label(reason, size: 12, color: .secondaryLabelColor))
+                return
+            }
             let button = NSButton(title: "Start \(os)", target: self, action: #selector(pressedStart))
             button.bezelStyle = .push
             button.controlSize = .extraLarge
@@ -978,7 +1071,7 @@ private final class SetupView: NSView {
                 ]))
                 return
             }
-            add(label("The first start downloads about 11 GB and takes a while. Later starts take seconds.",
+            add(label("The first start downloads about \(vm.device.model.download.downloadGB) GB and takes a while. Later starts take seconds.",
                       size: 12, color: .secondaryLabelColor))
         }
     }
@@ -999,6 +1092,76 @@ private final class SetupView: NSView {
         view.symbolConfiguration = .init(pointSize: size, weight: .regular)
         view.contentTintColor = color
         return view
+    }
+}
+
+// An iPhone Duo's hinge under the toolbar's button: a slider from shut to flat, which holds
+// at its three stops, and a button for each of them. `changed` is told the angle, and whether
+// to sweep there (a button) or be there (the slider, whose steps are the sweep).
+private final class HingeControl: NSViewController {
+    var changed: ((Float, Bool) -> Void)?
+    private let slider = NSSlider(value: 0, minValue: 0, maxValue: 180, target: nil, action: nil)
+    private let label = NSTextField(labelWithString: "")
+    private var degrees: Float
+    private static let stops: [(title: String, degrees: Float)] = [("Shut", 0), ("Half Open", DeviceController.hingeHalf), ("Flat", 180)]
+
+    init(degrees: Float) {
+        self.degrees = degrees
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() {
+        slider.numberOfTickMarks = 3
+        slider.target = self
+        slider.action = #selector(slid(_:))
+        slider.isContinuous = true
+        slider.setAccessibilityLabel("Hinge angle")
+        slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        label.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        let buttons = NSStackView(views: Self.stops.enumerated().map { index, stop in
+            let button = NSButton(title: stop.title, target: self, action: #selector(chose(_:)))
+            button.tag = index
+            button.controlSize = .small
+            button.bezelStyle = .rounded
+            return button
+        })
+        buttons.distribution = .fillEqually
+        let stack = NSStackView(views: [slider, label, buttons])
+        stack.orientation = .vertical
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        buttons.widthAnchor.constraint(equalTo: slider.widthAnchor).isActive = true
+        view = stack
+        show(degrees)
+    }
+
+    /// Where the hinge is, or is going.
+    func show(_ degrees: Float) {
+        self.degrees = degrees
+        slider.floatValue = degrees
+        let stop = Self.stops.first { $0.degrees == degrees }?.title
+        label.stringValue = "\(Int(degrees))°" + (stop.map { " · " + $0 } ?? "")
+    }
+
+    @objc private func slid(_ sender: NSSlider) {
+        // The stops hold the knob a little: an angle within 6 degrees of one is that stop.
+        var to = sender.floatValue.rounded()
+        if let stop = Self.stops.first(where: { abs($0.degrees - to) <= 6 }) { to = stop.degrees }
+        // Nothing rests between shut and 30 degrees (DeviceController.setHinge).
+        if to < 30 { to = to < 15 ? 0 : 30 }
+        guard to != degrees else { return }
+        show(to)
+        changed?(to, false)
+    }
+
+    @objc private func chose(_ sender: NSButton) {
+        let to = Self.stops[sender.tag].degrees
+        show(to)
+        changed?(to, true)
     }
 }
 
@@ -1031,6 +1194,62 @@ private final class PanelView: NSView {
     }
     var displaySize: CGSize { turn == 0 ? panelSize : CGSize(width: panelSize.height, height: panelSize.width) }
 
+    // An iPhone Duo's inner screen, drawn as the open phone is seen: two leaves about the
+    // crease down its middle, each turned toward the eye by the fold. `spread` is how far it
+    // is open, from 0 (each leaf turned a sixth of a turn, the two together as wide as the
+    // outer screen) to 1 (flat); nil is a picture that does not fold (every other screen).
+    var spread: CGFloat? {
+        didSet { if spread != oldValue { needsLayout = true } }
+    }
+    private static let foldMost = CGFloat.pi / 3
+    private static let foldEye: CGFloat = 5  // the eye's distance, in leaf widths
+    private var fold: CGFloat { (1 - min(max(spread ?? 1, 0), 1)) * Self.foldMost }
+    // An iPhone Duo's outer screen with the phone part open: its other half, the back to the
+    // eye, swung out from behind the screen about the screen's left edge. `swing` is how
+    // much of it shows, in widths of the screen: none up to a right angle (it is behind the
+    // screen), and toward the whole of it as the phone opens flat.
+    var swing: CGFloat = 0 {
+        didSet { if swing != oldValue { needsLayout = true } }
+    }
+    private let backLeaf = CAGradientLayer()
+    /// The picture's shape in the window: a folded one is as much narrower as its leaves turn,
+    /// and an outer screen as much wider as the other half shows beside it.
+    var shapeSize: CGSize {
+        let size = displaySize
+        return CGSize(width: size.width * (spread == nil ? 1 + swing : cos(fold)), height: size.height)
+    }
+    private var pictureRect: CGRect { AVMakeRect(aspectRatio: shapeSize, insideRect: bounds) }
+
+    // A point of the picture (0...1, from its top left) where the window shows it, as a share
+    // of the picture's rect, and back (nil: beside a leaf). A leaf point u from the crease
+    // (in leaf widths) and v above the middle lies at depth u sin(fold) toward the eye, which
+    // sees it larger by m = eye / (eye - depth); the whole is drawn smaller by the far
+    // edge's m, so that edge is the rect's height.
+    private func folded(_ p: CGPoint) -> CGPoint {
+        let a = fold
+        guard spread != nil else { return CGPoint(x: (swing + p.x) / (1 + swing), y: p.y) }
+        guard a > 0.0005 else { return p }
+        let eye = Self.foldEye, u = abs(p.x - 0.5) * 2
+        let m = eye / (eye - u * sin(a)), least = (eye - sin(a)) / eye
+        return CGPoint(x: 0.5 + (p.x < 0.5 ? -1 : 1) * u * m * least / 2, y: 0.5 + (p.y - 0.5) * m * least)
+    }
+    private func unfolded(_ p: CGPoint) -> CGPoint? {
+        let a = fold
+        guard spread != nil else {
+            // Left of the screen is the other half's back.
+            let x = p.x * (1 + swing) - swing
+            return x < 0 ? nil : CGPoint(x: x, y: p.y)
+        }
+        guard a > 0.0005 else { return p }
+        let eye = Self.foldEye, least = (eye - sin(a)) / eye
+        // x across the rect is u cos(fold) m least, in leaf widths, of cos(fold) each way.
+        let x = abs(p.x - 0.5) * 2 * cos(a) / least
+        let u = x * eye / (eye * cos(a) + x * sin(a))
+        let y = (p.y - 0.5) * (eye - u * sin(a)) / (eye * least)
+        guard u <= 1, abs(y) <= 0.5 else { return nil }
+        return CGPoint(x: 0.5 + (p.x < 0.5 ? -1 : 1) * u / 2, y: 0.5 + y)
+    }
+
     // A point of the window's picture (0...1, from its top left) on the panel.
     private func toPanel(_ p: CGPoint) -> CGPoint {
         switch turn {
@@ -1045,6 +1264,9 @@ private final class PanelView: NSView {
     let volume = VolumeIndicator()
     private let dropTarget = Banner("Drop to install", fillsPanel: true)
     private var clipboardInProgress = false
+    let agentBar = AgentBar()
+    /// The user touched, scrolled or typed here themself (an agent then waits its turn).
+    var userActed: (() -> Void)?
     private let watch: Bool
     private let setup: SetupView
     var dropIPAs: (([URL]) -> Bool)?
@@ -1076,7 +1298,7 @@ private final class PanelView: NSView {
     }
 
     init(link: PanelLink, vm: GuestVM) {
-        watch = vm.device.model == .watch
+        watch = vm.device.model.family == .watch
         setup = SetupView(vm: vm)
         self.vm = vm
         self.link = link
@@ -1103,11 +1325,12 @@ private final class PanelView: NSView {
             NSLayoutConstraint(item: volume, attribute: .centerY, relatedBy: .equal, toItem: self,
                                attribute: .bottom, multiplier: 0.36, constant: 0),
         ])
-        for banner in [hud, installStatus, confirmation, dropTarget] {
+        for banner in [hud, installStatus, confirmation, dropTarget, agentBar] {
             addSubview(banner)
             banner.centerXAnchor.constraint(equalTo: centerXAnchor).isActive = true
             banner.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24).isActive = true
         }
+        agentBar.topAnchor.constraint(equalTo: topAnchor, constant: 10).isActive = true
         NSLayoutConstraint.activate([
             setup.leadingAnchor.constraint(equalTo: leadingAnchor),
             setup.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1121,6 +1344,188 @@ private final class PanelView: NSView {
             dropTarget.topAnchor.constraint(equalTo: topAnchor, constant: 12),
             dropTarget.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
         ])
+    }
+
+    // What an agent does, drawn over the screen for the person watching (the agent's pictures
+    // come from the panel link and do not have it): a ring where it touches, a line where it
+    // swipes, and the bar that names the action.
+    func showAgent(_ mark: ControlMark) {
+        agentBar.show(mark.text)
+        guard let from = mark.from, panelSize != .zero, let layer else { return }
+        let rect = pictureRect
+        func place(_ point: CGPoint) -> CGPoint {
+            let p = folded(point)
+            return CGPoint(x: rect.minX + p.x * rect.width, y: rect.maxY - p.y * rect.height)
+        }
+        let a = place(from)
+        if let to = mark.to {
+            showAgentSwipe(from: a, to: place(to), on: layer)
+            return
+        }
+        // A tap: a ring that spreads a little and fades.
+        let ring = agentRing(radius: 15, width: 3.5)
+        ring.position = a
+        layer.addSublayer(ring)
+        let start = ring.convertTime(CACurrentMediaTime(), from: nil)
+        let spread = CABasicAnimation(keyPath: "transform.scale")
+        spread.fromValue = 0.6
+        spread.toValue = 1.25
+        spread.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1, 1, 0]
+        fade.keyTimes = [0, 0.5, 1]
+        let both = CAAnimationGroup()
+        both.animations = [spread, fade]
+        both.beginTime = start
+        both.duration = 1.1
+        both.fillMode = .both
+        both.isRemovedOnCompletion = false
+        ring.add(both, forKey: "tap")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { ring.removeFromSuperlayer() }
+    }
+
+    // The colors of an agent's marks, from where a swipe came from to where the finger is:
+    // rose, violet, blue, green, and white at the finger. (Colors of our own choosing.)
+    private static let agentColors: [NSColor] = [
+        NSColor(srgbRed: 1.00, green: 0.22, blue: 0.37, alpha: 1),
+        NSColor(srgbRed: 0.66, green: 0.33, blue: 0.97, alpha: 1),
+        NSColor(srgbRed: 0.23, green: 0.51, blue: 0.96, alpha: 1),
+        NSColor(srgbRed: 0.20, green: 0.83, blue: 0.60, alpha: 1),
+    ]
+
+    // A ring in those colors, going around; its center is the layer's position.
+    private func agentRing(radius: CGFloat, width: CGFloat) -> CALayer {
+        let side = (radius + width) * 2
+        let ring = CAGradientLayer()
+        ring.type = .conic
+        ring.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        ring.startPoint = CGPoint(x: 0.5, y: 0.5)
+        ring.endPoint = CGPoint(x: 0.5, y: 0)
+        let colors = Self.agentColors.reversed() + [Self.agentColors.last!]
+        ring.colors = colors.map(\.cgColor)
+        let mask = CAShapeLayer()
+        mask.path = CGPath(ellipseIn: CGRect(x: width, y: width, width: radius * 2, height: radius * 2), transform: nil)
+        mask.fillColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        mask.strokeColor = NSColor.white.cgColor
+        mask.lineWidth = width
+        ring.mask = mask
+        // (A thin dark edge, so that the ring shows on a white page too.)
+        ring.shadowColor = NSColor.black.cgColor
+        ring.shadowOpacity = 0.35
+        ring.shadowRadius = 1.5
+        ring.shadowOffset = .zero
+        return ring
+    }
+
+    // A swipe, shown as a comet that flies from where the finger went down to where it
+    // lifted: a white dot with a tail that narrows behind it and changes color along its
+    // length, so which way it went is seen at a glance. It lands as a ring that spreads.
+    private func showAgentSwipe(from a: CGPoint, to b: CGPoint, on layer: CALayer) {
+        let flight = 0.5, landing = 0.45
+        let box = CALayer()
+        box.frame = layer.bounds
+        layer.addSublayer(box)
+        let start = box.convertTime(CACurrentMediaTime(), from: nil)
+        let ease = CAMediaTimingFunction(name: .easeOut)
+        let distance = hypot(b.x - a.x, b.y - a.y)
+        let length = min(max(distance * 0.5, 36), 240)
+        let line = CGMutablePath()
+        line.move(to: a)
+        line.addLine(to: b)
+
+        // Where it began: a small ring that stays until the comet has landed.
+        let origin = agentRing(radius: 8, width: 2)
+        origin.position = a
+        origin.opacity = 0
+        box.addSublayer(origin)
+        let originFade = CAKeyframeAnimation(keyPath: "opacity")
+        originFade.values = [0.9, 0.9, 0]
+        originFade.keyTimes = [0, NSNumber(value: flight / (flight + landing)), 1]
+        originFade.beginTime = start
+        originFade.duration = flight + landing
+        originFade.fillMode = .backwards
+        origin.add(originFade, forKey: "fade")
+
+        // The comet: `arm` is at the finger and turned the way it goes; the tail is behind it.
+        let arm = CALayer()
+        arm.position = b
+        arm.setAffineTransform(CGAffineTransform(rotationAngle: atan2(b.y - a.y, b.x - a.x)))
+        arm.opacity = 0
+        box.addSublayer(arm)
+        let thickness: CGFloat = 15
+        let tail = CAGradientLayer()
+        tail.anchorPoint = CGPoint(x: 1, y: 0.5)
+        tail.bounds = CGRect(x: 0, y: 0, width: length, height: thickness)
+        tail.position = .zero
+        tail.startPoint = CGPoint(x: 0, y: 0.5)
+        tail.endPoint = CGPoint(x: 1, y: 0.5)
+        tail.colors = [Self.agentColors[0].withAlphaComponent(0).cgColor, Self.agentColors[0].cgColor,
+                       Self.agentColors[1].cgColor, Self.agentColors[2].cgColor,
+                       Self.agentColors[3].cgColor, NSColor.white.cgColor]
+        tail.locations = [0, 0.2, 0.42, 0.66, 0.88, 1]
+        let taper = CGMutablePath()
+        taper.move(to: CGPoint(x: 0, y: thickness / 2))
+        taper.addLine(to: CGPoint(x: length, y: 0))
+        taper.addLine(to: CGPoint(x: length, y: thickness))
+        taper.closeSubpath()
+        let mask = CAShapeLayer()
+        mask.path = taper
+        tail.mask = mask
+        arm.addSublayer(tail)
+        let head = CAShapeLayer()
+        head.path = CGPath(ellipseIn: CGRect(x: -8, y: -8, width: 16, height: 16), transform: nil)
+        head.fillColor = NSColor.white.cgColor
+        head.strokeColor = NSColor.black.withAlphaComponent(0.3).cgColor
+        head.lineWidth = 1
+        head.shadowColor = Self.agentColors[3].cgColor
+        head.shadowRadius = 5
+        head.shadowOpacity = 0.9
+        head.shadowOffset = .zero
+        arm.addSublayer(head)
+
+        let fly = CAKeyframeAnimation(keyPath: "position")
+        fly.path = line
+        fly.beginTime = start
+        fly.duration = flight
+        fly.timingFunction = ease
+        fly.fillMode = .backwards
+        arm.add(fly, forKey: "fly")
+        let shown = CABasicAnimation(keyPath: "opacity")
+        shown.fromValue = 1
+        shown.toValue = 1
+        shown.beginTime = start
+        shown.duration = flight
+        shown.fillMode = .backwards
+        arm.add(shown, forKey: "shown")
+        // The tail grows out of the dot as it sets off and is drawn in as it arrives.
+        let stretch = CAKeyframeAnimation(keyPath: "transform.scale.x")
+        stretch.values = [0.05, 1, 1, 0.05]
+        stretch.keyTimes = [0, 0.15, 0.55, 1]
+        stretch.beginTime = start
+        stretch.duration = flight
+        stretch.fillMode = .both
+        stretch.isRemovedOnCompletion = false
+        tail.add(stretch, forKey: "stretch")
+
+        // The landing.
+        let ring = agentRing(radius: 9, width: 3)
+        ring.position = b
+        ring.opacity = 0
+        box.addSublayer(ring)
+        let spread = CABasicAnimation(keyPath: "transform.scale")
+        spread.fromValue = 1
+        spread.toValue = 2.4
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        let land = CAAnimationGroup()
+        land.animations = [spread, fade]
+        land.beginTime = start + flight
+        land.duration = landing
+        land.timingFunction = ease
+        ring.add(land, forKey: "land")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + flight + landing + 0.1) { box.removeFromSuperlayer() }
     }
 
     func showSetup(_ visible: Bool) {
@@ -1137,7 +1542,14 @@ private final class PanelView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let rect = panelSize == .zero ? bounds : AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
+        let shape = panelSize == .zero ? bounds : pictureRect
+        // The screen: the shape's right, beside what shows of the other half.
+        var rect = shape
+        if spread == nil, swing > 0 {
+            rect.size.width = shape.width / (1 + swing)
+            rect.origin.x = shape.maxX - rect.width
+        }
+        layoutBack(in: CGRect(x: shape.minX, y: shape.minY, width: shape.width - rect.width, height: shape.height))
         // The panel's picture upright in its own bounds, turned about the rect's center.
         screenLayer.setAffineTransform(.identity)
         screenLayer.bounds = CGRect(origin: .zero, size: turn == 0 ? rect.size : CGSize(width: rect.height, height: rect.width))
@@ -1145,7 +1557,124 @@ private final class PanelView: NSView {
         screenLayer.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(turn) * .pi / 2))
         screenLayer.cornerRadius = min(rect.width, rect.height) * 0.12
         placeHostLayer()
+        layoutLeaves(in: rect)
         CATransaction.commit()
+    }
+
+    // The other half's back beside an outer screen: a dark leaf, lighter as it turns to face
+    // the eye, its outer corners round as the phone's are.
+    private func layoutBack(in rect: CGRect) {
+        guard spread == nil, rect.width > 0.5 else {
+            backLeaf.isHidden = true
+            return
+        }
+        if backLeaf.superlayer == nil {
+            backLeaf.startPoint = CGPoint(x: 1, y: 0.5)
+            backLeaf.endPoint = CGPoint(x: 0, y: 0.5)
+            backLeaf.cornerCurve = .continuous
+            backLeaf.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+            layer?.insertSublayer(backLeaf, below: screenLayer)
+        }
+        backLeaf.isHidden = false
+        backLeaf.frame = rect
+        backLeaf.cornerRadius = min(rect.width, min(rect.width / max(swing, 0.01), rect.height) * 0.12)
+        let facing = min(max(swing, 0), 1)
+        backLeaf.colors = [CGColor(gray: 0.05 + 0.07 * facing, alpha: 1), CGColor(gray: 0.12 + 0.14 * facing, alpha: 1)]
+    }
+
+    // A folded picture's two leaves, in place of the screen's one layer: each clips its half
+    // of a picture of its own (the panel's image and gpu-host's layer, as the screen's has
+    // them) and turns about the crease, and a shade over it deepens toward the crease as it
+    // turns.
+    private final class Leaf {
+        let clip = CALayer()
+        let picture = CALayer()
+        let shade = CAGradientLayer()
+        var host: CALayer?
+        init(left: Bool) {
+            clip.masksToBounds = true
+            clip.cornerCurve = .continuous
+            clip.anchorPoint = CGPoint(x: left ? 1 : 0, y: 0.5)
+            clip.maskedCorners = left ? [.layerMinXMinYCorner, .layerMinXMaxYCorner] : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+            picture.contentsGravity = .resizeAspect
+            shade.startPoint = CGPoint(x: left ? 1 : 0, y: 0.5)
+            shade.endPoint = CGPoint(x: left ? 0 : 1, y: 0.5)
+            clip.addSublayer(picture)
+            clip.addSublayer(shade)
+        }
+    }
+    private let book = CALayer()
+    private var leaves: [Leaf] = []
+
+    private func layoutLeaves(in rect: CGRect) {
+        guard spread != nil, panelSize != .zero, rect.width > 0 else {
+            if !leaves.isEmpty {
+                leaves = []
+                book.removeFromSuperlayer()
+                book.sublayers = nil
+                screenLayer.isHidden = false
+            }
+            return
+        }
+        if leaves.isEmpty {
+            leaves = [Leaf(left: true), Leaf(left: false)]
+            for leaf in leaves {
+                leaf.picture.contents = screenLayer.contents
+                book.addSublayer(leaf.clip)
+            }
+            layer?.insertSublayer(book, above: screenLayer)
+            screenLayer.isHidden = true
+            hostLeaves()
+        }
+        let a = fold
+        // The leaves as they are drawn: smaller by the far edge's gain, so that edge, which
+        // the eye sees largest, is the rect's height.
+        let least = (Self.foldEye - sin(a)) / Self.foldEye
+        let whole = CGSize(width: rect.height * displaySize.width / displaySize.height * least, height: rect.height * least)
+        book.frame = rect
+        var eye = CATransform3DIdentity
+        eye.m34 = -1 / (Self.foldEye * whole.width / 2)
+        book.sublayerTransform = eye
+        for (index, leaf) in leaves.enumerated() {
+            let left = index == 0
+            leaf.clip.transform = CATransform3DIdentity
+            leaf.clip.bounds = CGRect(x: 0, y: 0, width: whole.width / 2, height: whole.height)
+            leaf.clip.position = CGPoint(x: rect.width / 2, y: rect.height / 2)
+            leaf.clip.cornerRadius = min(whole.width, whole.height) * 0.12
+            leaf.clip.transform = CATransform3DMakeRotation(left ? a : -a, 0, 1, 0)
+            // The whole picture, its middle on the crease.
+            leaf.picture.setAffineTransform(.identity)
+            leaf.picture.bounds = CGRect(origin: .zero, size: turn == 0 ? whole : CGSize(width: whole.height, height: whole.width))
+            leaf.picture.position = CGPoint(x: left ? whole.width / 2 : 0, y: whole.height / 2)
+            leaf.picture.setAffineTransform(CGAffineTransform(rotationAngle: CGFloat(turn) * .pi / 2))
+            leaf.shade.frame = leaf.clip.bounds
+            // Light from the right: the left leaf turns from it, and both are dark in the crease.
+            let turned = Float(sin(a))
+            leaf.shade.colors = [CGColor(gray: 0, alpha: CGFloat(turned) * 0.5),
+                                 CGColor(gray: 0, alpha: CGFloat(turned) * (left ? 0.16 : 0.03))]
+            leaf.shade.locations = [0, 0.6]
+            placeHost(leaf.host, in: leaf.picture)
+        }
+    }
+
+    // gpu-host's layer in each leaf's picture, as the screen's layer has it.
+    private func hostLeaves() {
+        for leaf in leaves {
+            let context = hostLayer?.value(forKey: "contextId") as? UInt32
+            if leaf.host == nil || (leaf.host?.value(forKey: "contextId") as? UInt32) != context {
+                leaf.host?.removeFromSuperlayer()
+                leaf.host = nil
+                if let context, let type = NSClassFromString("CALayerHost") as? CALayer.Type {
+                    let layer = type.init()
+                    layer.setValue(context, forKey: "contextId")
+                    layer.anchorPoint = .zero
+                    leaf.picture.addSublayer(layer)
+                    leaf.host = layer
+                }
+            }
+            leaf.host?.isHidden = hostLayer?.isHidden ?? true
+            placeHost(leaf.host, in: leaf.picture)
+        }
     }
 
     // gpu-host's layer (HostDisplay), over the panel's image while it has the guest's picture.
@@ -1172,22 +1701,26 @@ private final class PanelView: NSView {
             hostLayer?.isHidden = !live
             placeHostLayer()
         }
+        hostLeaves()
         CATransaction.commit()
     }
 
-    private func placeHostLayer() {
-        guard let hostLayer, hostSize.width > 0, hostSize.height > 0 else { return }
-        // The remote layer is hostSize points (a pixel a point): scaled to the screen's rect.
-        let scale = screenLayer.bounds.width / hostSize.width
-        hostLayer.bounds = CGRect(origin: .zero, size: hostSize)
-        hostLayer.position = .zero
-        hostLayer.transform = CATransform3DMakeScale(scale, scale, 1)
+    private func placeHostLayer() { placeHost(hostLayer, in: screenLayer) }
+
+    private func placeHost(_ host: CALayer?, in picture: CALayer) {
+        guard let host, hostSize.width > 0, hostSize.height > 0 else { return }
+        // The remote layer is hostSize points (a pixel a point): scaled to the picture.
+        let scale = picture.bounds.width / hostSize.width
+        host.bounds = CGRect(origin: .zero, size: hostSize)
+        host.position = .zero
+        host.transform = CATransform3DMakeScale(scale, scale, 1)
     }
 
     func display(_ image: CGImage?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         screenLayer.contents = image
+        for leaf in leaves { leaf.picture.contents = image }
         CATransaction.commit()
     }
 
@@ -1257,6 +1790,7 @@ private final class PanelView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        userActed?()
         guard !event.isARepeat else { return }
         if event.modifierFlags.contains(.command) && Int(event.keyCode) == kVK_ANSI_V {
             pasteMacClipboard()
@@ -1418,6 +1952,7 @@ private final class PanelView: NSView {
     var pinchDrags = false
 
     override func mouseDown(with event: NSEvent) {
+        userActed?()
         // A click on a screen that is off wakes it, as the side button does.
         if wake?() == true { return }
         guard swipe == nil, let session, let point = position(event, clamp: false) else { return }
@@ -1429,6 +1964,7 @@ private final class PanelView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        userActed?()
         guard var gesture, let point = position(event, clamp: true) else { return }
         gesture.point = point
         self.gesture = sendTouch(gesture, phase: 1) ? gesture : nil
@@ -1478,6 +2014,7 @@ private final class PanelView: NSView {
     private var swipeSpread: CGFloat = 0
 
     override func scrollWheel(with event: NSEvent) {
+        userActed?()
         guard let session else { return }
         // Adapted from upstream tiann/iDroid 4d6d72d. The Crown has one axis.
         if watch {
@@ -1502,7 +2039,7 @@ private final class PanelView: NSView {
             swipe = touch
         }
         guard var touch = swipe, touch.session == session else { return }
-        let rect = AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
+        let rect = pictureRect
         guard rect.width > 0, rect.height > 0 else { return }
         // The deltas follow the Mac's scroll direction setting, so the content moves as it
         // would in a Mac app.
@@ -1547,12 +2084,21 @@ private final class PanelView: NSView {
 
     private func position(_ event: NSEvent, clamp: Bool) -> CGPoint? {
         guard panelSize.width > 0, panelSize.height > 0 else { return nil }
-        let rect = AVMakeRect(aspectRatio: displaySize, insideRect: bounds)
+        let rect = pictureRect
         guard rect.width > 0, rect.height > 0 else { return nil }
         let point = convert(event.locationInWindow, from: nil)
         if !clamp && !rect.contains(point) { return nil }
-        return CGPoint(x: min(1, max(0, (point.x - rect.minX) / rect.width)),
-                       y: min(1, max(0, (rect.maxY - point.y) / rect.height)))
+        let shown = CGPoint(x: min(1, max(0, (point.x - rect.minX) / rect.width)),
+                            y: min(1, max(0, (rect.maxY - point.y) / rect.height)))
+        // On a folded picture: the leaf's point under the pointer. Beside a leaf (above or
+        // below its near edge) is off the screen, and a touch under way stays at its edge.
+        guard let p = unfolded(shown) else {
+            guard clamp else { return nil }
+            guard spread != nil else { return CGPoint(x: 0, y: shown.y) }
+            guard let near = unfolded(CGPoint(x: shown.x, y: 0.5)) else { return nil }
+            return CGPoint(x: near.x, y: shown.y < 0.5 ? 0 : 1)
+        }
+        return p
     }
 
     private func sendTouch(_ gesture: Gesture, phase: UInt32) -> Bool {
@@ -1734,6 +2280,88 @@ private final class SettingsTabs: NSTabViewController {
         addTabViewItem(item)
     }
 
+    // Agents: programs the user runs (through the `carryseed` command and its MCP server) that
+    // look at a device's screen and act on it (ControlService.swift). For every device; off
+    // until turned on here.
+    func addAgents() {
+        let see = NSButton(checkboxWithTitle: "Let agents see devices' screens", target: self, action: #selector(toggleAgents(_:)))
+        let act = NSButton(checkboxWithTitle: "Let agents control devices", target: self, action: #selector(toggleAgents(_:)))
+        see.identifier = NSUserInterfaceItemIdentifier(ControlService.enabledKey)
+        act.identifier = NSUserInterfaceItemIdentifier(ControlService.actionsKey)
+        see.toolTip = "Programs you run on this Mac can take pictures of a running device's screen and read its text"
+        act.toolTip = "They can also tap, swipe, type, press buttons and open apps"
+        let command = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("carryseed").path ?? "carryseed"
+        let how = NSTextField(wrappingLabelWithString: "An agent connects through this command (its MCP server: add \"mcp\"):")
+        let path = NSTextField(wrappingLabelWithString: command)
+        path.isSelectable = true
+        path.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        let note = NSTextField(wrappingLabelWithString: "What is on the screen goes to the agent you run, and to the model it uses. Actions are logged in ~/Library/Logs/Carryseed/agent.log.")
+        let status = NSTextField(wrappingLabelWithString: "")
+        status.identifier = NSUserInterfaceItemIdentifier("AgentStatus")
+        for label in [how, note, status] {
+            label.textColor = .secondaryLabelColor
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        // When Carryseed asks before an agent acts, and the apps agents are kept from.
+        let ask = NSPopUpButton()
+        for (title, value) in [("Before what may pay, send or delete", "risky"), ("Never", "never")] {
+            ask.addItem(withTitle: title)
+            ask.lastItem?.representedObject = value
+        }
+        ask.selectItem(at: ["risky", "never"].firstIndex(of: ControlService.confirm) ?? 0)
+        ask.target = self
+        ask.action = #selector(changeAgentConfirm(_:))
+        let askRow = NSStackView(views: [NSTextField(labelWithString: "Ask me:"), ask])
+        askRow.spacing = 8
+        let keepLabel = NSTextField(wrappingLabelWithString: "Apps agents may not see or use (bundle identifiers, separated by spaces):")
+        let keep = NSTextField(string: ControlService.blocked.sorted().joined(separator: " "))
+        keep.placeholderString = "com.apple.Passwords com.apple.Passbook"
+        keep.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        keep.target = self
+        keep.action = #selector(changeAgentBlocked(_:))
+        keep.setAccessibilityLabel("Apps agents may not see or use")
+        let stop = NSTextField(wrappingLabelWithString: "While an agent works, the device's window shows what it does. Stop agents with the Stop button there, or Device > Stop Agents (Command-period).")
+        for label in [keepLabel, stop] {
+            label.textColor = .secondaryLabelColor
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        for view in [how, path, note, status, keepLabel, keep, stop] { view.widthAnchor.constraint(equalToConstant: 360).isActive = true }
+        let content = column([see, act, askRow, keepLabel, keep, stop, how, path, note, status], spacing: 8)
+        content.alignment = .leading
+        addTab("Agents", symbol: "wand.and.sparkles", content: content, height: 380)
+        agentControls = (see, act, status)
+        refreshAgents()
+    }
+
+    private var agentControls: (see: NSButton, act: NSButton, status: NSTextField)?
+
+    func refreshAgents() {
+        guard let agentControls else { return }
+        let defaults = UserDefaults.standard
+        let on = defaults.bool(forKey: ControlService.enabledKey)
+        agentControls.see.state = on ? .on : .off
+        agentControls.act.state = on && defaults.bool(forKey: ControlService.actionsKey) ? .on : .off
+        agentControls.act.isEnabled = on
+        agentControls.status.stringValue = on ? (ControlService.shared.status.map { "Not serving agents: \($0)" } ?? "") : ""
+    }
+
+    @objc private func changeAgentConfirm(_ sender: NSPopUpButton) {
+        UserDefaults.standard.set(sender.selectedItem?.representedObject as? String ?? "risky", forKey: ControlService.confirmKey)
+    }
+
+    @objc private func changeAgentBlocked(_ sender: NSTextField) {
+        let bundles = sender.stringValue.split(whereSeparator: { " ,;\n\t".contains($0) }).map(String.init)
+        UserDefaults.standard.set(Array(Set(bundles)).sorted(), forKey: ControlService.blockedKey)
+        sender.stringValue = ControlService.blocked.sorted().joined(separator: " ")
+    }
+
+    @objc private func toggleAgents(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue else { return }
+        UserDefaults.standard.set(sender.state == .on, forKey: key)
+        ControlService.shared.refresh()
+        refreshAgents()
+    }
+
     func addAbout() {
         let name = NSTextField(labelWithString: "Carryseed")
         name.font = .systemFont(ofSize: 22, weight: .bold)
@@ -1761,6 +2389,7 @@ private final class SettingsTabs: NSTabViewController {
 
     override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         super.tabView(tabView, didSelect: tabViewItem)
+        refreshAgents()
         guard let size = tabViewItem?.viewController?.preferredContentSize else { return }
         preferredContentSize = size
         if isViewLoaded { view.window?.setContentSize(size) }
@@ -1827,7 +2456,7 @@ private final class Settings: NSObject {
         path.isSelectable = true
         path.widthAnchor.constraint(equalToConstant: 295).isActive = true
         reset.title = "Reset \(vm.device.model.os)…"
-        if vm.device.model == .watch {
+        if vm.device.model.family == .watch {
             charging.title = "On Charger"
         }
         reset.target = self
@@ -1892,7 +2521,7 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, mapButton],
             [NSGridCell.emptyContentView, placeStatus],
         ])
-        if vm.device.model == .watch { device.cell(for: camera)?.row?.isHidden = true }
+        if !vm.device.model.supportsCamera { device.cell(for: camera)?.row?.isHidden = true }
         tabs.addTab("Device", symbol: vm.device.model.symbol, content: device, height: 446)
         mapButton.target = self
         mapButton.action = #selector(openMap)
@@ -1917,7 +2546,8 @@ private final class Settings: NSObject {
         placeStatus.widthAnchor.constraint(equalToConstant: 270).isActive = true
         refreshLocation()
 
-        if vm.device.model == .phone { addPackagesTab() }
+        if vm.device.model.capabilities.packages { addPackagesTab() }
+        tabs.addAgents()
         tabs.addAbout()
         tabs.selectedTabViewItemIndex = 0
         tabs.preferredContentSize = tabs.tabViewItems[0].viewController?.preferredContentSize ?? .zero
@@ -2109,7 +2739,7 @@ private final class Settings: NSObject {
 
     // What the switches say, and what iOS was started with (GET /api/packages).
     func refreshPackages() {
-        guard vm.device.model == .phone else { return }
+        guard vm.device.model.capabilities.packages else { return }
         let defaults = vm.device
         let kind = chosenKind
         packagesKind.selectItem(at: kind)
@@ -2728,15 +3358,25 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         vm = GuestVM(device: device)
         let panel = PanelLink(heading: device.integer(forKey: MotionSensors.headingKey))
         self.panel = panel
+        // An iPhone Duo has a hinge: as it was left, shut at first.
+        if device.model.hasHinge {
+            // As far open as it was left ("Unfolded": how 0.8.5 kept it, shut or flat).
+            hingeTarget = device.string(forKey: Self.hingeKey).flatMap(Float.init)
+                ?? (device.bool(forKey: Self.unfoldedKey) ? 180 : 0)
+            hingeAngle = hingeTarget
+            panel.motion.setHinge(hingeAngle)
+        }
         view = PanelView(link: panel, vm: vm)
         let pixels = device.model.pixels
-        let initialSize = device.model == .watch ? pixels : CGSize(width: 320, height: 320 * pixels.height / pixels.width)
+        let initialSize = device.model.family == .watch ? pixels : CGSize(width: 320, height: 320 * pixels.height / pixels.width)
         window = PanelWindow(contentRect: CGRect(origin: .zero, size: initialSize),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
         hostDisplay.changed = { [weak self] context, size, live in
             guard let self else { return }
+            hostSized = context != 0 && vm.device.model.hasHinge
+            if hostSized { panelSized(size) }
             view.showHost(context: context, size: size, live: live)
             hostLive = context != 0 && live
             present()
@@ -2747,6 +3387,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
         hostDisplay.start(display: vm.displaySocket)
         panel.changed = { [weak self] in self?.present() }
+        let id = vm.device.id
+        view.userActed = { ControlService.shared.userActed(id) }
+        view.agentBar.toggle = { ControlService.shared.setStopped(!ControlService.shared.stopped) }
+        view.agentBar.setStopped(ControlService.shared.stopped)
         view.dropIPAs = { [weak self] files in
             self?.install(files)
             return self != nil
@@ -2767,8 +3411,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.contentAspectRatio = initialSize
         window.contentMinSize = minimumSize(for: initialSize)
         let frame = device.legacy ? "CarryseedMain" : "CarryseedDevice-" + device.id
-        if !window.setFrameUsingName(frame) {
-            resizeWindow(width: device.model == .watch ? pixels.width : pixels.width / device.model.scale)
+        let restored = window.setFrameUsingName(frame)
+        if !restored {
+            resizeWindow(width: device.model.family == .watch ? pixels.width : pixels.width / device.model.scale)
             window.center()
             if let other = NSApp.windows.first(where: { $0 is PanelWindow && $0.isVisible }) {
                 let point = NSPoint(x: other.frame.minX + 26, y: other.frame.maxY - 26)
@@ -2789,6 +3434,14 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             }
         }
         window.setFrameAutosaveName(frame)
+        // An iPhone Duo's window was saved in the shape of the screen it was on, at a scale
+        // of its panels and about a middle: its screens come back at that scale and about
+        // that middle, whichever of them the saved frame was of.
+        if device.model.hasHinge, restored,
+           let scale = device.string(forKey: Self.foldScaleKey).flatMap(Double.init), scale > 0.02 {
+            foldScale = CGFloat(scale)
+            foldMiddle = window.frame.midX
+        }
         appsMenu.delegate = self
         NotificationCenter.default.addObserver(view, selector: #selector(PanelView.menuAction(_:)),
                                                name: NSMenu.willSendActionNotification, object: nil)
@@ -2813,6 +3466,52 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         view.showStart { [weak self] in self?.startVM() }
     }
 
+    /// What the control service knows of this device (ControlService.swift).
+    var controlDevice: ControlDevice {
+        let model = vm.device.model
+        let on = vm.running && vm.ports.count == 5 && !closing
+        return ControlDevice(id: vm.device.id, name: vm.device.name, model: model.name, system: model.os,
+                             family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
+                             panelPort: on ? vm.ports[0] : nil, web: on ? vm.webPanelURL : nil,
+                             turn: view.turn, front: window.isMainWindow)
+    }
+
+    // An agent's side of the window (ControlService): what it does, whether agents are stopped,
+    // and the question whether it may do something.
+    func showAgent(_ mark: ControlMark) {
+        guard !closing else { return }
+        view.showAgent(mark)
+    }
+
+    func agentsStopped(_ stopped: Bool) { view.agentBar.setStopped(stopped) }
+
+    @objc func toggleAgentsStopped(_ sender: Any?) {
+        ControlService.shared.setStopped(!ControlService.shared.stopped)
+    }
+
+    func askAgent(title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        // Return, and a click that was meant for something else, do not allow.
+        alert.addButton(withTitle: "Don\u{2019}t Allow")
+        alert.addButton(withTitle: "Allow")
+        var answered = false
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        alert.beginSheetModal(for: window) { response in
+            guard !answered else { return }
+            answered = true
+            answer(response == .alertSecondButtonReturn)
+        }
+        return { [weak window] in
+            guard !answered else { return }
+            answered = true
+            window?.endSheet(alert.window)
+        }
+    }
+
     func open(start: Bool) {
         guard !closing else { return }
         window.makeKeyAndOrderFront(nil)
@@ -2822,7 +3521,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     // iOS starts when asked: the Start iOS button, or an app to install.
     private func startVM() {
-        guard !closing, !vm.active else { return }
+        // (A model this Mac cannot run stays at its page, which says why.)
+        guard !closing, !vm.active, vm.device.model.unavailable == nil else { return }
         vm.start()
     }
 
@@ -2936,6 +3636,20 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateVisibility() }
     func windowDidMiniaturize(_ notification: Notification) { updateVisibility() }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        foldMiddle = nil
+        scaleChosen()
+    }
+
+    // The user gave the window a size: an iPhone Duo's panels keep that scale from here on,
+    // through its folds and to the next time it starts.
+    private func scaleChosen() {
+        foldScale = nil
+        let height = view.displaySize.height
+        guard vm.device.model.hasHinge, height > 0, view.bounds.height > 0 else { return }
+        foldScale = view.bounds.height / height
+        vm.device.set(String(Double(view.bounds.height / height)), forKey: Self.foldScaleKey)
+    }
     func windowDidDeminiaturize(_ notification: Notification) { updateVisibility() }
     func windowDidBecomeKey(_ notification: Notification) {
         window.makeFirstResponder(view)
@@ -3008,11 +3722,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
         if let image = snapshot.image {
             let size = CGSize(width: image.width, height: image.height)
-            if size != view.panelSize {
-                view.panelSize = size
-                view.needsLayout = true
-                fitWindowToPicture(width: view.bounds.width)
-            }
+            // An iPhone Duo's panel is gpu-host's display's while there is one: a picture of
+            // the link that comes after it (the first, of the outer screen, as a phone left
+            // unfolded starts) must not put the window back to that screen's shape.
+            if !hostSized { panelSized(size) }
             latestImage = image
             if screenshotDue {
                 screenshotDue = false
@@ -3065,8 +3778,9 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     @objc func zoomDisplay(_ sender: NSMenuItem) {
-        let actual = (view.panelSize == .zero ? vm.device.model.pixels : view.displaySize).width / vm.device.model.scale
+        let actual = (view.panelSize == .zero ? vm.device.model.pixels : view.shapeSize).width / vm.device.model.scale
         resizeWindow(width: sender.tag == 0 ? actual : view.bounds.width * (sender.tag > 0 ? 1.1 : 1/1.1))
+        scaleChosen()
     }
 
     @objc func toggleHUD(_ sender: NSMenuItem) {
@@ -3079,31 +3793,269 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func minimumSize(for size: CGSize) -> CGSize {
-        let width = vm.device.model == .watch ? size.width / vm.device.model.scale : 300
+        let width = vm.device.model.family == .watch ? size.width / vm.device.model.scale : 300
         return CGSize(width: width, height: width * size.height / size.width)
+    }
+
+    // The panel's size, from its picture or from gpu-host's display. Where it is another than
+    // before (an iPhone Duo's other screen), the picture keeps its scale: points of the window
+    // a pixel of the panel.
+    private var hostSized = false
+    private func panelSized(_ size: CGSize) {
+        guard size.width > 0, size.height > 0, size != view.panelSize else { return }
+        let before = view.shapeSize
+        let scale = foldScale ?? (before.width > 0 ? view.bounds.width / before.width : 0)
+        if vm.device.model.hasHinge && scale > 0 && foldScale == nil {
+            foldScale = scale
+            vm.device.set(String(Double(scale)), forKey: Self.foldScaleKey)
+        }
+        let first = view.panelSize == .zero
+        view.panelSize = size
+        if vm.device.model.hasHinge {
+            // The inner panel is scanned on its side: iOS draws its wide layout a quarter turn
+            // round in it, as the phone is held open like a book. It is drawn folded as far
+            // as the hinge is: from as wide as the outer screen it came after, opening.
+            let inner = size != vm.device.model.pixels
+            view.turn = inner ? -1 : 0
+            if first {
+                foldShown = foldAim
+                view.swing = inner ? 0 : swingAim
+            } else if inner {
+                // As wide as the outer screen and what showed of the other half beside it.
+                foldShown = 1 - acos(min(1, (1 + view.swing) / 2)) / (.pi / 3)
+                view.swing = 0
+            } else {
+                // And back: as much of the other half as the leaves were wide.
+                view.swing = view.spread.map { _ in max(0, 2 * cos((1 - foldShown) * .pi / 3) - 1) } ?? view.swing
+            }
+            view.spread = inner ? foldShown : nil
+            runFold()
+        }
+        view.needsLayout = true
+        let width = scale > 0 ? view.shapeSize.width * scale : view.bounds.width
+        if vm.device.model.hasHinge && (!first || foldScale != nil) {
+            // An iPhone Duo's window folds about its middle, whichever screen comes when.
+            aboutMiddle { fitWindowToPicture(width: width) }
+        } else {
+            fitWindowToPicture(width: width)
+        }
+    }
+
+    // The window resized about its middle, as an iPhone Duo's is by its fold. The middle is
+    // kept from one such resize to the next, until the user moves or resizes the window: a
+    // window's place is whole points, and a middle read back from the last one would creep.
+    private var foldMiddle: CGFloat?
+    private func aboutMiddle(_ resize: () -> Void) {
+        let middle = foldMiddle ?? window.frame.midX
+        resize()
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        var frame = window.frame
+        frame.origin.x = middle - frame.width / 2
+        window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: true)
+        foldMiddle = middle
+        // The saved frame is the resized one's, from before it was put about the middle (a
+        // window saves its frame as it is resized, not as it is moved by its program): the
+        // next start would take that frame's middle, half the fold's width to the side.
+        if !window.frameAutosaveName.isEmpty { window.saveFrame(usingName: window.frameAutosaveName) }
+        if let hingePopover, hingePopover.isShown { hingePopover.positioningRect = hingeAnchor }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        // Moved by the user (or kept on the screen), not about its middle.
+        if let foldMiddle, abs(window.frame.midX - foldMiddle) > 1 { self.foldMiddle = nil }
     }
 
     // The window's shape is the picture's, upright or turned.
     private func fitWindowToPicture(width: CGFloat) {
-        let size = view.displaySize
+        let size = view.shapeSize
         guard size.width > 0, size.height > 0 else { return }
         window.contentAspectRatio = size
         window.contentMinSize = minimumSize(for: size)
         resizeWindow(width: width)
     }
 
+    // Device > Unfold / Fold, Device > Hinge and the toolbar's button with its slider: an
+    // iPhone Duo's hinge, from shut (0 degrees, its outer screen) to flat (180, its inner
+    // one) and anywhere between. iOS has the inner screen from 30 degrees on (ikernel's
+    // device state), and what it lays out for a half open phone below 150. The hinge moves
+    // through its angles in between, as a hand's would, so iOS plays the fold; the window
+    // takes the shape of the screen iOS then draws.
+    static let unfoldedKey = "Unfolded"
+    static let hingeKey = "HingeAngle"
+    static let foldScaleKey = "FoldScale"
+    static let hingeHalf: Float = 90
+    private var hingeMove: Timer?
+    private var hingeAngle: Float = 0  // where the hinge is
+    private(set) var hingeTarget: Float = 0  // where it rests, or is on its way to
+    /// On its inner screen.
+    var unfolded: Bool { hingeTarget >= 30 }
+
+    @objc func toggleFold(_ sender: Any?) {
+        setHinge(unfolded ? 0 : 180)
+    }
+
+    // The Hinge menu's own item: it only opens the menu, and is there to be validated (hidden
+    // on a model without a hinge).
+    @objc func showHingeMenu(_ sender: Any?) {}
+
+    @objc func chooseHinge(_ sender: NSMenuItem) {
+        setHinge(Float(sender.tag))
+    }
+
+    /// false: this model has no hinge.
+    @discardableResult
+    func setUnfolded(_ open: Bool) -> Bool {
+        open == unfolded ? vm.device.model.hasHinge : setHinge(open ? 180 : 0)
+    }
+
+    /// The hinge moved to an angle, in degrees: in a sweep, or at once (`sweep` false: a
+    /// slider's steps, which are a sweep themselves). false: this model has no hinge.
+    @discardableResult
+    func setHinge(_ degrees: Float, sweep: Bool = true) -> Bool {
+        guard vm.device.model.hasHinge else { return false }
+        // Under 30 degrees is shut: iOS has no steady screen for a phone held a crack open
+        // (measured at 20 degrees: it goes to the outer screen and back to the inner one).
+        let to = degrees < 30 ? 0 : min(degrees.rounded(), 180)
+        let crossed = (to >= 30) != unfolded
+        hingeTarget = to
+        vm.device.set(String(Int(to)), forKey: Self.hingeKey)
+        vm.device.set(to >= 30, forKey: Self.unfoldedKey)
+        if crossed { view.cancelTouch() }
+        hingeMove?.invalidate()
+        hingeMove = nil
+        let from = hingeAngle
+        if sweep && from != to {
+            // A full sweep takes 0.6 s; a shorter one its share, and no less than 0.25 s.
+            let duration = Double(max(0.25, 0.6 * abs(to - from) / 180))
+            let start = Date()
+            let move = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                let t = Float(min(Date().timeIntervalSince(start) / duration, 1))
+                let eased = t * t * (3 - 2 * t)
+                self.hingeAngle = from + (to - from) * eased
+                self.panel.motion.setHinge(self.hingeAngle)
+                if t >= 1 { timer.invalidate(); self.hingeMove = nil }
+            }
+            RunLoop.main.add(move, forMode: .common)
+            hingeMove = move
+        } else {
+            hingeAngle = to
+            panel.motion.setHinge(to)
+        }
+        runFold()
+        updateFoldItem()
+        return true
+    }
+
+    // The fold as the window draws it: the inner screen's leaves (PanelView.spread), or what
+    // shows of the other half beside the outer screen (PanelView.swing). It follows the
+    // hinge, a little behind, and the window keeps its scale and takes the drawn width, about
+    // its middle.
+    private var foldShown: CGFloat = 1
+    private var foldTick: Timer?
+    // The points of the window a pixel of an iPhone Duo's panels takes, kept from the window
+    // as the user left it: each size the fold gives the window is whole points, and a scale
+    // read back from the last one would creep, a point a fold.
+    private var foldScale: CGFloat?
+    private var foldAim: CGFloat { min(max((CGFloat(hingeAngle) - 30) / 150, 0), 1) }
+    private var swingAim: CGFloat { max(0, -cos(CGFloat(hingeAngle) * .pi / 180)) }
+
+    private func runFold() {
+        guard foldTick == nil, vm.device.model.hasHinge, view.panelSize != .zero else { return }
+        var last = Date()
+        // In the common modes: a slider being dragged runs the loop in its tracking mode.
+        let tick = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let now = Date()
+            let inner = self.view.spread != nil
+            let aim = inner ? self.foldAim : self.swingAim, shown = inner ? self.foldShown : self.view.swing
+            var next = shown + (aim - shown) * CGFloat(1 - exp(-now.timeIntervalSince(last) / 0.09))
+            last = now
+            if abs(aim - next) < 0.002 { next = aim }
+            self.showFold(next)
+            if next == aim && self.hingeMove == nil {
+                timer.invalidate()
+                self.foldTick = nil
+            }
+        }
+        RunLoop.main.add(tick, forMode: .common)
+        foldTick = tick
+    }
+
+    private func showFold(_ shown: CGFloat) {
+        if view.spread != nil {
+            guard shown != foldShown else { return }
+            foldShown = shown
+            view.spread = shown
+        } else {
+            guard shown != view.swing else { return }
+            view.swing = shown
+        }
+        let shape = view.shapeSize
+        guard shape.width > 0, shape.height > 0, !window.styleMask.contains(.fullScreen) else { return }
+        window.contentAspectRatio = shape
+        window.contentMinSize = minimumSize(for: shape)
+        aboutMiddle {
+            resizeWindow(width: foldScale.map { shape.width * $0 } ?? view.bounds.height * shape.width / shape.height)
+        }
+    }
+
+    private static let foldItem = NSToolbarItem.Identifier("fold")
+    private static let hingeItem = NSToolbarItem.Identifier("hinge")
+    private var hingeControl: HingeControl?
+    private var hingePopover: NSPopover?
+
+    // The toolbar's Hinge button: a slider from shut to flat under it, and the three stops.
+    @objc func showHinge(_ sender: Any?) {
+        if let hingePopover, hingePopover.isShown {
+            hingePopover.close()
+            return
+        }
+        let control = HingeControl(degrees: hingeTarget)
+        control.changed = { [weak self] degrees, sweep in self?.setHinge(degrees, sweep: sweep) }
+        let popover = NSPopover()
+        popover.contentViewController = control
+        popover.behavior = .transient
+        // Under the toolbar, over the crease: the window folds about its middle, so the
+        // slider stays where it is under the pointer that drags it (under the toolbar's
+        // button it would move away as the window narrows).
+        popover.show(relativeTo: hingeAnchor, of: view, preferredEdge: .minY)
+        hingeControl = control
+        hingePopover = popover
+    }
+
+    private var hingeAnchor: CGRect { CGRect(x: view.bounds.midX - 1, y: view.bounds.maxY - 1, width: 2, height: 1) }
+
+    private func updateFoldItem() {
+        if hingePopover?.isShown == true { hingeControl?.show(hingeTarget) }
+        guard let item = window.toolbar?.items.first(where: { $0.itemIdentifier == Self.foldItem }) else { return }
+        let title = unfolded ? "Fold" : "Unfold"
+        item.label = title
+        item.toolTip = unfolded ? "Fold onto the outer screen" : "Unfold onto the inner screen"
+        item.image = NSImage(systemSymbolName: unfolded ? "rectangle.portrait" : "rectangle.split.2x1",
+                             accessibilityDescription: title)
+    }
+
     // Device > Rotate Left / Rotate Right: the phone turned a quarter, as far as landscape.
     // iOS turns the app if it has a landscape layout; the window turns the picture either way.
     @objc func rotateDevice(_ sender: NSMenuItem) {
-        guard vm.device.model.supportsRotation else { return }
-        let turn = max(-1, min(1, view.turn + sender.tag))
-        guard turn != view.turn else { return }
+        turnDevice(to: view.turn + sender.tag)
+    }
+
+    /// The device turned to portrait (0), or a quarter left (1) or right (-1). false: this model
+    /// does not turn.
+    @discardableResult
+    func turnDevice(to wanted: Int) -> Bool {
+        guard vm.device.model.supportsRotation else { return false }
+        let turn = max(-1, min(1, wanted))
+        guard turn != view.turn else { return true }
         // The picture keeps its scale: points of the window a pixel of the panel.
-        let before = view.displaySize
+        let before = view.shapeSize
         let scale = before.width > 0 ? view.bounds.width / before.width : 1.0 / vm.device.model.scale
         view.turn = turn
         panel.motion.setTurn(turn)
-        fitWindowToPicture(width: view.displaySize.width * scale)
+        fitWindowToPicture(width: view.shapeSize.width * scale)
+        return true
     }
 
     // A picture as it is seen in the window, turned as the phone is.
@@ -3251,7 +4203,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         startVM()
         let deadline = ProcessInfo.processInfo.systemUptime + 60
         showInstall("Waiting for Linux…")
-        guard vm.active else { return fail(vm.failure ?? "Start cancelled.") }
+        guard vm.active else { return fail(vm.failure ?? vm.device.model.unavailable ?? "Start cancelled.") }
         while !Task.isCancelled && vm.failure == nil && ProcessInfo.processInfo.systemUptime < deadline {
             if let base = vm.webPanelURL {
                 let probe = URLRequest(url: base.appendingPathComponent("api/setup"),
@@ -3421,7 +4373,20 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             if item.representedObject as? String == LocationSync.Mode.custom.rawValue, let c = location.custom {
                 item.title = String(format: "Custom Location (%.4f, %.4f)…", c.latitude, c.longitude)
             }
+        case #selector(toggleAgentsStopped(_:)):
+            item.title = ControlService.shared.stopped ? "Let Agents Continue" : "Stop Agents"
+            return ControlService.actions
         case #selector(rotateDevice(_:)): return vm.device.model.supportsRotation
+        case #selector(toggleFold(_:)):
+            item.title = unfolded ? "Fold" : "Unfold"
+            item.isHidden = !vm.device.model.hasHinge
+            return vm.device.model.hasHinge
+        case #selector(showHingeMenu(_:)):
+            item.isHidden = !vm.device.model.hasHinge
+            return vm.device.model.hasHinge
+        case #selector(chooseHinge(_:)):
+            item.state = Int(hingeTarget) == item.tag ? .on : .off
+            return vm.device.model.hasHinge
         case #selector(chooseApp): return vm.device.model.supportsAppInstall
         case #selector(restartSpringBoard): return vm.device.model.supportsAppInstall && vm.webPanelURL != nil
         default: break
@@ -3463,7 +4428,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     static let pasteItem = NSToolbarItem.Identifier("paste")
 
     private var toolbarCommands: [Command] {
-        guard vm.device.model == .watch else { return Self.commands }
+        guard vm.device.model.family == .watch else { return Self.commands }
         return [Self.home, Self.sideButton]
     }
 
@@ -3471,7 +4436,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + toolbarCommands.map(\.id) + [.space, Self.pasteItem, Self.settingsItem]
+        [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : []) + toolbarCommands.map(\.id)
+            + [.space, Self.pasteItem, Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -3501,6 +4467,28 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.action = #selector(AppDelegate.showSettings)
             // A narrow window moves the device buttons into the overflow menu before this one.
             item.visibilityPriority = .high
+            return item
+        }
+        if id == Self.foldItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            let title = unfolded ? "Fold" : "Unfold"
+            item.label = title
+            item.paletteLabel = "Unfold / Fold"
+            item.toolTip = unfolded ? "Fold onto the outer screen" : "Unfold onto the inner screen"
+            item.image = NSImage(systemSymbolName: unfolded ? "rectangle.portrait" : "rectangle.split.2x1",
+                                 accessibilityDescription: title)
+            item.target = self
+            item.action = #selector(toggleFold(_:))
+            return item
+        }
+        if id == Self.hingeItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Hinge"
+            item.paletteLabel = "Hinge"
+            item.toolTip = "Open the hinge part of the way"
+            item.image = NSImage(systemSymbolName: "angle", accessibilityDescription: "Hinge")
+            item.target = self
+            item.action = #selector(showHinge(_:))
             return item
         }
         guard let command = toolbarCommands.first(where: { $0.id == id }) else { return nil }
@@ -3550,7 +4538,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func press(_ tag: Int) {
-        if tag == 0x40 && [.phone, .pad].contains(vm.device.model) {
+        if tag == 0x40 && vm.device.model.capabilities.homeSwipe {
             view.homeSwipe()
             return
         }
@@ -3579,7 +4567,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDelegate, ControlHost {
     private let updates = UpdateChecker()
     private var store: DeviceStore?
     private var home: HomeWindow?
@@ -3603,6 +4591,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             tabs.addTab(title, symbol: symbol, content: NSTextField(labelWithString: "Open a device to edit its settings."),
                         height: 100)
         }
+        tabs.addAgents()
         tabs.addAbout()
         tabs.selectedTabViewItemIndex = 0
         let window = NSWindow(contentViewController: tabs)
@@ -3618,6 +4607,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     private var keyDevice: DeviceController? { NSApp.keyWindow?.delegate as? DeviceController }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Without the model table (Resources/devices.json) no device can be told from another.
+        guard !DeviceModel.all.isEmpty else {
+            let alert = NSAlert()
+            alert.messageText = "This copy of Carryseed is incomplete."
+            alert.informativeText = "Its list of device models is missing. Download Carryseed again from its releases."
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         let initial: [Device]
         do {
             if let path = ProcessInfo.processInfo.environment["CARRYSEED_DATA_DIR"] {
@@ -3636,6 +4634,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             return
         }
         installMenus()
+        ControlService.shared.attach(self)
         NotificationCenter.default.addObserver(self, selector: #selector(zoneChanged(_:)),
                                                name: .NSSystemTimeZoneDidChange, object: nil)
         NSApp.activate()
@@ -3646,6 +4645,58 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         launched = true
         if !pendingFiles.isEmpty { application(NSApp, open: pendingFiles); pendingFiles = [] }
         updates.checkAtLaunch()
+    }
+
+    // Every device, for the control service: the ones with a window as they are, the rest stopped.
+    func controlDevices() -> [ControlDevice] {
+        let open = controllers.values.filter { !$0.closing }.map(\.controlDevice)
+        let rest = (store?.devices ?? []).filter { device in !open.contains { $0.id == device.id } }.map {
+            ControlDevice(id: $0.id, name: $0.name, model: $0.model.name, system: $0.model.os,
+                          family: $0.model.family.rawValue, state: "Stopped", panelPort: nil, web: nil,
+                          turn: 0, front: false)
+        }
+        return (open + rest).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func controlHinge(_ id: String, to degrees: Float) -> Bool {
+        guard let controller = controllers[id], !controller.closing else { return false }
+        return controller.setHinge(degrees)
+    }
+
+    func controlTurn(_ id: String, to turn: Int) -> Bool {
+        guard let controller = controllers[id], !controller.closing else { return false }
+        return controller.turnDevice(to: turn)
+    }
+
+    func controlShow(_ id: String, _ mark: ControlMark) { controllers[id]?.showAgent(mark) }
+
+    func controlStoppedChanged() {
+        let stopped = ControlService.shared.stopped
+        for controller in controllers.values { controller.agentsStopped(stopped) }
+    }
+
+    func controlAsk(_ id: String, title: String, detail: String, answer: @escaping (Bool) -> Void) -> () -> Void {
+        guard let controller = controllers[id], !controller.closing else {
+            answer(false)
+            return {}
+        }
+        return controller.askAgent(title: title, detail: detail, answer: answer)
+    }
+
+    func controlStart(_ id: String) -> String? {
+        guard !quitting, let device = store?.devices.first(where: { $0.id == id }) else { return "There is no such device." }
+        if let why = device.model.unavailable { return why }
+        guard device.installed else { return "\(device.name) is not set up yet: finish its setup in Carryseed." }
+        open(device, start: true)
+        return nil
+    }
+
+    // (The window stays, at its Start page: with one device, closing it would quit the app,
+    // and the agent could not start the device again.)
+    func controlStop(_ id: String) -> Bool {
+        guard let controller = controllers[id], !controller.closing, controller.vm.active else { return false }
+        controller.vm.stop { _ in }
+        return true
     }
 
     private func open(_ device: Device, start: Bool) {
@@ -3763,7 +4814,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     }
 
     func focus(_ controller: DeviceController?) {
-        let watch = controller?.vm.device.model == .watch
+        let watch = controller?.vm.device.model.family == .watch
         for item in deviceActions {
             item.target = controller
             if item.tag == 0x30 {
@@ -3926,8 +4977,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             item.tag = tag
             item.image = NSImage(systemSymbolName: tag > 0 ? "rotate.left" : "rotate.right", accessibilityDescription: title)
         }
+        device.addItem(withTitle: "Unfold", action: #selector(DeviceController.toggleFold(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.command, .option]
+        // An iPhone Duo's hinge at its three stops; the toolbar's slider has the rest.
+        let hinge = NSMenu(title: "Hinge")
+        for (title, degrees) in [("Shut", 0), ("Half Open", Int(DeviceController.hingeHalf)), ("Flat", 180)] {
+            hinge.addItem(withTitle: title, action: #selector(DeviceController.chooseHinge(_:)), keyEquivalent: "").tag = degrees
+        }
+        let hingeItem = device.addItem(withTitle: "Hinge", action: #selector(DeviceController.showHingeMenu(_:)), keyEquivalent: "")
+        hingeItem.submenu = hinge
         device.addItem(withTitle: "Restart SpringBoard", action: #selector(DeviceController.restartSpringBoard),
                        keyEquivalent: "")
+        device.addItem(.separator())
+        // Command-period, the Mac's "stop what you are doing".
+        device.addItem(withTitle: "Stop Agents", action: #selector(DeviceController.toggleAgentsStopped(_:)), keyEquivalent: ".")
+            .image = NSImage(systemSymbolName: "hand.raised", accessibilityDescription: "Stop Agents")
         device.addItem(.separator())
         let place = NSMenu(title: "Location")
         for (title, mode) in [("None", LocationSync.Mode.none), ("This Mac's Location", .mac),
@@ -3992,4 +5056,8 @@ private func runApplication() {
     withExtendedLifetime(delegate) { app.run() }
 }
 
+// `--check-models` (Models.swift) answers and ends without starting the app.
+if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--check-models" {
+    exit(checkModels(CommandLine.arguments))
+}
 MainActor.assumeIsolated { runApplication() }

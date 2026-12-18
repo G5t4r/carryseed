@@ -68,8 +68,11 @@ var codePatches = iosCodePatches(0x26B408DB0, 0x268201ED8,
 	"d36fa96ef9ede171b9c3218e969583c166f11687fb90f9a8e857766d2bdaf722")
 var padCodePatches = iosCodePatches(0x26B3CC990, 0x2681F0C18,
 	"ec641e99c1dc2ed71563919f0dfb6c69fd2c4314566ac24278bdadb1a71520c5")
+var airCodePatches = iosCodePatches(0x26B3B4610, 0x2681F8790,
+	"65831aa7e16caa9e8cdc4cdff2a276acc1fe0ab6a30d4f97f07f604d0c657dde")
 
-// Both 24B156 caches have the same code and padding addresses here. PosterBoard's
+// The 24B156 caches of the iPhone 14, the iPad mini and the iPad Air have the same code and
+// padding addresses here, and the same data where the words below name it. PosterBoard's
 // CFStrings and the UIColor slot shared by the two Control Center images moved.
 func iosCodePatches(posterStrings, ccUIColor uint64, posterSum string) []codePatch {
 	// ldr x0,[x8,#pageoff] after adrp x8 in each Control Center trampoline.
@@ -704,16 +707,52 @@ var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
 }
 
+// iPhone Duo (iPhone19,4, V68AP). Until its hinge had sensors here (the angle and device
+// state services of registry.go, the second panel), SpringBoard found no pose and one word
+// of -[SBFFullyClosedDisplayContentModeResolutionPolicy shouldBeActiveForDevicePose:
+// prevailingPolicy:candidatePolicy:] was replaced to call the phone always closed (ldrb w0,
+// [x2, #0x40] became mov w0, #1). The pose is the hinge's now, and the patch is taken out
+// of a cache that carries it: the firmware's word goes back where the replaced one is found
+// (sum is of that one), and a cache never patched is left as it is.
+var duoCodePatches = []codePatch{
+	{addr: 0x1BB4A42D0, words: []uint32{0x39410040},
+		sum: "6f048efdbe0ccddd5bae54c2cc2a016eefe51de703c28bfa80993f8e1f90c5aa"},
+	x1ProviderPatch,
+}
+
+// CMCapture's plug-in for an AppleCamera service, "/System/Library/MediaCapture/
+// ISP.mediacapture" (a C string at 0x1B0C7E8A5, in the iPhone Duo's cache and the iPhone 18
+// Pro's alike): these caches have Apple's plug-in of that path inside them, which dyld loads
+// whatever file is there. The word "P.me" becomes "H.me": CMCapture asks for
+// ISH.mediacapture, the guest provider's file (camera.go).
+var x1ProviderPatch = codePatch{addr: 0x1B0C7E8C4, expect: []uint32{0x656D2E50}, words: []uint32{0x656D2E48}}
+
+// The iPhone 18 Pro's cache (iPhone19,2 and its kin, 24B156).
+var pro18CodePatches = []codePatch{x1ProviderPatch}
+
 // 24B156 main cache UUIDs (iDroid tools/fwprep/cache.go). A family name alone cannot
 // identify the code or the data referenced by a patch.
 const (
 	phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c"
 	padCacheUUID   = "a9b5c49dec3a39079f126fb734da05a1"
+	// iPhone 14 Plus (iPhone14,8): the iPhone 14's code and data at the same addresses
+	// (every expect and sum of codePatches holds on it), under a UUID of its own.
+	plusCacheUUID = "50317d8edd1b3226985df060333cf2b0"
+	// iPad Air 11-inch (M4) (iPad16,8; the cache iPad16,9 to iPad16,11 share): the 40 sites
+	// at the iPad mini's addresses, 39 with the same code; PosterBoard's loads its own
+	// strings, as on each cache, and the Control Center images their own UIColor slot.
+	airCacheUUID = "48b8dda9d04330a9bbd228cd4fef91d8"
+	// iPhone Duo (iPhone19,4), the arm64e_x1 cache of its own IPSW.
+	duoCacheUUID = "fc6d6d5139133c879f9daff2afe3e936"
 )
 
 var patchesByCache = map[string][]codePatch{
 	phoneCacheUUID:                     codePatches,
 	padCacheUUID:                       padCodePatches,
+	plusCacheUUID:                      codePatches,
+	airCacheUUID:                       airCodePatches,
+	duoCacheUUID:                       duoCodePatches,
+	"5d69d3ebd9643dc990f55c3e0a5d6a7b": pro18CodePatches,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }

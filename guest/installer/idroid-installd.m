@@ -32,7 +32,10 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreLocation/CoreLocation.h>
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -815,6 +818,115 @@ extern int reboot3(uint64_t howto, ...);
 
 static void pkgRestartSpringBoard(void);
 
+// ---- For agents on the host (the Mac app's device control service) ----
+
+static const char kFrontApp[] = "/private/var/idroid/front-app";
+
+// The bundle identifier of the app in front, as SpringBoard tells it (SpringBoardServices'
+// SBSCopyFrontmostApplicationDisplayIdentifier); empty on the Home or Lock Screen.
+static NSString *frontApp(void) {
+  static CFStringRef (*copyFront)(void);
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void *h = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+    if (h) copyFront = dlsym(h, "SBSCopyFrontmostApplicationDisplayIdentifier");
+  });
+  NSString *front = copyFront ? (__bridge_transfer NSString *)copyFront() : nil;
+  return front ?: @"";
+}
+
+// "-front": says in kFrontApp which app is in front, for the host to tell an agent where it is.
+static void frontAppForHost(void) {
+  [frontApp() writeToFile:@(kFrontApp) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+@interface UIPasteboard : NSObject
++ (instancetype)generalPasteboard;
+@property (nonatomic, copy) NSString *string;
+@property (nonatomic, readonly) NSInteger changeCount;
+@end
+
+// Pasteboard.framework's connection to the pasteboard's daemon (pasted). iOS asks the user
+// before an app pastes what another program copied, unless the paste came from a touch it can
+// vouch for; a program with the "proxy-paste-authorization" entitlement may say beforehand that
+// one process may paste one state of a pasteboard, as the system's own keyboards do.
+@interface IDroidPBServerConnection : NSObject
++ (instancetype)defaultConnection;
+@end
+
+// Lets the app in front paste what is on the general pasteboard now (its change count): the
+// text an agent on the host types is meant for that app. Returns what came of it.
+static NSString *allowFrontAppToPaste(NSInteger changeCount) {
+  static int (*pidFor)(CFStringRef, pid_t *);
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void *h = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+    if (h) pidFor = dlsym(h, "SBSProcessIDForDisplayIdentifier");
+  });
+  NSString *front = frontApp();
+  if (!front.length) front = @"com.apple.springboard";
+  pid_t pid = 0;
+  if (!pidFor || !pidFor((__bridge CFStringRef)front, &pid) || pid <= 0) return @"no process in front";
+  mach_port_t task = MACH_PORT_NULL;
+  audit_token_t token;
+  mach_msg_type_number_t count = TASK_AUDIT_TOKEN_COUNT;
+  kern_return_t kr = task_name_for_pid(mach_task_self(), pid, &task);
+  if (kr == KERN_SUCCESS) {
+    kr = task_info(task, TASK_AUDIT_TOKEN, (task_info_t)&token, &count);
+    mach_port_deallocate(mach_task_self(), task);
+  }
+  if (kr != KERN_SUCCESS) return [NSString stringWithFormat:@"no token of %@ (%d)", front, kr];
+  Class cls = NSClassFromString(@"PBServerConnection");
+  SEL sel = NSSelectorFromString(@"preauthorizePasteForAuditToken:pasteboardName:changeCount:completionBlock:");
+  id connection = [cls respondsToSelector:@selector(defaultConnection)] ? [cls defaultConnection] : nil;
+  if (![connection respondsToSelector:sel]) return @"no way to allow it";
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  __block void *problem = NULL;
+  ((void (*)(id, SEL, audit_token_t, NSString *, long long, void (^)(void *)))objc_msgSend)(
+      connection, sel, token, @"com.apple.UIKit.pboard.general", (long long)changeCount, ^(void *error) {
+        problem = error;
+        dispatch_semaphore_signal(done);
+      });
+  if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) != 0) return @"no answer";
+  return problem ? @"refused" : @"ok";
+}
+
+static NSString *const kPasteText = @"/private/var/idroid/paste-text";
+static NSString *const kPasteResult = @"/private/var/idroid/paste-result";
+
+// "-paste": puts the text the host left in kPasteText on the general pasteboard (the host then
+// presses Command-V on the device's keyboard: an agent's text that the keyboard's keys cannot
+// type), and says in kPasteResult whether it is there. The text's file is removed at once.
+static void pasteFromHost(void) {
+  NSString *text = [NSString stringWithContentsOfFile:kPasteText encoding:NSUTF8StringEncoding error:nil];
+  unlink(kPasteText.fileSystemRepresentation);
+  NSString *result = @"no text";
+  if (text.length) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_LAZY); });
+    @try {
+      UIPasteboard *board = [NSClassFromString(@"UIPasteboard") generalPasteboard];
+      if (!board) result = @"no pasteboard";
+      else {
+        // Whether it took is told by the count of changes: reading the text back would have
+        // iOS ask the user whether this daemon may paste.
+        NSInteger before = board.changeCount;
+        board.string = text;
+        if (board.changeCount == before) result = @"not kept";
+        else {
+          // (When this fails the text is still there: iOS then asks before the app pastes.)
+          NSString *allowed = allowFrontAppToPaste(board.changeCount);
+          result = [allowed isEqualToString:@"ok"] ? @"ok" : [@"ok, to be asked: " stringByAppendingString:allowed];
+        }
+      }
+    } @catch (NSException *e) {
+      result = [@"exception " stringByAppendingString:e.name];
+    }
+  }
+  NSLog(@"paste for the host: %@", result);
+  [result writeToFile:kPasteResult atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static void openAppByte(char c) {
   static char line[256];
   static size_t len;
@@ -852,6 +964,14 @@ static void openAppByte(char c) {
   }
   // "-respring": Device > Restart SpringBoard on the Mac. What Sileo's sbreload does, so that
   // SpringBoard starts again with the tweaks installed since.
+  if (!strcmp(line, "-front")) {
+    frontAppForHost();
+    return;
+  }
+  if (!strcmp(line, "-paste")) {
+    pasteFromHost();
+    return;
+  }
   if (!strcmp(line, "-respring")) {
     NSLog(@"restarting SpringBoard for the host");
     pkgRestartSpringBoard();

@@ -21,6 +21,6 @@ xcrun clang++ $flags -fobjc-arc -I "$D/include" -c "$repo/gpu/host/display_out_m
 xcrun clang++ $flags -I "$D/include" -I "$R/crates/reims-vgpu-c/include" \
     -I "$R/crates/reims-vgpu-graphics/include" -I "$R/guest/kext/src" -I "$repo/kernel" \
     "$repo/gpu/host/gpu-host.cpp" "$repo/build/display_out_mac-$platform.o" -L "$D/lib" -lreims_vgpu \
-    -framework QuartzCore -framework Foundation -framework CoreGraphics \
+    -framework QuartzCore -framework Foundation -framework CoreGraphics -framework Metal \
     -Wl,-rpath,@executable_path/../lib -o "$D/bin/gpu-host"
 echo "$D/bin/gpu-host"
