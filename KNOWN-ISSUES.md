@@ -128,6 +128,15 @@ Also known:
   Paste in the toolbar. Nothing goes from iOS to the Mac, files and other kinds do not go
   across, and a copy made by touch inside iOS (Copy in a menu) is not noticed: Command-V then
   pastes the Mac's if that changed since. Not on Apple Watch.
+- Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo
+  with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
+  with `dpkg-deb` was), an iPhone 14 or an iPad, RootHide (`tweak setup` refuses it; install
+  packages in Sileo there). There is no debugger and no crash report with symbols yet: a
+  crash's reason comes from what SpringBoard printed. `tweak install` watches SpringBoard
+  only; a tweak that crashes an app is yours to remove. A device with **Develop on this
+  device** on logs more (SpringBoard's and apps' output goes to files in the device, cut at
+  8 MB each) and anything on the Mac that can run the `carryseed` command, with agents let
+  control devices, is root inside that iOS. The iPhone Duo can have packages since 0.9.
 - Notifications: an alert of iOS's own that is due while the device runs appears (a timer in
   Clock, tested on an iPhone 14 in 0.8.15). Notifications that an app's server sends (push)
   need Apple's push service and were not tested; with no Apple Account, expect none.

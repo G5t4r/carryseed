@@ -1,7 +1,7 @@
 ---
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: carryseed
-description: Operate an iPhone, iPad or Apple Watch running in Carryseed on this Mac (iOS on Apple silicon, https://carryseed.com). Use when the user asks to do something in iOS in Carryseed, such as open an app, change a setting, search in Safari, test their own iOS app, or read what is on a device's screen. Looks at the screen and taps, swipes, types and opens apps through the `carryseed` command.
+description: Operate an iPhone, iPad or Apple Watch running in Carryseed on this Mac (iOS on Apple silicon, https://carryseed.com), and develop iOS tweaks on one. Use when the user asks to do something in iOS in Carryseed, such as open an app, change a setting, search in Safari, test their own iOS app, or read what is on a device's screen, or asks for a tweak (a hook into SpringBoard or an app) to be written, installed, tried or debugged there. Looks at the screen and taps, swipes, types and opens apps through the `carryseed` command, which also installs tweaks, reads apps' logs and runs programs inside iOS.
 license: GPL-3.0-or-later
 ---
 
@@ -126,6 +126,58 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   `"settled": false`. That is not an error.
 - The devices have no Apple Account, no App Store and no cellular service. Do not try to sign
   in to an Apple Account.
+
+## Developing a tweak
+
+With Carryseed 0.9 you can also build a tweak on the Mac and try it on a device. It needs a
+device the user develops on: **Develop on this device** in that device's Settings > General
+(an answer says so when it is off; you cannot turn it on), with Packages and Tweaks on, and
+started since.
+
+```
+carryseed tweak setup                                # once per device: installs ElleKit
+carryseed tweak install file=/path/Tweak.dylib       # with Tweak.plist, its filter, beside it
+carryseed tweak install file=/path/package.deb       # a Theos package (rootless scheme)
+carryseed tweak list                                 # with the programs each is loaded in
+carryseed tweak remove name=Tweak
+carryseed log match=Tweak                            # what SpringBoard printed (NSLog, os_log)
+carryseed log bundle=com.apple.Preferences lines=50  # what an app printed
+carryseed log previous=true                          # the run before: a crash's last words
+carryseed exec sh="ls /var/jb/usr/lib/TweakInject"   # a shell line in iOS, as root
+carryseed exec user=mobile -- /var/jb/usr/bin/id     # a program by its full path
+carryseed push file=/path/on/mac path=/var/mobile/x  # a file into iOS
+carryseed pull path=/var/mobile/x.log file=/tmp/x.log
+carryseed kill bundle=com.apple.Preferences          # end an app, then `open` it afresh
+```
+
+The loop:
+
+1. Write the tweak. Without Theos, one Objective-C file is enough: a constructor that finds
+   ElleKit's `MSHookMessageEx` or `MSHookFunction` with
+   `dlopen("/var/jb/usr/lib/libellekit.dylib")` and `dlsym`, built with
+   `xcrun --sdk iphoneos clang -arch arm64e -arch arm64 -dynamiclib -fobjc-arc -framework UIKit`.
+   The filter is `{ Filter = { Bundles = ( "com.apple.springboard" ); }; }` with the bundle
+   identifiers it goes into. Have it `NSLog` with a prefix of its own. With Theos,
+   `make package THEOS_PACKAGE_SCHEME=rootless`. Two examples to start from are in the
+   repository: https://github.com/everettjf/carryseed/tree/main/examples/tweaks
+2. `tweak install` it and read `springboard` in the answer (it waits for SpringBoard):
+   - `"loaded"`: it is in. Look with `screen`.
+   - `"not loaded"`: SpringBoard is up without it. Check the filter's bundle and that the
+     dylib has an arm64e slice.
+   - `"crashed"`: the tweak was taken out again and SpringBoard is back. The answer's `log`
+     has the crashed SpringBoard's last lines; the exception or the faulting hook is there.
+     Fix it and install again.
+   For an app's bundle the app is ended instead: `open` it, then look.
+3. Look with `screen`, and read your lines with `log match=PREFIX`.
+4. To find what to hook, explore from inside: a tweak that logs class names, a view's
+   superviews, or who calls a method (`NSThread.callStackSymbols`), read back with `log`.
+
+Things to know: the system is iOS 27 on arm64e with pointer authentication not enforced;
+there is no debugger; hook Objective-C methods and exported functions. SpringBoard often
+draws text through a wrapper view that keeps a picture, so set text through the wrapper. On
+an iPhone Duo, `hinge angle=N` moves the hinge and UIKit's `UIHingeInteraction` reports it.
+`exec` runs as root inside that iOS only: use it for the task, and do not delete or reset
+things there without telling the user.
 
 ## What the user controls
 

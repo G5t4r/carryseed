@@ -934,6 +934,137 @@ static void pasteFromHost(BOOL image) {
   [result writeToFile:kPasteResult atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+// "-run": the host (the web panel, for `carryseed exec` and `carryseed tweak`) left a command
+// in kRunRequest, a JSON object: "argv" (the program by its full path, and its arguments),
+// "user" ("root", the default, or "mobile"), "timeout" (seconds, 60 by default, 1800 at
+// most), "cwd". It is run with its output, both streams, in kRunOutput, and kRunResult then
+// says "exit N", "signal N", "timeout", or "error WHY". One at a time.
+// The request counts only as a file that root owns and no one else can write: the host
+// writes it from outside iOS, and a program inside iOS that writes "-run" to the command
+// pipe has no such file to offer.
+static NSString *const kRunRequest = @"/private/var/idroid/run-request";
+static NSString *const kRunOutput = @"/private/var/idroid/run-output";
+static NSString *const kRunResult = @"/private/var/idroid/run-result";
+
+static NSString *runCommand(NSDictionary *request) {
+  NSArray *args = request[@"argv"];
+  if (![args isKindOfClass:NSArray.class] || !args.count || args.count > 255) return @"error no argv";
+  char *argv[257];
+  int argc = 0;
+  for (id a in args) {
+    if (![a isKindOfClass:NSString.class]) return @"error argv is not text";
+    argv[argc++] = (char *)[a UTF8String];
+  }
+  argv[argc] = NULL;
+  if (argv[0][0] != '/') return @"error the program needs its full path";
+  BOOL mobile = [request[@"user"] isEqual:@"mobile"];
+  NSNumber *limit = request[@"timeout"];
+  double timeout = [limit isKindOfClass:NSNumber.class] ? MIN(MAX(limit.doubleValue, 1), 1800) : 60;
+  NSString *cwd = [request[@"cwd"] isKindOfClass:NSString.class] ? request[@"cwd"] : (mobile ? @"/var/mobile" : @"/");
+  int out = open(kRunOutput.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (out < 0) return [NSString stringWithFormat:@"error output: %s", strerror(errno)];
+  char *envp[] = {
+      (char *)packagesPath(),
+      (char *)(mobile ? "HOME=/var/mobile" : "HOME=/var/root"),
+      (char *)(mobile ? "USER=mobile" : "USER=root"),
+      (char *)(mobile ? "LOGNAME=mobile" : "LOGNAME=root"),
+      (char *)(jbRoothide ? "TMPDIR=/tmp" : "TMPDIR=/var/tmp"),
+      (char *)"TERM=dumb",
+      NULL,
+  };
+  // fork, not posix_spawn: the child changes its user before the program starts. Only
+  // async-signal-safe calls follow in the child.
+  const char *dir = cwd.fileSystemRepresentation;
+  pid_t child = fork();
+  if (child < 0) {
+    int e = errno;
+    close(out);
+    return [NSString stringWithFormat:@"error fork: %s", strerror(e)];
+  }
+  if (child == 0) {
+    setpgid(0, 0);
+    int null = open("/dev/null", O_RDONLY);
+    if (null >= 0) dup2(null, 0);
+    dup2(out, 1);
+    dup2(out, 2);
+    if (chdir(dir) != 0) chdir("/");
+    if (mobile && (setgid(501) != 0 || setuid(501) != 0)) _exit(126);
+    execve(argv[0], argv, envp);
+    const char *why = strerror(errno);
+    write(2, argv[0], strlen(argv[0]));
+    write(2, ": ", 2);
+    write(2, why, strlen(why));
+    write(2, "\n", 1);
+    _exit(127);
+  }
+  close(out);
+  int status = 0;
+  CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + timeout;
+  for (;;) {
+    pid_t r = waitpid(child, &status, WNOHANG);
+    if (r == child) break;
+    if (r < 0 && errno != EINTR) return [NSString stringWithFormat:@"error wait: %s", strerror(errno)];
+    if (CFAbsoluteTimeGetCurrent() > deadline) {
+      kill(-child, SIGKILL);
+      kill(child, SIGKILL);
+      while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+      return @"timeout";
+    }
+    usleep(20000);
+  }
+  if (WIFSIGNALED(status)) return [NSString stringWithFormat:@"signal %d", WTERMSIG(status)];
+  return [NSString stringWithFormat:@"exit %d", WEXITSTATUS(status)];
+}
+
+static void runForHost(void) {
+  const char *file = kRunRequest.fileSystemRepresentation;
+  struct stat st;
+  NSDictionary *request = nil;
+  if (lstat(file, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == 0 && !(st.st_mode & 077)) {
+    NSData *data = [NSData dataWithContentsOfFile:kRunRequest];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([parsed isKindOfClass:NSDictionary.class]) request = parsed;
+  }
+  unlink(file);
+  if (!request) {
+    [@"error no request" writeToFile:kRunResult atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    return;
+  }
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ queue = dispatch_queue_create("dev.idroid.installd.run", DISPATCH_QUEUE_SERIAL); });
+  dispatch_async(queue, ^{
+    NSString *result = runCommand(request);
+    NSLog(@"run for the host: %@: %@", [request[@"argv"] firstObject], result);
+    [result writeToFile:kRunResult atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  });
+}
+
+// "-kill BUNDLE": ends the processes of one app (it and its extensions), for the host to
+// start it again with a tweak installed since. kKillResult says how many, or why none.
+static NSString *const kKillResult = @"/private/var/idroid/kill-result";
+
+static void killAppForHost(NSString *ident) {
+  NSString *result = @"not installed";
+  LSApplicationProxy *proxy = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:ident];
+  NSString *dir = proxy.bundleURL.path.stringByResolvingSymlinksInPath;
+  if (dir.length) {
+    NSString *prefix = [dir stringByAppendingString:@"/"];
+    static pid_t pids[8192];
+    int n = proc_listallpids(pids, sizeof pids), ended = 0;
+    for (int i = 0; i < n && i < (int)(sizeof pids / sizeof pids[0]); ++i) {
+      char path[PATH_MAX];
+      if (pids[i] <= 1 || proc_pidpath(pids[i], path, sizeof path) <= 0) continue;
+      NSString *p = @(path);
+      if (([p hasPrefix:prefix] || [[@"/private" stringByAppendingString:p] hasPrefix:prefix]) && kill(pids[i], SIGKILL) == 0)
+        ended++;
+    }
+    result = [NSString stringWithFormat:@"ended %d", ended];
+  }
+  NSLog(@"kill %@ for the host: %@", ident, result);
+  [result writeToFile:kKillResult atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static void openAppByte(char c) {
   static char line[256];
   static size_t len;
@@ -977,6 +1108,14 @@ static void openAppByte(char c) {
   }
   if (!strcmp(line, "-paste") || !strcmp(line, "-paste-image")) {
     pasteFromHost(line[6] != 0);
+    return;
+  }
+  if (!strcmp(line, "-run")) {
+    runForHost();
+    return;
+  }
+  if (!strncmp(line, "-kill ", 6)) {
+    killAppForHost([NSString stringWithUTF8String:line + 6]);
     return;
   }
   if (!strcmp(line, "-respring")) {

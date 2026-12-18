@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -49,6 +50,7 @@ namespace idroid::proc {
 const char* g_guest_env[16];
 int g_nguest_env = 0;
 bool g_sileo_enabled = false;
+bool g_develop = false;
 bool g_tweaks_enabled = false;
 bool g_roothide = false;
 char g_jb[256] = "/var/jb";
@@ -502,6 +504,21 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     const bool tweaks_opt_in = (g_tweaks_enabled || g_roothide) && g_sileo_enabled;
     const bool is_springboard =
         strcmp(path_buf, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0;
+    // The device's panel, having taken out the tweak that crashed SpringBoard (carryseed tweak
+    // install), asks for tweaks again without a restart of iOS: this file ends safe mode.
+    if (tweaks_opt_in && is_springboard && g) {
+      char reset_hp[path::kMax], note_hp[path::kMax];
+      if (path::resolve("/private/var/idroid/safe-mode-reset", false, reset_hp) == 0 && unlink(reset_hp) == 0) {
+        g->sb_tweak_crashes.store(0, std::memory_order_release);
+        {
+          shm::Hold h(g->lock);
+          g->sb_culprit[0] = 0;
+          g->sb_culprit_exact = false;
+        }
+        if (path::resolve("/private/var/idroid/safe-mode.txt", false, note_hp) == 0) unlink(note_hp);
+        logf("ikernel: safe mode reset");
+      }
+    }
     const bool safe_mode_active =
         tweaks_opt_in && g && g->sb_tweak_crashes.load(std::memory_order_acquire) >= 2;
     if (tweaks_opt_in && is_springboard && g) {
@@ -580,6 +597,49 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
           }
         }
         if (injected) self().tweak_injected = true;
+      }
+    }
+
+    // --develop (a device its user develops on): what SpringBoard and apps write to stderr and
+    // stdout is kept in /private/var/idroid/logs/BUNDLE.log, the run before in
+    // BUNDLE.previous.log, for `carryseed log`. launchd gives them /dev/null; only that is
+    // replaced. OS_ACTIVITY_DT_MODE has os_log and NSLog write there too, as under Xcode.
+    if (g_develop && is_tweak_target(path_buf)) {
+      char exe_hp[path::kMax], id[256] = {}, dir_hp[path::kMax];
+      if (is_springboard) snprintf(id, sizeof id, "com.apple.springboard");
+      else if (path::resolve(path_buf, true, exe_hp) != 0 || !bundle::executable_bundle_id(exe_hp, id, sizeof id)) id[0] = 0;
+      bool plain = id[0] != 0;
+      for (const char* p = id; *p && plain; ++p)
+        plain = isalnum(static_cast<unsigned char>(*p)) || *p == '.' || *p == '-' || *p == '_';
+      auto null_or_closed = [](int fd) {
+        struct stat st, null_st;
+        if (fstat(fd, &st) != 0) return true;
+        return S_ISCHR(st.st_mode) && stat("/dev/null", &null_st) == 0 && st.st_rdev == null_st.st_rdev;
+      };
+      if (plain && id[0] != '.' && path::resolve("/private/var/idroid/logs", false, dir_hp) == 0 && null_or_closed(2)) {
+        mkdir(dir_hp, 0755);
+        char log_hp[path::kMax + 320], previous_hp[path::kMax + 320];
+        snprintf(log_hp, sizeof log_hp, "%s/%s.log", dir_hp, id);
+        snprintf(previous_hp, sizeof previous_hp, "%s/%s.previous.log", dir_hp, id);
+        rename(log_hp, previous_hp);
+        // O_APPEND: the panel cuts a file that grew long, and writing goes on at its new end.
+        int lfd = open(log_hp, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+        if (lfd >= 0) {
+          const bool out_too = null_or_closed(1);
+          dup2(lfd, 2);
+          if (out_too) dup2(lfd, 1);
+          if (lfd > 2) close(lfd);
+          bool has = false;
+          for (int i = 0; i < nenv && !has; ++i) has = strncmp(envp[i], "OS_ACTIVITY_DT_MODE=", 20) == 0;
+          if (!has) {
+            char** new_envp = static_cast<char**>(realloc(envp, static_cast<size_t>(nenv + 2) * sizeof(char*)));
+            if (new_envp) {
+              envp = new_envp;
+              envp[nenv++] = strdup("OS_ACTIVITY_DT_MODE=1");
+              envp[nenv] = nullptr;
+            }
+          }
+        }
       }
     }
   }

@@ -1008,6 +1008,506 @@ def restart_springboard(fifo=None):
     return _send_app_command(b"-respring\n", fifo)
 
 
+# ---- Development (carryseed push, pull, exec, kill, tweak): off unless the device was started
+# with it on (Settings > Agents > Develop on the Mac: "develop" in IDROID_PACKAGES). It lets
+# whoever reaches this panel run anything inside this iOS, as root.
+
+DEVELOP_FILE_LIMIT = 256 * 1024 * 1024
+DEVELOP_OUTPUT_LIMIT = 1024 * 1024
+_run_lock = threading.Lock()
+
+
+def develop_enabled():
+    return "develop" in os.environ.get("IDROID_PACKAGES", "").split(",")
+
+
+def guest_path(path, root=None, create_parents=False, owner=None):
+    """The file in this VM that iOS's absolute path names: under the root, with iOS's own
+    links followed inside it (an absolute link's target is iOS's, not the VM's). The last
+    component is not followed. Raises ValueError for a path that is not iOS's to name."""
+    root = Path(root or DATA / "root")
+    if not isinstance(path, str) or not path.startswith("/") or "\0" in path or len(path) > 1024:
+        raise ValueError("path must be an absolute path in iOS")
+    parts = [p for p in path.split("/") if p and p != "."]
+    if not parts or ".." in parts:
+        raise ValueError("path must name a file, without ..")
+    here, links = root, 0
+    pending = parts[:-1]
+    while pending:
+        name = pending.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            here = here.parent if here != root else root
+            continue
+        step = here / name
+        if step.is_symlink():
+            links += 1
+            if links > 40:
+                raise ValueError("too many links in the path")
+            target = os.readlink(step)
+            if target.startswith("/"):
+                here = root
+            pending = [p for p in target.split("/") if p] + pending
+            continue
+        if not step.exists():
+            if not create_parents:
+                raise ValueError("no such folder: " + "/" + "/".join(step.relative_to(root).parts))
+            step.mkdir(mode=0o755)
+            if owner is not None:
+                os.chown(step, owner, owner)
+        elif not step.is_dir():
+            raise ValueError("not a folder: " + name)
+        here = step
+    return here / parts[-1]
+
+
+def _owner_id(owner):
+    if owner in (None, "root"):
+        return 0
+    if owner == "mobile":
+        return 501
+    raise ValueError('owner must be "root" or "mobile"')
+
+
+def push_file(path, content, mode=0o644, owner=None, root=None):
+    """Writes a file into iOS. Returns its size."""
+    if not isinstance(content, bytes) or len(content) > DEVELOP_FILE_LIMIT:
+        raise ValueError("the file is too large")
+    if not isinstance(mode, int) or mode & ~0o7777:
+        raise ValueError("mode must be permission bits")
+    uid = _owner_id(owner)
+    target = guest_path(path, root, create_parents=True, owner=uid)
+    if target.is_symlink() or target.is_dir():
+        raise ValueError("the path names a link or a folder")
+    fd, temp = tempfile.mkstemp(prefix=".push-", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+        os.chmod(temp, mode)
+        os.chown(temp, uid, uid)
+        os.replace(temp, target)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return len(content)
+
+
+def pull_file(path, root=None):
+    target = guest_path(path, root)
+    if target.is_symlink():
+        target = guest_path(os.path.join(os.path.dirname(path), os.readlink(target)), root)
+    if not target.is_file():
+        raise ValueError("no such file")
+    if target.stat().st_size > DEVELOP_FILE_LIMIT:
+        raise ValueError("the file is too large")
+    return target.read_bytes()
+
+
+def run_command(argv, user="root", timeout=60, cwd=None, fifo=None, data=None):
+    """Runs a program inside iOS through idroid-installd ("-run"). Returns its result
+    ("exit N", "signal N", "timeout", "error WHY"; None: iOS does not answer), its exit code
+    when it has one, and its output (both streams, the last megabyte)."""
+    if (not isinstance(argv, list) or not argv or len(argv) > 255
+            or not all(isinstance(a, str) and "\0" not in a for a in argv)):
+        raise ValueError("argv must be a list of strings")
+    if not argv[0].startswith("/"):
+        raise ValueError("the program needs its full path")
+    if user not in ("root", "mobile"):
+        raise ValueError('user must be "root" or "mobile"')
+    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 1 <= timeout <= 1800:
+        raise ValueError("timeout must be 1 to 1800 seconds")
+    request = {"argv": argv, "user": user, "timeout": timeout}
+    if cwd is not None:
+        if not isinstance(cwd, str) or not cwd.startswith("/"):
+            raise ValueError("cwd must be an absolute path")
+        request["cwd"] = cwd
+    folder = Path(data or DATA) / "root/private/var/idroid"
+    with _run_lock:
+        for name in ("run-output", "run-request"):
+            try:
+                (folder / name).unlink()
+            except OSError:
+                pass
+        fd = os.open(folder / "run-request", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(request, f)
+        os.chown(folder / "run-request", 0, 0)
+        result = _ask_installd(b"-run\n", "run-result", fifo, data, timeout + 10)
+        output = b""
+        try:
+            with open(folder / "run-output", "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - DEVELOP_OUTPUT_LIMIT))
+                output = f.read()
+        except OSError:
+            pass
+    code = None
+    if result and result.startswith("exit "):
+        try:
+            code = int(result[5:])
+        except ValueError:
+            pass
+    return {"result": result, "code": code, "output": output.decode("utf-8", "replace")}
+
+
+def kill_app(bundle, fifo=None, data=None):
+    """Ends an app's processes. Returns idroid-installd's answer: "ended N", "not installed"."""
+    _validate_bundle(bundle)
+    return _ask_installd(b"-kill " + bundle.encode() + b"\n", "kill-result", fifo, data, 5.0)
+
+
+def _jb_prefix(data=None):
+    """Where the packages are, as iOS names it: /var/jb, or roothide's jbroot. None: no packages."""
+    state = packages_state(data)
+    if not state.get("installed"):
+        return None
+    if state.get("scheme") == "roothide":
+        base = Path(data or DATA) / "root/private/var/containers/Bundle/Application"
+        for entry in sorted(base.glob(".jbroot-*")):
+            return "/var/containers/Bundle/Application/" + entry.name
+        return None
+    return "/var/jb"
+
+
+_TWEAK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}\Z")
+SPRINGBOARD = "com.apple.springboard"
+
+
+def _filter_bundles(plist):
+    """The bundle identifiers a tweak's filter names (Filter > Bundles)."""
+    try:
+        bundles = plistlib.loads(plist).get("Filter", {}).get("Bundles", [])
+    except Exception:
+        # The old text form, which Theos projects are written in and plistlib does not read:
+        # { Filter = { Bundles = ( "com.apple.springboard", com.apple.Preferences ); }; }
+        found = re.search(rb"\bBundles\s*=\s*\(([^)]*)\)", plist)
+        if not found or not re.search(rb"\bFilter\s*=", plist):
+            raise ValueError("the filter is not a property list") from None
+        bundles = [b.decode("utf-8", "replace").strip().strip('"')
+                   for b in re.split(rb"[,\s]+", found.group(1).strip()) if b.strip().strip(b'"')]
+    if not isinstance(bundles, list) or not all(isinstance(b, str) for b in bundles):
+        raise ValueError("the filter's Bundles must be a list of bundle identifiers")
+    return bundles
+
+
+def reload_bundles(bundles, fifo=None, data=None):
+    """Restarts what a tweak goes into, so that it is loaded (or gone): SpringBoard starts
+    again; an app is ended, to be opened again. Returns what was done, per bundle."""
+    done = {}
+    for bundle in dict.fromkeys(bundles):
+        if bundle == SPRINGBOARD:
+            done[bundle] = "restarted" if restart_springboard(fifo) else "iOS does not answer"
+            continue
+        try:
+            done[bundle] = kill_app(bundle, fifo, data) or "iOS does not answer"
+        except ValueError:
+            done[bundle] = "not a bundle identifier"
+    return done
+
+
+def guest_processes(name, proc="/proc"):
+    """The VM's process ids of the iOS processes running a program of this name (ikernel names
+    each one's first thread after its program, cut to 15 characters as Linux does)."""
+    found = []
+    try:
+        entries = os.listdir(proc)
+    except OSError:
+        return found
+    for entry in entries:
+        if entry.isdigit():
+            try:
+                if Path(proc, entry, "comm").read_text().strip() == name[:15]:
+                    found.append(int(entry))
+            except OSError:
+                pass
+    return sorted(found)
+
+
+def process_maps(pid, text, proc="/proc"):
+    """Whether a file whose path contains `text` is mapped in the process."""
+    try:
+        return text in Path(proc, str(pid), "maps").read_text(errors="replace")
+    except OSError:
+        return False
+
+
+def tweaks_loaded(names, folder_name="/TweakInject/", proc="/proc"):
+    """For each tweak name, the programs it is loaded in now (read from the VM's process
+    table: an iOS process is a process here, and a loaded dylib a mapped file)."""
+    loaded = {name: [] for name in names}
+    if not loaded:
+        return loaded
+    try:
+        entries = [e for e in os.listdir(proc) if e.isdigit()]
+    except OSError:
+        return loaded
+    for entry in entries:
+        try:
+            maps = Path(proc, entry, "maps").read_text(errors="replace")
+        except OSError:
+            continue
+        if folder_name not in maps:
+            continue
+        try:
+            program = Path(proc, entry, "comm").read_text().strip()
+        except OSError:
+            continue
+        for name in names:
+            if f"{folder_name}{name}.dylib" in maps and program not in loaded[name]:
+                loaded[name].append(program)
+    return loaded
+
+
+LOG_LIMIT = 8 * 1024 * 1024   # a log longer than this is cut to its last LOG_KEEP bytes
+LOG_KEEP = 1024 * 1024
+
+
+def log_folder(root=None):
+    return Path(root or DATA / "root") / "private/var/idroid/logs"
+
+
+def read_log(bundle, lines=200, match=None, previous=False, root=None):
+    """What an app (or SpringBoard) printed since it started: stderr, stdout, NSLog and os_log,
+    which ikernel keeps on a device started for development. previous: the run before, which
+    is where a crash's last words are. Returns the last `lines` lines (of those containing
+    `match`, if given)."""
+    _validate_bundle(bundle)
+    lines = max(1, min(int(lines), 5000))
+    file = log_folder(root) / (bundle + (".previous.log" if previous else ".log"))
+    try:
+        size = file.stat().st_size
+        with open(file, "rb") as f:
+            f.seek(max(0, size - 4 * 1024 * 1024))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return {"bundle": bundle, "lines": [], "started": False}
+    kept = text.splitlines()
+    if size > 4 * 1024 * 1024:
+        kept = kept[1:]
+    if match:
+        kept = [line for line in kept if match in line]
+    return {"bundle": bundle, "lines": kept[-lines:], "started": True, "size": size}
+
+
+def trim_logs(root=None, limit=LOG_LIMIT, keep=LOG_KEEP):
+    """Cuts the logs that grew long to their last part. The writers append (O_APPEND), so they
+    go on at the new end; a line written in the same instant can be lost."""
+    try:
+        files = list(log_folder(root).glob("*.log"))
+    except OSError:
+        return
+    for file in files:
+        try:
+            if file.stat().st_size <= limit:
+                continue
+            with open(file, "r+b") as f:
+                f.seek(-keep, os.SEEK_END)
+                tail = f.read()
+                tail = tail[tail.find(b"\n") + 1:]
+                f.seek(0)
+                f.truncate()
+            with open(file, "ab") as f:
+                f.write(b"[Carryseed cut the log here]\n" + tail)
+        except OSError:
+            pass
+
+
+def trim_logs_forever():
+    while True:
+        time.sleep(20)
+        trim_logs()
+
+
+def watch_springboard(before, tweak=None, settle=6.0, timeout=40.0, proc="/proc", data=None, now=time.monotonic, sleep=time.sleep):
+    """After SpringBoard was told to restart: waits for the new one and says how it went.
+    "loaded": it stays up, with `tweak` (a tweak's name; None: any) mapped where one was to
+    be. "not loaded": up, without it. "crashed": it ended again, or is in safe mode.
+    "not restarted": no new SpringBoard within the timeout. `before`: its process ids when
+    the restart was asked for."""
+    deadline = now() + timeout
+    seen, crashes, up_since, current = set(before), 0, None, None
+    while now() < deadline:
+        pids = [p for p in guest_processes("SpringBoard", proc) if p not in before]
+        if pids and pids[-1] != current:
+            if current is not None and current not in pids:
+                crashes += 1
+            current, up_since = pids[-1], now()
+        elif not pids and current is not None:
+            crashes += 1
+            current, up_since = None, None
+        if packages_state(data).get("safeMode") or crashes >= 2:
+            return "crashed"
+        if current is not None and now() - up_since >= settle:
+            if crashes:
+                return "crashed"
+            if tweak is None:
+                return "loaded"
+            return "loaded" if process_maps(current, f"/{tweak}.dylib", proc) else "not loaded"
+        sleep(0.25)
+    return "crashed" if crashes else "not restarted"
+
+
+def end_safe_mode(fifo=None, root=None):
+    """Has SpringBoard start with tweaks again after the one that crashed it was taken out:
+    ikernel ends its safe mode when it finds this file (kernel/proc.cpp), at the restart."""
+    marker = Path(root or DATA / "root") / "private/var/idroid/safe-mode-reset"
+    try:
+        marker.write_bytes(b"")
+    except OSError:
+        return False
+    return restart_springboard(fifo)
+
+
+def crash_words(root=None, lines=40):
+    """The end of what the SpringBoard that crashed printed (its log of the run before)."""
+    for previous in (True, False):
+        found = read_log(SPRINGBOARD, lines, None, previous, root)["lines"]
+        if found:
+            return found
+    return []
+
+
+def tweak_folder(data=None):
+    prefix = _jb_prefix(data)
+    if prefix is None:
+        raise ValueError("packages are not set up on this device: turn on Packages and Tweaks first")
+    return prefix + "/usr/lib/TweakInject"
+
+
+def install_tweak(name, dylib, plist, fifo=None, data=None, root=None):
+    """A tweak as its two files: NAME.dylib (signed, at least ad hoc) and NAME.plist (its
+    filter). Puts them where ElleKit looks and restarts what the filter names."""
+    if not isinstance(name, str) or not _TWEAK_NAME.match(name):
+        raise ValueError("name must be letters, digits, and . _ + -")
+    if not isinstance(dylib, bytes) or dylib[:4] not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+        raise ValueError("the dylib is not a Mach-O file")
+    bundles = _filter_bundles(plist)
+    if not bundles:
+        raise ValueError("the filter names no bundle (Filter > Bundles)")
+    folder = tweak_folder(data)
+    before = guest_processes("SpringBoard")
+    push_file(f"{folder}/{name}.plist", plist, 0o644, "root", root)
+    push_file(f"{folder}/{name}.dylib", dylib, 0o755, "root", root)
+    answer = {"installed": name, "folder": folder, "reloaded": reload_bundles(bundles, fifo, data)}
+    if answer["reloaded"].get(SPRINGBOARD) == "restarted":
+        # SpringBoard is the one program a broken tweak takes the whole screen with: see that
+        # it comes up with the tweak in it, and take the tweak out again if it does not.
+        answer["springboard"] = watch_springboard(before, name, data=data)
+        if answer["springboard"] == "crashed":
+            answer["log"] = crash_words(root)
+            for file in (f"{folder}/{name}.dylib", f"{folder}/{name}.plist"):
+                try:
+                    guest_path(file, root).unlink()
+                except (OSError, ValueError):
+                    pass
+            answer["installed"] = None
+            answer["removed"] = name
+            answer["recovered"] = bool(end_safe_mode(fifo, root)) and \
+                watch_springboard(guest_processes("SpringBoard"), None, data=data) == "loaded"
+    return answer
+
+
+def list_tweaks(data=None, root=None):
+    """The tweaks in ElleKit's folder: name, the bundles of its filter, the dylib's size."""
+    try:
+        folder = guest_path(tweak_folder(data) + "/x", root).parent
+    except ValueError:
+        return []
+    found = []
+    for dylib in sorted(folder.glob("*.dylib")):
+        try:
+            bundles = _filter_bundles(dylib.with_suffix(".plist").read_bytes())
+        except (OSError, ValueError):
+            bundles = []
+        found.append({"name": dylib.stem, "bundles": bundles, "size": dylib.stat().st_size})
+    loaded = tweaks_loaded([tweak["name"] for tweak in found])
+    for tweak in found:
+        tweak["loadedIn"] = loaded[tweak["name"]]
+    return found
+
+
+def remove_tweak(name, fifo=None, data=None, root=None):
+    """Removes a tweak that install_tweak put there (a package's tweak is dpkg's to remove)."""
+    if not isinstance(name, str) or not _TWEAK_NAME.match(name):
+        raise ValueError("name must be letters, digits, and . _ + -")
+    folder = tweak_folder(data)
+    dylib = guest_path(f"{folder}/{name}.dylib", root)
+    plist = dylib.with_suffix(".plist")
+    if not dylib.is_file():
+        raise ValueError("no such tweak")
+    try:
+        bundles = _filter_bundles(plist.read_bytes())
+    except (OSError, ValueError):
+        bundles = []
+    dylib.unlink()
+    try:
+        plist.unlink()
+    except OSError:
+        pass
+    before = guest_processes("SpringBoard")
+    answer = {"removed": name, "reloaded": reload_bundles(bundles, fifo, data)}
+    if answer["reloaded"].get(SPRINGBOARD) == "restarted":
+        if packages_state(data).get("safeMode"):
+            end_safe_mode(fifo, root)
+        answer["springboard"] = "restarted" if watch_springboard(before, None, data=data) == "loaded" else "not up"
+    return answer
+
+
+def install_deb(deb, fifo=None, data=None, root=None):
+    """A package: dpkg installs it inside iOS, as root, with its scripts."""
+    if not isinstance(deb, bytes) or not deb.startswith(b"!<arch>\n"):
+        raise ValueError("not a .deb file")
+    prefix = _jb_prefix(data)
+    if prefix is None:
+        raise ValueError("packages are not set up on this device: turn on Packages and Tweaks first")
+    place = f"{prefix}/tmp/carryseed-{secrets.token_hex(4)}.deb"
+    push_file(place, deb, 0o644, "root", root)
+
+    def filters():
+        # The filters in ElleKit's folder, to see which this package brought or changed.
+        try:
+            folder = guest_path(prefix + "/usr/lib/TweakInject/x", root).parent
+            return {f.name: (f.stat().st_mtime_ns, f.stat().st_size, f) for f in folder.glob("*.plist")}
+        except (OSError, ValueError):
+            return {}
+
+    before = filters()
+    springboards = guest_processes("SpringBoard")
+    try:
+        package = run_command([prefix + "/usr/bin/dpkg-deb", "-f", place, "Package"], "root", 30, None, fifo, data)
+        package = (package.get("output") or "").strip() if package.get("code") == 0 else ""
+        answer = run_command([prefix + "/usr/bin/dpkg", "-i", place], "root", 600, None, fifo, data)
+        answer["package"] = package or None
+        bundles = []
+        if answer.get("code") == 0:
+            for name, (mtime, size, file) in filters().items():
+                if before.get(name, (None, None))[:2] != (mtime, size):
+                    try:
+                        bundles += _filter_bundles(file.read_bytes())
+                    except (OSError, ValueError):
+                        pass
+        answer["reloaded"] = reload_bundles(bundles, fifo, data)
+        if answer["reloaded"].get(SPRINGBOARD) == "restarted":
+            answer["springboard"] = watch_springboard(springboards, None, data=data)
+            if answer["springboard"] == "crashed" and re.fullmatch(r"[a-z0-9][a-z0-9.+-]+", package):
+                # As for a loose tweak: the package that crashed SpringBoard is taken off again.
+                answer["log"] = crash_words(root)
+                gone = run_command([prefix + "/usr/bin/dpkg", "-r", package], "root", 120, None, fifo, data)
+                answer["removed"] = package if gone.get("code") == 0 else None
+                answer["recovered"] = bool(end_safe_mode(fifo, root)) and \
+                    watch_springboard(guest_processes("SpringBoard"), None, data=data) == "loaded"
+        return answer
+    finally:
+        try:
+            guest_path(place, root).unlink()
+        except (OSError, ValueError):
+            pass
+
+
 def uninstall_app(bundle, fifo=None, root=None):
     _validate_bundle(bundle)
     if not any(app["bundle"] == bundle for app in installed_apps(root)):
@@ -1257,6 +1757,32 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
             self.end_headers()
             self.wfile.write(payload)
 
+        def _develop(self, what, data):
+            def blob(key):
+                value = data.get(key)
+                if not isinstance(value, str):
+                    raise ValueError(f"{key} is missing")
+                return base64.b64decode(value, validate=True)
+            if what == "push":
+                return {"size": push_file(data.get("path"), blob("data"), data.get("mode", 0o644), data.get("owner"))}
+            if what == "pull":
+                return {"data": base64.b64encode(pull_file(data.get("path"))).decode()}
+            if what == "exec":
+                return run_command(data.get("argv"), data.get("user", "root"), data.get("timeout", 60), data.get("cwd"))
+            if what == "kill":
+                return {"result": kill_app(data.get("bundle")) or "iOS does not answer"}
+            if what == "tweak":
+                if "deb" in data:
+                    return install_deb(blob("deb"))
+                if "remove" in data:
+                    return remove_tweak(data.get("remove"))
+                return install_tweak(data.get("name"), blob("dylib"), blob("plist"))
+            if what == "tweaks":
+                return {"tweaks": list_tweaks(), "packages": packages_state()}
+            if what == "log":
+                return read_log(data.get("bundle", SPRINGBOARD), data.get("lines", 200), data.get("match"), bool(data.get("previous")))
+            raise ValueError("no such development request")
+
         def do_GET(self):
             if self.path in ("/", "/index.html"):
                 body = HTML_PAGE.encode("utf-8")
@@ -1399,6 +1925,14 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 self.send_error(HTTPStatus.FORBIDDEN, "cross-origin or non-JSON control request rejected")
                 return
             n = int(self.headers.get("Content-Length", "0"))
+            develop = self.path.startswith("/api/dev/")
+            if develop and not develop_enabled():
+                self.send_error(HTTPStatus.FORBIDDEN, "development is off for this device")
+                return
+            if develop and n > DEVELOP_FILE_LIMIT * 4 // 3 + 65536:
+                self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the file is too large")
+                self.close_connection = True
+                return
             if self.path == "/api/paste" and n > (PASTE_IMAGE_LIMIT * 4 // 3 + 4096):
                 self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the picture is too large")
                 self.close_connection = True
@@ -1457,6 +1991,14 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                     self.send_error(HTTPStatus.BAD_REQUEST, str(e))
                 except OSError:
                     self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "could not leave the text")
+                return
+            if develop:
+                try:
+                    self._json(self._develop(self.path[len("/api/dev/"):], data if isinstance(data, dict) else {}))
+                except (ValueError, binascii.Error) as e:
+                    self.send_error(HTTPStatus.BAD_REQUEST, str(e))
+                except OSError as e:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, e.strerror or "could not do it")
                 return
             if self.path == "/api/respring":
                 self._json({"restarted": restart_springboard()})
@@ -1526,6 +2068,8 @@ def main():
     bridge.start()
     location = Location()
     threading.Thread(target=location.watch, daemon=True).start()
+    if develop_enabled():
+        threading.Thread(target=trim_logs_forever, daemon=True).start()
     srv = ThreadingHTTPServer((args.listen_host, args.listen_port), make_handler(bridge, battery, location))
     print(f"[web-panel] listening on http://{args.listen_host}:{args.listen_port}", flush=True)
     srv.serve_forever()

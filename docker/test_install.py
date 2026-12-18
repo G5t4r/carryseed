@@ -35,6 +35,196 @@ def ipa(files):
     return data
 
 
+class DevelopTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.data = Path(self.dir.name)
+        self.root = self.data / "root"
+        (self.root / "private/var/idroid").mkdir(parents=True)
+        (self.root / "private/var/jb/usr/lib/TweakInject").mkdir(parents=True)
+        (self.root / "var").symlink_to("private/var")
+        (self.data / "packages.json").write_text(json.dumps({"installed": True, "scheme": "rootless", "tweaks": True}))
+
+    def test_guest_path_follows_ios_links_inside_the_root(self):
+        self.assertEqual(panel.guest_path("/var/jb/usr/lib/x", self.root),
+                         self.root / "private/var/jb/usr/lib/x")
+        (self.root / "abs").symlink_to("/private/var/jb")
+        self.assertEqual(panel.guest_path("/abs/usr/x", self.root), self.root / "private/var/jb/usr/x")
+
+    def test_guest_path_refuses_what_is_not_ios(self):
+        (self.root / "out").symlink_to("../..")
+        for bad in ("relative", "/a/../b", "", "/", None, "/x\0y"):
+            with self.assertRaises(ValueError):
+                panel.guest_path(bad, self.root)
+        # A link that climbs stays at the root.
+        self.assertEqual(panel.guest_path("/out/etc/x", self.root, create_parents=True).parent, self.root / "etc")
+
+    def test_push_and_pull(self):
+        with patch.object(panel.os, "chown"):
+            self.assertEqual(panel.push_file("/var/mobile/a/b.txt", b"hello", 0o600, "mobile", self.root), 5)
+        self.assertEqual(panel.pull_file("/var/mobile/a/b.txt", self.root), b"hello")
+        self.assertEqual((self.root / "private/var/mobile/a/b.txt").stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(ValueError):
+            panel.pull_file("/var/mobile/none", self.root)
+        with self.assertRaises(ValueError):
+            panel.push_file("/var/mobile/x", b"", 0o644, "nobody", self.root)
+
+    def test_filter_bundles_reads_both_forms(self):
+        import plistlib
+        self.assertEqual(panel._filter_bundles(plistlib.dumps({"Filter": {"Bundles": ["com.apple.springboard"]}})),
+                         ["com.apple.springboard"])
+        self.assertEqual(panel._filter_bundles(b'{ Filter = { Bundles = ( "com.apple.springboard", com.apple.Preferences ); }; }'),
+                         ["com.apple.springboard", "com.apple.Preferences"])
+        with self.assertRaises(ValueError):
+            panel._filter_bundles(b"not a plist")
+
+    def test_run_command_leaves_a_request_only_root_can_write(self):
+        seen = {}
+
+        def answer(command, name, fifo, data, wait):
+            request = self.root / "private/var/idroid/run-request"
+            seen["command"], seen["mode"] = command, request.stat().st_mode & 0o777
+            seen["request"] = json.loads(request.read_text())
+            (self.root / "private/var/idroid/run-output").write_bytes(b"out\n")
+            return "exit 3"
+
+        with patch.object(panel, "_ask_installd", answer), patch.object(panel.os, "chown"):
+            result = panel.run_command(["/bin/x", "a b"], "mobile", 5, None, None, self.data)
+        self.assertEqual(result, {"result": "exit 3", "code": 3, "output": "out\n"})
+        self.assertEqual((seen["command"], seen["mode"]), (b"-run\n", 0o600))
+        self.assertEqual(seen["request"], {"argv": ["/bin/x", "a b"], "user": "mobile", "timeout": 5})
+        for bad in ([], ["relative"], "text", [1]):
+            with self.assertRaises(ValueError):
+                panel.run_command(bad, "root", 5, None, None, self.data)
+        with self.assertRaises(ValueError):
+            panel.run_command(["/bin/x"], "daemon", 5, None, None, self.data)
+
+    def test_install_list_and_remove_a_tweak(self):
+        dylib = b"\xca\xfe\xba\xbe" + b"\0" * 64
+        plist = b'{ Filter = { Bundles = ( "com.apple.springboard", "com.example.app" ); }; }'
+        with patch.object(panel, "restart_springboard", return_value=True), \
+                patch.object(panel, "watch_springboard", return_value="loaded"), \
+                patch.object(panel, "tweaks_loaded", return_value={"Demo": ["SpringBoard"]}), \
+                patch.object(panel, "kill_app", return_value="ended 1"), patch.object(panel.os, "chown"):
+            done = panel.install_tweak("Demo", dylib, plist, None, self.data, self.root)
+            self.assertEqual(done["reloaded"], {"com.apple.springboard": "restarted", "com.example.app": "ended 1"})
+            self.assertEqual((done["installed"], done["springboard"]), ("Demo", "loaded"))
+            self.assertEqual(panel.list_tweaks(self.data, self.root),
+                             [{"name": "Demo", "bundles": ["com.apple.springboard", "com.example.app"], "size": 68,
+                               "loadedIn": ["SpringBoard"]}])
+            self.assertEqual(panel.remove_tweak("Demo", None, self.data, self.root)["removed"], "Demo")
+        self.assertEqual(panel.list_tweaks(self.data, self.root), [])
+        for name, body, filt in (("../x", dylib, plist), ("Demo", b"text", plist), ("Demo", dylib, b"{ Filter = { Bundles = ( ); }; }")):
+            with self.assertRaises(ValueError):
+                panel.install_tweak(name, body, filt, None, self.data, self.root)
+
+    def test_a_tweak_that_crashes_springboard_is_taken_out_again(self):
+        dylib = b"\xca\xfe\xba\xbe" + b"\0" * 64
+        plist = b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }'
+        logs = self.root / "private/var/idroid/logs"
+        logs.mkdir()
+        (logs / "com.apple.springboard.previous.log").write_text("starting\n*** Terminating app: Demo\n")
+        with patch.object(panel, "restart_springboard", return_value=True), \
+                patch.object(panel, "guest_processes", return_value=[7]), \
+                patch.object(panel, "watch_springboard", side_effect=["crashed", "loaded"]), patch.object(panel.os, "chown"):
+            done = panel.install_tweak("Demo", dylib, plist, None, self.data, self.root)
+        self.assertEqual((done["installed"], done["removed"], done["springboard"], done["recovered"]),
+                         (None, "Demo", "crashed", True))
+        self.assertEqual(done["log"][-1], "*** Terminating app: Demo")
+        self.assertEqual(list((self.root / "private/var/jb/usr/lib/TweakInject").iterdir()), [])
+        # ikernel ends its safe mode on finding this.
+        self.assertTrue((self.root / "private/var/idroid/safe-mode-reset").exists())
+
+    def _proc(self, processes):
+        proc = self.data / "proc"
+        if proc.exists():
+            import shutil
+            shutil.rmtree(proc)
+        for pid, (name, maps) in processes.items():
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "comm").write_text(name + "\n")
+            (proc / str(pid) / "maps").write_text(maps)
+        (proc / "self").mkdir(parents=True, exist_ok=True)
+        return str(proc)
+
+    def test_watch_springboard(self):
+        mapped = "31-32 r-xp 0 fe:10 1 /data/root/private/var/jb/usr/lib/TweakInject/Demo.dylib\n"
+        clock = [0.0]
+        now = lambda: clock[0]
+
+        def run(steps, tweak="Demo"):
+            # steps: what the process table holds at each look, a quarter second apart.
+            clock[0] = 0.0
+            looks = iter(steps)
+            state = {"proc": self._proc(steps[0])}
+
+            def sleep(seconds):
+                clock[0] += seconds
+                following = next(looks, None)
+                if following is not None:
+                    state["proc"] = self._proc(following)
+
+            next(looks)
+            return panel.watch_springboard([5], tweak, settle=1.0, timeout=5.0, proc=state["proc"],
+                                           data=self.data, now=now, sleep=sleep)
+
+        old, new, bare = {5: ("SpringBoard", "")}, {9: ("SpringBoard", mapped)}, {9: ("SpringBoard", "")}
+        self.assertEqual(run([old, new]), "loaded")
+        self.assertEqual(run([old, bare]), "not loaded")
+        self.assertEqual(run([old, bare], tweak=None), "loaded")
+        self.assertEqual(run([old]), "not restarted")
+        self.assertEqual(run([old, new, {}, {11: ("SpringBoard", mapped)}]), "crashed")
+        self.assertEqual(run([old, new, {11: ("SpringBoard", mapped)}, {13: ("SpringBoard", "")}]), "crashed")
+        (self.root / "private/var/idroid/safe-mode.txt").write_text("crashes=2\n")
+        self.assertEqual(run([old, bare]), "crashed")
+
+    def test_tweaks_loaded_reads_the_process_table(self):
+        proc = self._proc({3: ("SpringBoard", "a /x/TweakInject/Demo.dylib\n"), 4: ("Preferences", "a /x/TweakInject/Other.dylib\n"),
+                           5: ("launchd", "a /usr/lib/dyld\n")})
+        self.assertEqual(panel.tweaks_loaded(["Demo", "Other", "None"], proc=proc),
+                         {"Demo": ["SpringBoard"], "Other": ["Preferences"], "None": []})
+        self.assertEqual(panel.guest_processes("SpringBoard", proc), [3])
+
+    def test_read_log(self):
+        logs = self.root / "private/var/idroid/logs"
+        logs.mkdir()
+        (logs / "com.example.app.log").write_text("".join(f"line {i}\n" for i in range(300)) + "Demo: hooked\n")
+        (logs / "com.example.app.previous.log").write_text("before\n")
+        got = panel.read_log("com.example.app", 2, None, False, self.root)
+        self.assertEqual((got["lines"], got["started"]), (["line 299", "Demo: hooked"], True))
+        self.assertEqual(panel.read_log("com.example.app", 50, "Demo", False, self.root)["lines"], ["Demo: hooked"])
+        self.assertEqual(panel.read_log("com.example.app", 50, None, True, self.root)["lines"], ["before"])
+        self.assertEqual(panel.read_log("com.example.none", 50, None, False, self.root), {"bundle": "com.example.none", "lines": [], "started": False})
+        with self.assertRaises(ValueError):
+            panel.read_log("../x", 50, None, False, self.root)
+
+    def test_trim_logs_keeps_the_end(self):
+        logs = self.root / "private/var/idroid/logs"
+        logs.mkdir()
+        (logs / "a.log").write_text("".join(f"line {i}\n" for i in range(1000)))
+        (logs / "b.log").write_text("short\n")
+        with open(logs / "a.log", "ab") as writer:  # as ikernel holds it
+            panel.trim_logs(self.root, limit=2000, keep=200)
+            writer.write(b"after\n")
+        text = (logs / "a.log").read_text()
+        self.assertTrue(text.startswith("[Carryseed cut the log here]\n"))
+        self.assertTrue(text.endswith("line 999\nafter\n"))
+        self.assertLess(len(text), 300)
+        self.assertEqual((logs / "b.log").read_text(), "short\n")
+
+    def test_no_tweaks_without_packages(self):
+        (self.data / "packages.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            panel.install_tweak("Demo", b"\xca\xfe\xba\xbe", b'{ Filter = { Bundles = ( "a.b" ); }; }', None, self.data, self.root)
+
+    def test_development_is_off_unless_the_device_was_started_with_it(self):
+        with patch.dict(panel.os.environ, {"IDROID_PACKAGES": "sileo,tweaks"}):
+            self.assertFalse(panel.develop_enabled())
+        with patch.dict(panel.os.environ, {"IDROID_PACKAGES": "sileo,tweaks,develop"}):
+            self.assertTrue(panel.develop_enabled())
+
+
 class PasteTests(unittest.TestCase):
     PNG = b"\x89PNG\r\n\x1a\nimage"
 

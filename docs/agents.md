@@ -16,6 +16,11 @@ Open **Carryseed > Settings… > Agents**:
   screen and read the text on it.
 - **Let agents control devices** also lets them act. Without it they can only look.
 
+A device has one more switch of its own, **Settings > General > Develop on this device**
+(0.9): on such a device the command, and so an agent, can also put files into iOS, run
+programs in it as root, install tweaks and read apps' logs. See
+[Developing tweaks](tweak-development.md).
+
 Both are for every device and stay as you set them. The page shows the path of the `carryseed`
 command, which is how an agent connects:
 

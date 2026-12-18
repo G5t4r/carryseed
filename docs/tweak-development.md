@@ -1,0 +1,185 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Developing tweaks
+
+Since 0.9 a device in Carryseed is a place to write tweaks. Build a tweak on the Mac, put it
+into iOS with one command, and a few seconds later the command tells you whether SpringBoard
+came up with it, while the change is on the device's screen. No jailbroken iPhone, no cable,
+and a tweak that crashes SpringBoard is taken out again by itself.
+
+The same commands are tools of `carryseed mcp`, so a coding agent can do the loop for you:
+write the hook, install it, look at the screen, read the log, try again.
+
+![Developing a tweak on a device: write the hook, build it, carryseed tweak install, SpringBoard restarts, look at the screen and the log; the commands for tweaks and for the inside of iOS; install waits for the result, a crash is undone, logs come to the Mac, one device is chosen on purpose, and iPhone Duo comes first](../site/static/diagrams/tweak-loop.svg)
+
+It works on the iPhones and iPads. iPhone Duo is the model it is developed on first: a tweak
+can be tried on both of its screens and with the hinge at any angle, which no phone on your
+desk does on command.
+
+This is the first stage of [the plan](https://github.com/everettjf/carryseed/blob/main/PLAN-0.9.md)
+for Carryseed as a tweak development platform. Crash reports with symbols, tools for reading
+the system's own code, and a debugger are the stages after it.
+
+## Set up, once
+
+1. **A device to develop on.** In the device's **Settings > General**, turn on **Develop on
+   this device**. It lets the `carryseed` command, and an agent you let control devices, put
+   files into this device's iOS, run programs in it as root, install tweaks and read what its
+   apps print. Everything inside that iOS is then open to whoever runs the command; the Mac
+   is not, and neither are your other devices. Use a device you keep for development.
+2. **Packages and tweaks** for it: **Settings > Packages > Rootless**, with **Tweaks** on
+   ([Packages and tweaks](packages.md)).
+3. **The command.** In **Settings > Agents** turn on **Let agents see devices' screens** and
+   **Let agents control devices**: the `carryseed` command works through the same service
+   whether you type it or an agent does.
+4. Restart the device, then ready it for tweaks. This installs
+   [ElleKit](https://ellekit.space/), which loads them, from its own package source:
+
+   ```sh
+   carryseed tweak setup
+   ```
+
+## A first tweak
+
+[`examples/tweaks/LockText`](https://github.com/everettjf/carryseed/tree/main/examples/tweaks/LockText)
+changes the Lock Screen's "Swipe up to open" to a text of yours. It is one file and builds with
+Xcode's iOS SDK alone:
+
+```sh
+cd examples/tweaks/LockText
+./build.sh
+carryseed tweak install file=LockText.dylib
+```
+
+```json
+{
+  "installed" : "LockText",
+  "reloaded" : { "com.apple.springboard" : "restarted" },
+  "springboard" : "loaded"
+}
+```
+
+`tweak install` copies the dylib and its filter (`LockText.plist`, beside it) into ElleKit's
+folder and restarts what the filter names: SpringBoard starts again, an app is ended so that
+you open it afresh. A dylib without a signature is signed ad hoc on the way (iOS loads only
+signed code). Where SpringBoard was restarted the command waits for it, about seven seconds,
+and says how it went:
+
+| `springboard` | What happened |
+| --- | --- |
+| `loaded` | SpringBoard is up and the tweak is in it. |
+| `not loaded` | SpringBoard is up without it: check the filter and that the dylib has an `arm64e` slice. |
+| `crashed` | SpringBoard ended twice with it. The tweak was taken out again (`removed`), SpringBoard is back as before, and `log` holds the last lines the crashed one printed, the exception among them. |
+
+```sh
+carryseed screen out=lock.png          # what is on the screen now
+carryseed tweak list                   # the tweaks put in this way, what each goes into, and where it is loaded now
+carryseed tweak remove name=LockText   # takes it out and restarts the same
+```
+
+## On an iPhone Duo
+
+[`examples/tweaks/HingeText`](https://github.com/everettjf/carryseed/tree/main/examples/tweaks/HingeText)
+adds the hinge's angle to the Lock Screen's date line, live, on both screens: "Fri Dec 18 · 95°".
+It finds the label with one hook and reads the hinge with UIKit's own `UIHingeInteraction`.
+Install it, lock the Duo, and move the hinge slider in its window, or from the command line:
+
+```sh
+carryseed tweak install file=examples/tweaks/HingeText/HingeText.dylib
+carryseed hinge angle=95
+carryseed log match=HingeText lines=5
+```
+
+## Reading what a tweak prints
+
+On a device you develop on, Carryseed keeps what SpringBoard and every app print: `NSLog`,
+`os_log`, and anything written to stderr or stdout, a tweak's lines among them.
+
+```sh
+carryseed log                                   # SpringBoard, the last 200 lines
+carryseed log match=LockText                    # only your tweak's lines
+carryseed log bundle=com.apple.Preferences      # an app, since it was opened
+carryseed log previous=true lines=60            # the run before: a crash's last words
+```
+
+The log is of the current run of that program and the one before it, and of the current
+start of the device. A log that grows past 8 MB is cut to its last megabyte.
+
+## With Theos
+
+A [Theos](https://theos.dev/) project needs nothing changed. Build its package for rootless
+and install the `.deb`:
+
+```sh
+make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+carryseed tweak install file=packages/com.example.mytweak_0.0.1_iphoneos-arm64.deb
+```
+
+Carryseed installs it with `dpkg`, restarts what its tweaks go into, and waits for SpringBoard
+as above; a package that crashes SpringBoard is removed again. Remove one yourself as any
+package: `carryseed exec sh="dpkg -r com.example.mytweak"`, or in Sileo.
+
+## The commands
+
+| Command | What it does |
+| --- | --- |
+| `tweak setup` | Installs ElleKit, once per device. |
+| `tweak install file=X.dylib [filter=X.plist] [name=NAME]` | Puts a loose tweak in, restarts what its filter names, and says how SpringBoard took it. |
+| `tweak install file=X.deb` | The same for a package. |
+| `tweak list`, `tweak remove name=NAME` | The loose tweaks, with the programs each is loaded in; takes one out. |
+| `log [bundle=B] [lines=N] [match=TEXT] [previous=true]` | What SpringBoard (or an app) printed. |
+| `exec [user=mobile] [timeout=S] -- /path/of/program ARGS` | Runs a program in iOS, as root unless `user=mobile`; answers with its output and how it ended. |
+| `exec sh="a shell line"` | The same through the packages' shell, with their tools on the path. |
+| `push file=FILE path=/path/in/ios [owner=mobile] [mode=755]` | Copies a file of the Mac into iOS (up to 256 MB). |
+| `pull path=/path/in/ios file=FILE` | Copies a file of iOS to the Mac. |
+| `kill bundle=BUNDLE` | Ends an app, to open it again with `open`. |
+
+Each takes `device=NAME` where several devices are running. `carryseed mcp` has the same as
+tools (`tweak`, `log`, `exec`, `push`, `pull`, `kill`), and the
+[skill](agents.md#the-quick-way-paste-a-prompt) teaches an agent the loop:
+`carryseed skill install`, then ask it for a tweak.
+
+## Let an agent write it
+
+With the skill installed, a request is enough:
+
+> On my iPhone Duo in Carryseed, write a tweak that shows the battery percentage in the Lock
+> Screen's date line.
+
+The agent writes the file, builds it, runs `tweak install`, reads `springboard` in the answer,
+looks at the screen with `screen`, and reads `log` when the hook does not take. A wrong guess
+costs it ten seconds and nothing else: a crash is undone before it looks again. You watch all
+of it on the device's window and can stop it there.
+
+## What is different from a jailbroken iPhone
+
+- Pointer authentication is not enforced and code signatures are not checked beyond being
+  present, so a hook that works here can still fail on a device for those reasons.
+- There is no debugger yet: `debugserver` and `lldb` cannot attach. It is the last stage of
+  the plan.
+- A hook placed farther than 128 MB from its target relies on an exception ElleKit catches;
+  hooks of system functions and Objective-C methods, the usual ones, do not.
+- RootHide: `tweak setup` and loose tweaks are for rootless. With RootHide, install packages
+  in Sileo.
+- Apple Watch has no packages and no development commands.
+- A device you develop on runs with `OS_ACTIVITY_DT_MODE` set for SpringBoard and apps, as
+  under Xcode, so that their logging can be read. Turn **Develop on this device** off for a
+  device you do not develop on.
+
+## How it works
+
+- The device's panel in the VM (`docker/web-panel.py`, `/api/dev/…`) takes the requests, only
+  on a device started with Develop on, and only from the Mac itself. Files are written straight
+  into iOS's root, with iOS's own links followed inside it.
+- Programs are started by Carryseed's daemon in iOS (`guest/installer`), which is root there:
+  the panel leaves a request only root can write, and the daemon runs it with a time limit and
+  returns the output.
+- Tweaks are loaded as before: `ikernel` adds ElleKit's injector to SpringBoard and to apps
+  when they start ([Packages and tweaks](packages.md#how-it-works)).
+- An iOS process is a Linux process in the VM, so the panel sees from the VM's process table
+  when SpringBoard ends and starts and which dylibs each program has mapped: that is how
+  `tweak install` knows "loaded" from "crashed", and `tweak list` where a tweak is loaded.
+- With `--develop`, `ikernel` points the stderr and stdout of SpringBoard and apps, which
+  launchd leaves at `/dev/null`, to a file per bundle under `/private/var/idroid/logs`.
+- After the panel has taken a crashing tweak out, it leaves a mark that ends `ikernel`'s
+  [safe mode](packages.md) at SpringBoard's next start, so tweaks load again without
+  restarting iOS.

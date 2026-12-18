@@ -134,6 +134,7 @@ bool assumed_identity();
 extern const char* g_guest_env[16];
 extern int g_nguest_env;
 extern bool g_sileo_enabled;  // --sileo or --roothide: the packages are on this boot
+extern bool g_develop;         // --develop: SpringBoard's and apps' output is kept (see exec)
 extern bool g_tweaks_enabled;  // --tweaks (with --sileo): managed tweak injection
 // --roothide JBROOT: the packages are roothide's, in that jbroot, and tweaks go into the apps
 // /private/var/idroid/tweak-apps.txt names (bundle identifiers, one a line), read at each exec.

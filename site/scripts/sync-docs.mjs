@@ -17,6 +17,7 @@ export const pages = [
   { src: 'docs/user-guide.md', id: 'user-guide', label: 'User guide', slug: '/' },
   { src: 'docs/packages.md', id: 'packages', label: 'Packages & tweaks (Sileo)' },
   { src: 'docs/agents.md', id: 'agents', label: 'Agents (MCP)' },
+  { src: 'docs/tweak-development.md', id: 'tweak-development', label: 'Developing tweaks' },
   { src: 'KNOWN-ISSUES.md', id: 'known-issues', label: 'Known issues', cut: "The rest of this file is iDroid's" },
   { src: 'tools/mac-panel/README.md', id: 'mac-app', label: 'The Mac app' },
   { src: 'docs/vm.md', id: 'build', label: 'Build Carryseed' },

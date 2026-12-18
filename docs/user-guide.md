@@ -266,6 +266,15 @@ it for you. Turn it on in **Settings > Agents**, run `carryseed skill install` t
 agent the `carryseed` command (or connect it to `carryseed mcp`), and ask: see
 [Agents](agents.md).
 
+## Develop tweaks
+
+A device is also a place to write tweaks (0.9): build one on the Mac, `carryseed tweak install`
+it, and a few seconds later the command says whether SpringBoard came up with it, with the
+change on the screen. `carryseed log` reads what SpringBoard and apps print, and a tweak that
+crashes SpringBoard is taken out again. By hand, or with a coding agent doing the loop. Turn
+on **Develop on this device** in the device's **Settings > General** and see
+[Developing tweaks](tweak-development.md).
+
 ## Stop, restart, start over
 
 Quit Carryseed to shut down Linux. Open it again to resume using your iOS data.

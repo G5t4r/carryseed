@@ -2429,6 +2429,7 @@ private final class Settings: NSObject {
     private let host = NSTextField(labelWithString: "")
     private let diskSize = NSTextField(labelWithString: "")
     private let reset = NSButton(title: "Reset iOS…", target: nil, action: nil)
+    private let develop = NSButton(checkboxWithTitle: "Develop on this device", target: nil, action: nil)
 
     // Off, rootless, roothide (the menu's items, in this order).
     private let packagesKind = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -2469,7 +2470,21 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, diskSize],
             [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
         ]
-        tabs.addTab("General", symbol: "gearshape", content: grid(rows), height: 360)
+        var general = rows
+        if vm.device.model.family != .watch {
+            // A device to develop on: the `carryseed` command, and an agent through it, may
+            // then reach inside this iOS (docs/tweak-development.md).
+            develop.state = vm.device.bool(forKey: GuestVM.developKey) ? .on : .off
+            develop.target = self
+            develop.action = #selector(changeDevelop)
+            develop.toolTip = "The carryseed command, and agents you let control devices, can put files into this \(vm.device.model.os), run programs in it as root, install tweaks and read its apps\u{2019} logs"
+            let note = NSTextField(wrappingLabelWithString: "For developing tweaks and apps (carryseed tweak, exec, push, log). Everything inside this device is then open to the command; the Mac is not. Applies on the next start.")
+            note.textColor = .secondaryLabelColor
+            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            note.widthAnchor.constraint(equalToConstant: 295).isActive = true
+            general += [[NSTextField(labelWithString: "Developer:"), develop], [NSGridCell.emptyContentView, note]]
+        }
+        tabs.addTab("General", symbol: "gearshape", content: grid(general), height: general.count > rows.count ? 446 : 360)
 
         slider.isContinuous = false
         slider.target = self
@@ -2633,6 +2648,10 @@ private final class Settings: NSObject {
 
     @objc private func showDisk() {
         NSWorkspace.shared.activateFileViewerSelecting([vm.disk])
+    }
+
+    @objc private func changeDevelop() {
+        vm.device.set(develop.state == .on, forKey: GuestVM.developKey)
     }
 
     @objc private func resetIOS() {
@@ -3470,7 +3489,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         return ControlDevice(id: vm.device.id, name: vm.device.name, model: model.name, system: model.os,
                              family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
                              panelPort: on ? vm.ports[0] : nil, web: on ? vm.webPanelURL : nil,
-                             turn: view.turn, front: window.isMainWindow)
+                             turn: view.turn, front: window.isMainWindow, develop: vm.develops)
     }
 
     // An agent's side of the window (ControlService): what it does, whether agents are stopped,
@@ -4665,7 +4684,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         let rest = (store?.devices ?? []).filter { device in !open.contains { $0.id == device.id } }.map {
             ControlDevice(id: $0.id, name: $0.name, model: $0.model.name, system: $0.model.os,
                           family: $0.model.family.rawValue, state: "Stopped", panelPort: nil, web: nil,
-                          turn: 0, front: false)
+                          turn: 0, front: false, develop: $0.bool(forKey: GuestVM.developKey))
         }
         return (open + rest).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }

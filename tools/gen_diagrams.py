@@ -515,4 +515,47 @@ open(f'{OUT}/device-storage.svg', 'w').write(svg(1200, 500, 'Where a device’s 
     'a copy with a progress bar and Cancel to another), and while that disk is away the device says Storage not '
     'connected.', ''.join(b)))
 
+# 12. Developing a tweak (0.9) -----------------------------------------------------------------
+b = [t(48, 66, 'Developing a tweak on a device', 30, weight=700),
+     t(48, 96, 'From a file on the Mac to a change on the screen in about ten seconds, by hand or by an agent (0.9).', 16, C['dim'])]
+b.append(box(32, 124, 1136, 82, C['violet'], r=18, alpha='10'))
+c, right = chain(52, 147, [('Write the hook', 'violet'), ('Build: clang, Theos', 'orange'), ('carryseed tweak install', 'pink'),
+                           ('SpringBoard restarts', 'blue'), ('Look: screen, log', 'green')], 15, 38, 34)
+b.append(c)
+check_fit('tweak-loop', right)
+b.append(t(1150, 196, 'and round again', 12, C['dim'], anchor='end'))
+rows = [('Tweaks', 'pink', [('tweak setup', 'pink'), ('tweak install X.dylib', 'pink'), ('tweak install X.deb', 'pink'),
+                            ('tweak list', 'pink'), ('tweak remove', 'pink')], 'ElleKit loads them'),
+        ('Inside iOS', 'teal', [('log: NSLog, os_log, stderr', 'teal'), ('exec: a program, as root', 'teal'), ('push', 'teal'),
+                                ('pull', 'teal'), ('kill', 'teal'), ('screen', 'teal')], 'also MCP tools')]
+for i, (name, col, items, note) in enumerate(rows):
+    y = 222 + i * 74
+    b.append(box(32, y, 1136, 60, C[col], r=16, alpha='10'))
+    b.append(t(52, y + 37, name, 16, weight=700))
+    x = 160
+    for label, pc in items:
+        p_, w = pill(x, y + 13, label, C[pc], 13, 34, mono=True)
+        b.append(p_); x += w + 8
+    check_fit('tweak-loop', x, 1010)
+    b.append(t(1150, y + 36, note, 12, C['dim'], anchor='end'))
+cards = [('It waits for the result', 'blue', ['install answers “loaded”,', '“not loaded” or “crashed”']),
+         ('A crash is undone', 'orange', ['the tweak is taken out and', 'SpringBoard comes back']),
+         ('Logs on the Mac', 'green', ['what SpringBoard and apps', 'print, this run and the last']),
+         ('One device, on purpose', 'yellow', ['“Develop on this device”,', 'off until you turn it on']),
+         ('iPhone Duo first', 'violet', ['both screens, and the', 'hinge at any angle'])]
+for i, (title, col, lines) in enumerate(cards):
+    x = 32 + i * 229
+    b.append(box(x, 380, 220, 100, C[col], r=16, alpha='16'))
+    b.append(t(x + 18, 412, title, 16, weight=700))
+    for j, line in enumerate(lines):
+        b.append(t(x + 18, 438 + j * 20, line, 13, '#dbe7e3'))
+open(f'{OUT}/tweak-loop.svg', 'w').write(svg(1200, 510, 'Developing a tweak on a device',
+    'The loop: write the hook, build it with clang or Theos, carryseed tweak install, SpringBoard restarts with it, '
+    'look at the screen and the log, and round again. Tweak commands: setup, install a dylib or a deb, list, remove. '
+    'Inside iOS: log reads what SpringBoard and apps print, exec runs a program as root, push and pull copy files, '
+    'kill ends an app, screen shows the result; all are MCP tools too. Install waits and answers loaded, not loaded or '
+    'crashed; a tweak that crashes SpringBoard is taken out again; logs are kept for this run and the last; it works '
+    'only on a device where Develop on this device is on; iPhone Duo is the first model, with both screens and the hinge.',
+    ''.join(b)))
+
 print('ok')

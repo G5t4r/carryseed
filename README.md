@@ -64,6 +64,10 @@ app's window.
 - Packages and tweaks (0.4): the [Sileo](https://getsileo.app/) package manager with rootless
   Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit. Both are off until
   you turn them on in Settings > Packages ([guide](docs/packages.md)).
+- Develop tweaks (0.9): build one on the Mac, and `carryseed tweak install` puts it into a device,
+  restarts SpringBoard and says whether it loaded; a tweak that crashes SpringBoard is taken out
+  again, and `carryseed log` reads what SpringBoard and apps print. Two examples are in
+  [examples/tweaks](examples/tweaks) ([guide](docs/tweak-development.md)).
 
 Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
 media engines. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
@@ -132,8 +136,8 @@ it helps others find the project.
 | 0.6 | Hardware and system interfaces: turn the phone to landscape, background apps closed when memory runs low as on an iPhone, and the network calls apps still missed |
 | 0.6.x | 0.6.2 a sign-off check for pull requests; 0.6.3 several iPhones side by side; 0.6.4 an Apple Watch beside them; 0.6.6 the iPhone Duo, folded (0.8.5: it unfolds onto its inner screen; 0.8.7: its hinge holds anywhere between, and the window folds with it); 0.6.7 an iPad, a faster boot and 120 Hz; 0.6.8 a home window that lists your devices; 0.6.9 fixes from upstream iDroid (non-English keyboards, deleted system apps that came back, Books, more IPAs install); 0.6.10 a model list (iPhone 14 Plus, iPhone 18 Pro and Pro Max added), each offered where your Mac can run it; 0.6.11 an iPad Air (0.8.8: the iPads have a camera); 0.8.9: Macs with an M1 no longer show a black window |
 | 0.7 | An AI that works your iPhone for you, part one: a local MCP server (off until you turn it on) lets an agent such as Claude Code see a device's screen, read its text, and tap, swipe, type and open apps ([docs/agents.md](docs/agents.md)). 0.7.1: `carryseed skill install` gives your agent the [skill](skills/carryseed/SKILL.md), and the command also starts and stops devices and installs apps |
-| **0.8** | **Part two, visible and safe** (current): the device's window shows what the AI does and has a Stop button; Carryseed asks you before the AI pays, sends or deletes; you can keep apps from it; it types in any language |
-| 0.9 | A place to develop tweaks: build one on the Mac, put it into a device with one command, and read its logs and crashes there |
+| 0.8 | Part two, visible and safe: the device's window shows what the AI does and has a Stop button; Carryseed asks you before the AI pays, sends or deletes; you can keep apps from it; it types in any language |
+| **0.9** | **A place to develop tweaks** (current), on an iPhone Duo first: build one on the Mac, `carryseed tweak install` puts it into a device and says whether SpringBoard loaded it, a tweak that crashes SpringBoard is taken out again, and `carryseed log` reads what SpringBoard and apps print ([docs/tweak-development.md](docs/tweak-development.md)). Next: crashes with symbols, tools to read the system's code, a debugger |
 | 0.10 | Talk to it (the Mac's own speech recognition), and a built-in assistant with your own API key |
 | 1.0 | Stable: updates itself, snapshots of the iOS data you can go back to, and the known issues that can be fixed, fixed |
 
@@ -177,6 +181,7 @@ built from these files.
 | --- | --- |
 | [docs/user-guide.md](docs/user-guide.md) | Setting up and using Carryseed |
 | [docs/packages.md](docs/packages.md) | Packages and tweaks: Sileo, Procursus and ElleKit (0.4) |
+| [docs/tweak-development.md](docs/tweak-development.md) | Developing tweaks on a device: install, logs, examples (0.9) |
 | [docs/how-it-works.md](docs/how-it-works.md) | How Carryseed runs iOS, in ideas |
 | [docs/mac-architecture.md](docs/mac-architecture.md) | The pieces on the Mac and in the VM, and how they connect |
 | [docs/vm.md](docs/vm.md) | Building Carryseed.app yourself |

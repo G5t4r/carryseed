@@ -96,13 +96,27 @@
 
 | 版本 | 内容 | 内核改动 |
 | --- | --- | --- |
-| 0.9.0 | A 通路 + B Theos 接入 + `tweak setup`；iPhone 14 | 无 |
+| 0.9.0 | A 通路 + B Theos 接入 + `tweak setup`；iPhone Duo 优先（已做完，见下） | 无 |
 | 0.9.1 | C 日志流、崩溃符号化、App 安全模式 | 小 |
 | 0.9.2 | D 静态逆向（原版缓存、`re` 命令）+ 端口转发 + Frida Gadget | 小（网络中继） |
 | 0.9.3 | E gdb-remote 服务端、`probe`、`debug` | 大 |
 | 0.9.4 | AI：skill、MCP、agent 测试、示例；18 Pro 和 Duo 上验证 tweak | 视验证结果 |
 
 先后的理由：0.9.0 就让现有 tweak 作者能用；AI 的循环到 0.9.2 就基本成立（装、看屏幕、看日志、Frida 插桩）；调试器价值高但最重，放在通路稳定之后。
+
+## 0.9.0 做完了什么（2026-12-18，在 iPhone Duo 上验证）
+
+- **Duo 能装包了**：`devices.json` 里 iPhone19,4 的 `packages` 打开；rootless Procursus、Sileo、apt 装 ElleKit 1.2 都正常。
+- **最大的风险已排除**：ElleKit 在 Duo 的 SpringBoard 里注入成功，`MSHookMessageEx`（ObjC 方法）和 `MSHookFunction`（共享缓存里的 C 函数 `sleep`，原函数可回调）都生效，没有触发远跳的 `brk`。
+- **通路**：installd 新增 `-run`（root 或 mobile 跑程序，带超时，回传输出）和 `-kill`；面板 `/api/dev/{push,pull,exec,kill,tweak,tweaks,log}`，只在设备以 develop 启动时开放。
+- **装完等结果**：`tweak install` 等 SpringBoard 回来，回答 `loaded` / `not loaded` / `crashed`（面板从 VM 的进程表看 SpringBoard 的进程号和映射的 dylib）。崩了就把刚装的撤掉（`.deb` 用 `dpkg -r`，两条路径都实测过），写 `safe-mode-reset` 让 ikernel 结束安全模式，不用重启 iOS；回答里带崩溃前的最后 40 行输出。实测：正常 7 秒，崩溃 18 秒。
+- **日志**（原计划 0.9.1 的一部分，提前了最小版）：ikernel 新增 `--develop`，把 SpringBoard 和各 app 的 stdout/stderr（launchd 给的是 /dev/null）接到 `/private/var/idroid/logs/<bundle>.log`，上一轮留在 `.previous.log`，并设 `OS_ACTIVITY_DT_MODE=1` 让 NSLog/os_log 也进来；面板超过 8 MB 截到最后 1 MB，每次开机清空。`carryseed log [bundle=] [lines=] [match=] [previous=true]`。
+- **开关按设备**：Settings > General > “Develop on this device”（默认关），不再是全局的 agent 开关；`carryseed` 命令相对路径按命令自己的目录解析。
+- **命令和 MCP**：`tweak setup|install|list|remove`、`log`、`exec`、`push`、`pull`、`kill`。未签名的 dylib 在 Mac 上自动 ad hoc 签名。
+- **示例**：`examples/tweaks/LockText`（改锁屏提示文字）和 `examples/tweaks/HingeText`（Duo 专属：锁屏日期行实时显示铰链角度，用 iOS 27.1 的公开 API `UIHingeInteraction`，内外两屏都跟）。
+- **文档**：`docs/tweak-development.md`、skill 里 “Developing a tweak” 一章、博客、首页；面板的 13 个新单元测试。
+- **没验证的**：真正的 Theos 工程（这台 Mac 没装 Theos；用 `dpkg-deb` 在 iOS 里打的包验证了 `.deb` 路径）；RootHide 下的开发命令（`tweak setup` 明确拒绝）；iPhone 14、iPad 上没实际跑；`tweak new`（模板）没做，示例目录先顶着。
+- **0.9.1 剩下的**：崩溃报告和符号化、单个 app 的安全模式、`tweak install` 对 app（非 SpringBoard）的加载确认。
 
 ## 不做
 

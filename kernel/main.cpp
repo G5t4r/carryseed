@@ -46,7 +46,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--sileo] [--tweaks] [--roothide JBROOT] [--gpu SOCKET | --gpu tcp:HOST:PORT | --gpu-record FILE] [--gpu-not PROGRAM]... "
+          "[--phone-display WxH@SCALE] [--panel-port N] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--sileo] [--tweaks] [--roothide JBROOT] [--develop] [--gpu SOCKET | --gpu tcp:HOST:PORT | --gpu-record FILE] [--gpu-not PROGRAM]... "
           "[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] "
           "/guest/program [args...]\n");
   exit(2);
@@ -158,6 +158,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];
     else if (!strcmp(argv[i], "--sileo")) sileo_enabled = true;
     else if (!strcmp(argv[i], "--tweaks")) proc::g_tweaks_enabled = true;
+    else if (!strcmp(argv[i], "--develop")) proc::g_develop = true;
     else if (!strcmp(argv[i], "--roothide") && i + 1 < argc && argv[i + 1][0] == '/' &&
              strlen(argv[i + 1]) < sizeof proc::g_jb) {
       snprintf(proc::g_jb, sizeof proc::g_jb, "%s", argv[++i]);

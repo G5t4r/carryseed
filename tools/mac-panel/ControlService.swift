@@ -34,6 +34,8 @@ struct ControlDevice {
     let web: URL?
     let turn: Int
     let front: Bool
+    /// Its user develops on it (Settings > General > Develop on this device).
+    var develop = false
 }
 
 @MainActor
@@ -389,10 +391,13 @@ final class ControlService: @unchecked Sendable {
 
     // CARRYSEED_AGENT=see or =control turns the service on for one run (scripts and tests).
     private static let forced = ProcessInfo.processInfo.environment["CARRYSEED_AGENT"]
-    static var enabled: Bool { forced == "see" || forced == "control" || UserDefaults.standard.bool(forKey: enabledKey) }
+    static var enabled: Bool { ["see", "control", "develop"].contains(forced) || UserDefaults.standard.bool(forKey: enabledKey) }
     static var actions: Bool {
-        forced == "control" || (forced == nil && enabled && UserDefaults.standard.bool(forKey: actionsKey))
+        forced == "control" || forced == "develop" || (forced == nil && enabled && UserDefaults.standard.bool(forKey: actionsKey))
     }
+    /// CARRYSEED_AGENT=develop: every device is one to develop on, for one run (tests). Else
+    /// it is each device's own setting (GuestVM.developKey), taken up when the device starts.
+    static var developForced: Bool { forced == "develop" }
 
     static var confirm: String {
         let value = UserDefaults.standard.string(forKey: confirmKey) ?? "risky"
@@ -681,6 +686,21 @@ final class ControlService: @unchecked Sendable {
             let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
             log(op, request, answer)
             return answer
+        case "push", "pull", "exec", "kill", "tweak", "log":
+            guard Self.actions else {
+                throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
+            }
+            guard !stopped else { throw ControlError(message: Self.stoppedMessage) }
+            acting.lock()
+            defer { acting.unlock() }
+            var answer = try developing(op, request)
+            var logged = request
+            logged["argv"] = (request["argv"] as? [String])?.joined(separator: " ")
+            log(op, logged, ["state": answer["springboard"] ?? answer["result"] ?? answer["installed"] ?? answer["removed"] ?? answer["size"] ?? "done"])
+            if op == "exec" || op == "tweak", let output = answer["output"] as? String, output.count > 200_000 {
+                answer["output"] = "…" + output.suffix(200_000)
+            }
+            return answer
         default:
             throw ControlError(message: "Unknown op \"\(op)\".")
         }
@@ -878,6 +898,158 @@ final class ControlService: @unchecked Sendable {
         throw ControlError(message: "\(app) was not installed within two minutes.")
     }
 
+    // MARK: Developing (push, pull, exec, kill, tweak)
+    //
+    // What a tweak's developer does on a device, from the Mac: put files in iOS and take them
+    // out, run a program there, end an app, and install a tweak so that what it goes into
+    // starts again with it. The device's own panel does the work (docker/web-panel.py,
+    // api/dev/…), and only on a device started with Develop on. All of it is as root inside
+    // that iOS; nothing of it reaches the Mac beyond the files named here.
+
+    private func developing(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        guard device.family != "watch" else { throw ControlError(message: "Apple Watch has no development commands.") }
+        guard device.develop || Self.developForced else {
+            throw ControlError(message: "\(device.name) is not a device to develop on: the user turns on \"Develop on this device\" in its Settings > General in Carryseed, then restarts it.")
+        }
+        func ask(_ what: String, _ body: [String: Any], timeout: TimeInterval = 60) throws -> [String: Any] {
+            do { return try fetch(device, "api/dev/" + what, post: body, timeout: timeout) }
+            catch let error as ControlError where error.message.hasPrefix("Refused (403)") {
+                throw ControlError(message: "\(device.name) was started before \"Develop on this device\" was turned on: `stop` and `start` it.")
+            }
+        }
+        func local(_ key: String) throws -> URL {
+            guard let path = request[key] as? String, !path.isEmpty else { throw ControlError(message: "`\(op)` needs \"\(key)\": a file on this Mac.") }
+            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        }
+        func read(_ file: URL) throws -> Data {
+            guard let data = try? Data(contentsOf: file) else { throw ControlError(message: "Cannot read \(file.path).") }
+            guard data.count <= 256 << 20 else { throw ControlError(message: "\(file.lastPathComponent) is larger than 256 MB.") }
+            return data
+        }
+        func remote() throws -> String {
+            guard let path = request["path"] as? String, path.hasPrefix("/") else { throw ControlError(message: "`\(op)` needs \"path\": an absolute path in iOS.") }
+            return path
+        }
+        var answer: [String: Any]
+        switch op {
+        case "push":
+            let file = try local("file")
+            var body: [String: Any] = ["path": try remote(), "data": try read(file).base64EncodedString()]
+            if let owner = request["owner"] as? String { body["owner"] = owner }
+            if let mode = request["mode"] as? String, let bits = Int(mode, radix: 8) { body["mode"] = bits }
+            else if FileManager.default.isExecutableFile(atPath: file.path) { body["mode"] = 0o755 }
+            show(device, ControlMark(text: "Push \(file.lastPathComponent)", from: nil, to: nil))
+            answer = try ask("push", body, timeout: 300)
+        case "pull":
+            let file = try local("file")
+            answer = try ask("pull", ["path": try remote()], timeout: 300)
+            guard let data = (answer["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { throw ControlError(message: "The device sent no file.") }
+            do { try data.write(to: file, options: .atomic) } catch { throw ControlError(message: "Cannot write \(file.path).") }
+            answer = ["size": data.count, "file": file.path]
+        case "exec":
+            // argv: the program by its full path and its arguments. sh: a line for the
+            // packages' shell (/var/jb/usr/bin/sh), where packages are set up.
+            var argv = request["argv"] as? [String] ?? []
+            if argv.isEmpty, let line = request["sh"] as? String, !line.isEmpty { argv = ["/var/jb/usr/bin/sh", "-c", line] }
+            guard !argv.isEmpty else { throw ControlError(message: "`exec` needs a program: `exec -- /path/of/program ARGUMENTS`, or sh=\"a shell line\" where packages are set up.") }
+            let limit = min(max(request["timeout"] as? Double ?? 60, 1), 1800)
+            var body: [String: Any] = ["argv": argv, "timeout": limit, "user": request["user"] as? String ?? "root"]
+            if let cwd = request["cwd"] as? String { body["cwd"] = cwd }
+            show(device, ControlMark(text: "Run \((argv[0] as NSString).lastPathComponent)", from: nil, to: nil))
+            answer = try ask("exec", body, timeout: limit + 20)
+            if answer["result"] is NSNull { throw ControlError(message: "iOS does not answer: it may still be starting.") }
+        case "kill":
+            guard let bundle = request["bundle"] as? String else { throw ControlError(message: "`kill` needs \"bundle\".") }
+            answer = try ask("kill", ["bundle": bundle])
+        case "log":
+            // What SpringBoard (the default) or an app printed since it started.
+            var body: [String: Any] = ["bundle": request["bundle"] as? String ?? "com.apple.springboard",
+                                       "lines": Int(request["lines"] as? Double ?? 200)]
+            if let match = request["match"] as? String, !match.isEmpty { body["match"] = match }
+            if request["previous"] as? Bool == true { body["previous"] = true }
+            answer = try ask("log", body)
+            if answer["started"] as? Bool == false {
+                answer["note"] = "Nothing kept for this bundle: it has not started since the device did, or is not an app."
+            }
+        default:  // tweak
+            let action = request["action"] as? String ?? (request["file"] != nil ? "install" : "list")
+            switch action {
+            case "list":
+                answer = try ask("tweaks", [:])
+            case "remove":
+                guard let name = request["name"] as? String else { throw ControlError(message: "`tweak remove` needs \"name\".") }
+                answer = try ask("tweak", ["remove": name])
+            case "install":
+                let file = try local("file")
+                show(device, ControlMark(text: "Install \(file.lastPathComponent)", from: nil, to: nil))
+                if file.pathExtension.lowercased() == "deb" {
+                    answer = try ask("tweak", ["deb": try read(file).base64EncodedString()], timeout: 660)
+                    break
+                }
+                guard file.pathExtension.lowercased() == "dylib" else { throw ControlError(message: "`tweak install` takes a .deb package or a tweak's .dylib (with its filter, NAME.plist, beside it or as filter=FILE).") }
+                let filter = (request["filter"] as? String).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+                    ?? file.deletingPathExtension().appendingPathExtension("plist")
+                // iOS loads only signed code: a dylib without a signature gets an ad hoc one
+                // (in a copy; the developer's file stays as it is).
+                var dylib = try read(file)
+                if !Self.signed(file) {
+                    let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".dylib")
+                    defer { try? FileManager.default.removeItem(at: copy) }
+                    try dylib.write(to: copy)
+                    guard Self.run("/usr/bin/codesign", ["-f", "-s", "-", copy.path]) == 0 else { throw ControlError(message: "Could not sign \(file.lastPathComponent) (codesign -s -).") }
+                    dylib = try read(copy)
+                }
+                answer = try ask("tweak", ["name": request["name"] as? String ?? file.deletingPathExtension().lastPathComponent,
+                                           "dylib": dylib.base64EncodedString(), "plist": try read(filter).base64EncodedString()], timeout: 180)
+            case "setup":
+                answer = try tweakSetup(device, ask)
+            default:
+                throw ControlError(message: "`tweak` does install, list, remove or setup.")
+            }
+        }
+        answer["device"] = device.id
+        return answer
+    }
+
+    /// Readies a device for tweaks from the command line: ElleKit, which loads them, from its
+    /// own package source (what the user guide has one do by hand in Sileo).
+    private func tweakSetup(_ device: ControlDevice, _ ask: (String, [String: Any], TimeInterval) throws -> [String: Any]) throws -> [String: Any] {
+        let state = try ask("tweaks", [:], 30)["packages"] as? [String: Any] ?? [:]
+        guard state["installed"] as? Bool == true, state["tweaks"] as? Bool == true else {
+            throw ControlError(message: "Turn on Packages and Tweaks for \(device.name) in Carryseed's Settings > Packages, restart it, and run `tweak setup` again.")
+        }
+        guard state["scheme"] as? String == "rootless" else {
+            throw ControlError(message: "With RootHide, install ElleKit in Sileo (it is in the RootHide source).")
+        }
+        // Trusted: the source's signing key is not among apt's here; Sileo does not check it either.
+        let script = """
+        set -e
+        if ! dpkg -s ellekit >/dev/null 2>&1; then
+          printf 'Types: deb\\nURIs: https://ellekit.space/\\nSuites: ./\\nComponents:\\nTrusted: yes\\n' > /var/jb/etc/apt/sources.list.d/ellekit.sources
+          apt-get update -o Dir::Etc::sourcelist=/var/jb/etc/apt/sources.list.d/ellekit.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 2>&1 | tail -3
+          apt-get install -y ellekit 2>&1 | tail -4
+        fi
+        dpkg -s ellekit | grep -E '^(Package|Version|Status)'
+        """
+        var answer = try ask("exec", ["argv": ["/var/jb/usr/bin/sh", "-c", script], "timeout": 600, "user": "root"], 620)
+        answer["ready"] = answer["code"] as? Int == 0
+        return answer
+    }
+
+    private static func run(_ tool: String, _ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return -1 }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
+    private static func signed(_ file: URL) -> Bool { run("/usr/bin/codesign", ["-v", file.path]) == 0 }
+
     /// The bundle identifier of the app in front ("" on the Home or Lock Screen); nil where the
     /// device does not tell (an Apple Watch, iOS still starting).
     private func frontApp(_ device: ControlDevice) -> String? {
@@ -983,10 +1155,10 @@ final class ControlService: @unchecked Sendable {
         return answer
     }
 
-    private func fetch(_ device: ControlDevice, _ path: String, post: [String: Any]? = nil) throws -> [String: Any] {
+    private func fetch(_ device: ControlDevice, _ path: String, post: [String: Any]? = nil, timeout: TimeInterval = 15) throws -> [String: Any] {
         guard let base = device.web else { throw ControlError(message: "\(device.name) is not running.") }
         var request = URLRequest(url: base.appendingPathComponent(path))
-        request.timeoutInterval = 15
+        request.timeoutInterval = timeout
         if let post {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1002,8 +1174,13 @@ final class ControlService: @unchecked Sendable {
         }.resume()
         done.wait()
         guard (200..<300).contains(box.status) else {
-            let said = box.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            throw ControlError(message: box.status == 0 ? "\(device.name) does not answer." : "Refused (\(box.status)). \(said.prefix(200))")
+            var said = box.data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            // The panel's error page: its "Message:" line is what went wrong.
+            if let start = said.range(of: "<p>Message: "), let end = said.range(of: "</p>", range: start.upperBound..<said.endIndex) {
+                said = String(said[start.upperBound..<end.lowerBound])
+                    .replacingOccurrences(of: "&#x27;", with: "'").replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&amp;", with: "&")
+            }
+            throw ControlError(message: box.status == 0 ? "\(device.name) does not answer." : "Refused (\(box.status)). \(said.prefix(300))")
         }
         return (box.data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
     }

@@ -59,7 +59,7 @@ function Videos() {
 const features = [
   {
     title: 'The real iPhone firmware',
-    text: 'SpringBoard, the Lock Screen, system daemons and all 49 built-in apps, from Apple’s unmodified iOS 27.2.1, running natively on Apple Silicon.',
+    text: 'SpringBoard, the Lock Screen, system daemons and all 49 built-in apps, from Apple’s unmodified iOS 27.2.1, running natively on Apple Silicon. In an ordinary Mac app, signed and notarized: no SIP changes, no kernel extensions, no administrator password.',
   },
   {
     title: 'On your Mac’s GPU',
@@ -78,8 +78,8 @@ const features = [
     text: 'Off until you turn it on: an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes and types in any language to do what you ask. You watch each action on the window, can stop it, and are asked before it pays, sends or deletes. One command, carryseed skill install, teaches your agent how.',
   },
   {
-    title: 'An ordinary app',
-    text: 'Signed and notarized. No SIP changes, no kernel extensions, no administrator password: iOS runs in a small VM on Apple’s Hypervisor framework.',
+    title: 'A place to develop tweaks',
+    text: 'New in 0.9: build a tweak on the Mac and one command puts it into iOS, restarts SpringBoard and tells you seven seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and carryseed log reads what SpringBoard and apps print. By hand or by your agent, on an iPhone Duo first.',
   },
 ];
 
@@ -99,8 +99,8 @@ const roadmap = [
   ['0.5', 'RootHide packages, as a choice beside rootless, one at a time with a remove: tweaks go only into the apps you pick.'],
   ['0.6', 'Hardware and system interfaces: turn the phone to landscape, background apps closed when memory runs low, the network calls apps still missed, several iPhones side by side (0.6.3), an Apple Watch (0.6.4), the iPhone Duo, folded (0.6.6) and an iPad (0.6.7), with a faster boot and 120 Hz, a home window that lists them all (0.6.8), fixes from upstream iDroid (0.6.9), and a model list with the iPhone 14 Plus, iPhone 18 Pro and Pro Max (0.6.10), and an iPad Air (0.6.11).'],
   ['0.7', 'An AI that works your iPhone for you: through a local MCP server, off until you turn it on, an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes, types and opens apps.'],
-  ['0.8', 'Visible and safe (current): the device’s window shows what the AI does and has a Stop button, Carryseed asks you before the AI pays, sends or deletes, you can keep apps from it, and it types in any language.', true],
-  ['0.9', 'A place to develop tweaks: build one on the Mac, put it into a device with one command, and read its logs and crashes there, without a jailbroken phone.'],
+  ['0.8', 'Visible and safe: the device’s window shows what the AI does and has a Stop button, Carryseed asks you before the AI pays, sends or deletes, you can keep apps from it, and it types in any language.'],
+  ['0.9', 'A place to develop tweaks (current), without a jailbroken phone: build one on the Mac, one command puts it into a device and says whether SpringBoard loaded it, a crashing tweak is taken out again, and the logs come to the Mac; on an iPhone Duo first. Next: crashes with symbols, tools to read the system’s code, a debugger.', true],
   ['0.10', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
   ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];

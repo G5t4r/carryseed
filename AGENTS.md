@@ -74,6 +74,7 @@ emulation:
 | `tests/` | `tests/guest/` (arm64e iOS self-checking tests), `tests/abi/` (programs run on both XNU and ikernel, whose records must agree), `tests/host/` (ikernel unit tests on device) and `tests/agent/` (how often a coding agent with the skill gets tasks done on a device; run by hand) |
 | `docs/` | Developer documentation (`architecture.md`, `building.md`, `development.md`, `gpu/`) |
 | `skills/` | Skills for users' coding agents: `carryseed/SKILL.md` teaches one to operate a device with the `carryseed` command; the Mac app carries it (`carryseed skill install`) and the site serves it at `/skills/carryseed/SKILL.md` |
+| `examples/` | Things for users to start from: `examples/tweaks/` holds small tweaks built with the iOS SDK alone and installed with `carryseed tweak install` (`docs/tweak-development.md`) |
 | `site/` | Project website ([carryseed.com](https://carryseed.com/)), Docusaurus: home page, blog, and the docs built from `docs/` (`site/README.md`) |
 | `spikes/` | Host capability probes (`p0probe.c`) |
 | `work/`, `build/` | Git-ignored working files (firmware, rootfs, `work/src/` reference repos) and build outputs |

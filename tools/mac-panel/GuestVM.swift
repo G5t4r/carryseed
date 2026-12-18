@@ -211,11 +211,24 @@ final class GuestVM: NSObject {
     // The kind iOS last reported installed ("rootless" or "roothide"; absent: none), so that
     // Settings holds the other back while iOS is not running to say.
     nonisolated static let installedKey = "packagesInstalled"
+    // Settings > General > Develop on this device: the `carryseed` command (and so an agent)
+    // may put files into this device's iOS, run programs in it as root, install tweaks and
+    // read its apps' logs. Off by default; read at every start.
+    nonisolated static let developKey = "develop"
+    var develops: Bool {
+        device.model.family != .watch && (ControlService.developForced || device.bool(forKey: Self.developKey))
+    }
+
     var packages: String? {
-        guard device.model.capabilities.packages else { return nil }
-        if device.bool(forKey: Self.roothideKey) { return "roothide" }
-        guard device.bool(forKey: Self.sileoKey) else { return device.bool(forKey: Self.removeKey) ? "remove" : nil }
-        return device.bool(forKey: Self.tweaksKey) ? "sileo,tweaks" : "sileo"
+        // "develop" (Settings > Agents): the device's panel then takes the development
+        // requests of ControlService (files, programs, tweaks). Read when the device starts.
+        let develop = develops ? "develop" : nil
+        guard device.model.capabilities.packages else { return develop }
+        let kind: String?
+        if device.bool(forKey: Self.roothideKey) { kind = "roothide" }
+        else if !device.bool(forKey: Self.sileoKey) { kind = device.bool(forKey: Self.removeKey) ? "remove" : nil }
+        else { kind = device.bool(forKey: Self.tweaksKey) ? "sileo,tweaks" : "sileo" }
+        return [kind, develop].compactMap { $0 }.joined(separator: ",").nilIfEmpty
     }
 
     // App-wide, read at each VM start. Follow the fastest screen unless explicitly set.
@@ -460,3 +473,7 @@ private extension FileHandle {
     }
 }
 
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

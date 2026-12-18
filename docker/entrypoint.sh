@@ -299,4 +299,9 @@ if [ "$#" -gt 0 ]; then
 fi
 
 # shellcheck disable=SC2086
+# "develop" (the Mac app's Settings > Device > Develop on this device): the panel takes the
+# development requests (web-panel.py), and ikernel keeps what SpringBoard and apps print.
+# The logs are of one start: the ones of the start before go.
+rm -rf "$ROOT_DIR/private/var/idroid/logs" "$ROOT_DIR/private/var/idroid/safe-mode-reset"
+case ",${IDROID_PACKAGES:-}," in *,develop,*) PACKAGE_ARGS+=(--develop) ;; esac
 exec ikernel "${KERNEL_ARGS[@]}" "${BOOT_ARGS[@]}" "${PACKAGE_ARGS[@]}" ${IDROID_ARGS:-} /sbin/launchd
