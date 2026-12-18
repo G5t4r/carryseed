@@ -1,0 +1,127 @@
+# 0.9 方案：iOS tweak 开发平台
+
+**用户 2026-12-18 的决定：** 方案可以，开工。**优先在 iPhone Duo 上开发和推广**（宣传效果更好），不是下文原先写的"先只保证 iPhone 14"。所以顺序改为：先验证 Duo 上包环境、注入和 ElleKit 的 hook 能否工作（下文"风险"第一条，原定 0.9.4 才碰），再做通路。下文"要你定的"其余几项没有单独答复，按我的建议执行：五层都做、Frida 接而不捆绑、调试器走 ikernel 内置 gdb-remote、每期带上对应的 skill 章节。
+
+2026-12-18。依据两份调研：仓库现状盘点（文件和行号见各节）和外部工具现状（Theos、ElleKit、Frida、lldb、ipsw、现有的 AI 逆向工具）。没有写任何代码。
+
+## 一句话
+
+在 Mac 上用一条命令完成 tweak 开发的整个循环：**找**（逆向出要 hook 的地方）→ **写**（Theos 或单个 dylib）→ **装**（进设备并重启目标进程）→ **看**（日志、崩溃、屏幕）→ **调**（插桩、断点）。人能用，AI agent 也能用同一套命令走完全程。
+
+和真机越狱开发比，Carryseed 的优势是现成的，方案围绕它们做：
+
+- 不要越狱机，不要 ssh：宿主能直接读写 iOS 的文件系统（iOS 的 `/` 就是虚拟机里的 `/data/root`）。
+- 不校验签名、PAC 密钥关闭、内存可写可执行（`kernel/codesign.cpp`、`kernel/bsd.cpp:1724`）：hook 不用重签指针，inline hook 直接可用。
+- 共享缓存 slide 为 0（`tools/fwprep/cache.go:24`）：反汇编器里的地址就是运行时地址，不用算偏移。
+- 内核是我们自己的：断点、读写内存、读线程寄存器可以直接在 ikernel 里做，不必实现 XNU 那一整套调试接口。
+- 设备可以 Duplicate：试坏了删掉重来；SpringBoard 已有安全模式。
+- 已有给 agent 的屏幕、点按、输入命令：装完 tweak 后 AI 能自己看效果。
+
+## 现在缺什么（盘点结论）
+
+已有：rootless 和 RootHide 两套环境、Sileo、ElleKit 注入 SpringBoard 和 App（`kernel/proc.cpp:429-584`）、SpringBoard 安全模式、从宿主 respring、崩溃时的寄存器和调用栈（`kernel/signals.cpp:1042`）。
+
+缺的，按重要性：
+
+1. **从 Mac 装 tweak 的通路**。现在 .deb 只能在 Sileo 里点着装；装包的 socket 只认 Sileo 的 giveMeRoot（`idroid-installd.m:1180`）。没有"推一个文件""在 iOS 里跑一条命令""杀掉并重开某个 App"。
+2. **日志回 Mac**。来宾的 stderr、NSLog、os_log 只有用启动参数 `--log trap --only` 才进日志，且混在 vm.log 里；不能运行时开关，不能按进程看。
+3. **崩溃报告**。iOS 自己的 `.ips` 不会生成（故障信号不投递给来宾）；只有 ikernel 写到 vm.log 的寄存器和栈，符号化脚本只认 iPhone 14 的缓存、不认 tweak 和 App 自己的镜像。
+4. **调试**。`ptrace` 只有 `PT_DENY_ATTACH`；异常端口被忽略；跨进程只有 `mach_vm_read`；`brk` 直接让进程结束。lldb/debugserver 现在接不上。
+5. **Mac 到来宾的端口**。虚拟机只有固定的几个 vsock 端口，iOS 里监听的 TCP 端口从 Mac 连不到（Frida、任何调试服务都需要）。
+6. **逆向用的原版缓存**。设备里的共享缓存被改写过（PAC 指令换成普通形式、去掉了符号文件），静态工具要原版；现在只有开发树里留着。
+7. **机型**。包和 tweak 只在 iPhone 14 上开放；18 Pro、Duo 上没验证过 tweak 能否加载（ElleKit 上游在 arm64e 上只测到 iOS 17）。
+
+## 方案：五层，每层独立可用
+
+### A. 通路（一切的基础，零内核改动）
+
+新增 `carryseed` 子命令（CLI 和 MCP 同时有）：
+
+| 命令 | 作用 |
+| --- | --- |
+| `carryseed push 本地 设备路径`、`pull` | 传文件（经虚拟机里的面板，直接写 `/data/root`） |
+| `carryseed exec -- 命令…` | 在 iOS 里以 mobile 或 root 跑一条命令，返回输出和退出码 |
+| `carryseed tweak install X.deb` 或 `X.dylib [X.plist]` | 装进当前环境的 TweakInject；没签名就先 ad hoc 签；按 filter plist 找出受影响的进程并重启（SpringBoard 用 respring，App 杀掉重开） |
+| `carryseed tweak list`、`remove NAME` | 列出、卸载 |
+| `carryseed kill 包名`、`relaunch 包名` | 结束、重开一个 App |
+| `carryseed tweak setup` | 一次性准备：打开 Packages、装好 ElleKit（现在要手动在 Sileo 里装） |
+
+做法：.deb 走已有的 root 守护进程 `idroid-installd`（真的跑 dpkg，维护脚本也执行），给它加一条只接受宿主的入口；单个 dylib 直接写文件。全部在 Settings > Agents 下加一级新权限"Develop"，默认关（它能在 iOS 里执行任意代码，比"操作屏幕"更强）。
+
+### B. 构建：接上 Theos，不自己造
+
+- Theos 是 GPL-3.0，明确声明用它构建的 tweak 不算派生作品；rootless 和 roothide 两种打包方式都支持。我们**不捆绑** Theos，只提供：
+  - `carryseed tweak new NAME`：生成一个最小的 Theos 工程（Tweak.x、Makefile、filter plist），注释里写清在 Carryseed 上怎么装。
+  - Theos 的 `make package install` 默认走 ssh；提供一个 `install.exec` 钩子（Theos 支持自定义安装命令），让它改调 `carryseed tweak install`，这样现有 tweak 工程不改一行就能装进来。
+- 不用 Theos 也行：一个 `clang -dynamiclib` 编出来的 dylib 加一个 plist 就能装（示例放进文档）。
+- Orion（Swift）走 Theos，自然支持。
+
+### C. 看：日志和崩溃回到 Mac
+
+- `carryseed log [进程名或包名] [--follow]`：ikernel 加一个运行时开关（经面板下发），把指定进程的 stdout/stderr 和 os_log 送到单独的通道，不再混进 vm.log，也不需要重启设备。
+- `carryseed crash [--last]`：把 ikernel 已有的崩溃记录（寄存器、调用栈、abort 信息）结构化保存，并在 Mac 上符号化：缓存里的地址用设备对应的缓存，tweak 和 App 的地址用它们自己的 Mach-O。输出里直接指出"崩在你的 tweak 的哪个函数"。
+- 安全模式从"只有 SpringBoard"扩到每个被注入的 App：连崩两次就不注入地启动它，并把嫌疑 dylib 报回来。
+
+### D. 找：逆向（静态 + 动态）
+
+静态，在 Mac 上、对着用户自己的固件：
+
+- 首次准备固件时多留一份**原版**共享缓存（只在用户机器上，不进仓库、不分发；占 4 到 5 GB，做成可选）。
+- 外接 `ipsw`（blacktop，MIT，Homebrew 可装，作为独立程序调用）：`carryseed re headers 框架或类名`（class-dump 出 ObjC/Swift 头）、`re sym 名字或地址`、`re disasm 符号`。因为 slide 为 0，查到的地址直接能用在断点和 hook 上。
+- 要反编译的用户自己接 Ghidra 或 radare2（它们各自已有 MCP 服务），我们只在文档里写怎么指向那份缓存。
+
+动态，两条路，先做便宜的那条：
+
+- **Frida Gadget 当作一个 tweak 装进去**（不需要 `task_for_pid`、`ptrace`，几乎零内核改动）。Gadget 自己监听一个本地端口，我们加一个"Mac ↔ 来宾端口"的转发（新增 vsock 端口加中继，约等于现有面板端口的做法）。之后 `frida`、`frida-trace`、objection 和现成的 Frida MCP 都能直接连。它还有 script 模式：改一个 JS 文件就自动重载，对 AI 的"改一行、看结果"循环很合适。Frida 不捆绑，`carryseed frida setup` 从官方发布下载（许可允许原样分发，但不捆绑更干净）。
+- 运行时查看：`carryseed re classes 进程`、`re methods 类`（经 Gadget 或一个我们自己写的小 dylib 读 ObjC 运行时），回答"这个界面是哪个类、哪个方法"。结合已有的读屏幕文字，AI 可以从"屏幕上这个按钮"一路问到"该 hook 哪个方法"。
+
+### E. 调：调试器
+
+不实现 XNU 的调试接口（ptrace、异常端口、跨任务线程状态，工作量大且只为 debugserver 服务），而是**在 ikernel 里直接做一个 gdb-remote 服务端**：
+
+- ikernel 本来就管着每个来宾线程的寄存器和内存，断点（`brk`）也是它在接。把这些接成 lldb 的远程协议（读写寄存器和内存、`Z0` 断点、`vCont` 单步和继续、线程列表、已加载镜像列表、`qHostInfo`）。
+- 结果：Mac 上原装的 `lldb`（`gdb-remote` 连上来）、`lldb-dap`（VS Code）和 LLVM 自带的 `lldb-mcp`（AI 用）都**不用改**就能用。`carryseed debug 包名` 负责开端口并打印连接命令。
+- 现有的 `--probe`/`--poke`（启动参数、只打日志）顺带变成运行时命令：`carryseed probe 地址`，不停进程，只记一下命中时的寄存器，适合 AI 快速确认"这个函数到底有没有被调到"。
+
+这一层最重（估计是 A 到 D 加起来的量），但完全在我们自己的代码里，没有外部依赖。
+
+### 让 AI 来开发
+
+- `skills/carryseed/SKILL.md` 加一章"开发 tweak"：标准循环是 读屏幕确定目标 → `re` 找类和方法 → 写 Tweak.x → `tweak install` → 读屏幕验证 → `log`/`crash` 看问题 → 需要时 `probe`/`debug`。
+- MCP 服务暴露同一套工具；危险的（exec、tweak install、debug）归在"Develop"权限下，沿用 0.8 的"能看见、能停"。
+- `tests/agent/` 加 tweak 任务（例如"把锁屏时钟改成红色""给设置加一行"），用屏幕判定，量化 agent 的成功率。
+- 示例仓库：三四个由 agent 从零做出来的 tweak，连同过程记录，作为文档和宣传素材。
+
+## 分期（每期一个可发布的版本）
+
+| 版本 | 内容 | 内核改动 |
+| --- | --- | --- |
+| 0.9.0 | A 通路 + B Theos 接入 + `tweak setup`；iPhone 14 | 无 |
+| 0.9.1 | C 日志流、崩溃符号化、App 安全模式 | 小 |
+| 0.9.2 | D 静态逆向（原版缓存、`re` 命令）+ 端口转发 + Frida Gadget | 小（网络中继） |
+| 0.9.3 | E gdb-remote 服务端、`probe`、`debug` | 大 |
+| 0.9.4 | AI：skill、MCP、agent 测试、示例；18 Pro 和 Duo 上验证 tweak | 视验证结果 |
+
+先后的理由：0.9.0 就让现有 tweak 作者能用；AI 的循环到 0.9.2 就基本成立（装、看屏幕、看日志、Frida 插桩）；调试器价值高但最重，放在通路稳定之后。
+
+## 不做
+
+- 解密 App Store 的 App、FairPlay、绕过越狱检测或任何保护；不提供"砸壳"命令。Frida 和 objection 能做的事由用户自己负责，文档写明只用于自己有权测试的 App。
+- 不捆绑 Theos、Frida、ipsw、Ghidra：只调用用户装的，或按需下载官方发布。
+- 不承诺做成 Xcode 的运行目标：那要实现 Xcode 的设备协议（lockdown、DeviceLink 等），和上面这套无关。0.9.3 之后可以回答"lldb 能连"，这对多数想调试的人已经够了。
+- 不往守护进程里注入 tweak（上游也没做完），0.9 之后再看。
+
+## 风险
+
+- **18 Pro、Duo 上 ElleKit 能否工作**没验证过。缓存被改写过（函数开头的 `pacibsp` 可能是 NOP），ElleKit 跨 128 MB 的 hook 靠 `brk` 加 Mach 异常端口，而我们现在不投递异常。iPhone 14 上 0.4 验收时是好的；新机型可能需要给 ikernel 补 `EXC_BREAKPOINT` 投递，或限定只用近跳转。0.9.4 才碰，结果可能是"0.9 只支持 iPhone 14"。
+- **exec 的安全性**：在 iOS 里执行任意命令等于完全控制这台虚拟设备（不影响 Mac）。所以单独一级权限、默认关、设备窗口上有提示。
+- **gdb-remote 的工作量**估不准，lldb 对协议细节挑剔；先做只读（附加、看栈、读内存），再做断点和单步。
+- **原版缓存占空间**（每代机型 4 到 5 GB），做成可选并可删。
+
+## 要你定的
+
+1. **范围**：五层都做，还是先只做 A、B、C（"能装、能看"），D、E 看反响再定？
+2. **Frida**：接受"作为 tweak 装 Gadget"这条路吗？它能力很强（也能被用来做我们不做的事），我的建议是接、不捆绑、文档写清边界。
+3. **调试器**：同意走"ikernel 内置 gdb-remote"而不是移植 debugserver 吗？
+4. **机型**：0.9 先只保证 iPhone 14，可以吗？
+5. **AI 优先级**：skill 和 agent 测试放最后（0.9.4），还是从 0.9.0 起每期都带上对应的 skill 章节（我倾向后者，每期多半天）？
