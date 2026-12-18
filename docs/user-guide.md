@@ -25,7 +25,9 @@ the phone screen automatically. Later starts reuse the prepared system.
 
 ## Update Carryseed
 
-Carryseed does not update itself yet. Quit it, then:
+Carryseed tells you when a newer version is out (it looks once a day as it opens;
+**Carryseed > Check for Updates…** looks now), but it does not install it yet. Quit
+Carryseed, then:
 
 - With Homebrew: `brew update`, then `brew upgrade --cask everettjf/tap/carryseed`.
 - Otherwise: download the newest `Carryseed-…-macos.zip` from the
