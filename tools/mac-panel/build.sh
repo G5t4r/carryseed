@@ -48,6 +48,9 @@ if [ ! -f "$vm/Image" ] || [ ! -f "$vm/rootfs.img" ]; then
 fi
 mkdir -p "$resources"
 cp "$vm/Image" "$vm/rootfs.img" "$resources/"
+if [ -f "$repo_dir/build/guest-installer/clip.ipa" ]; then
+    cp "$repo_dir/build/guest-installer/clip.ipa" "$app/Resources/clip.ipa"
+fi
 version=$(cat "$vm/kernel-version.txt")
 fragment="$vm/kernel.fragment"
 [ -f "$fragment" ] || fragment="$repo_dir/vm/kernel.config"

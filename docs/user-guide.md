@@ -178,7 +178,8 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 | Swipe on a Magic Mouse or trackpad | Drag a finger from the pointer: pan a map, scroll a list, turn a page |
 | Option-swipe on a Magic Mouse or trackpad, or pinch on a trackpad | Pinch about the pointer (up zooms in) |
 | A mouse's scroll wheel | Scroll |
-| Typing | The keyboard, including Command-C/V/A |
+| Typing | The keyboard, including Command-C/A |
+| Command-V or toolbar Paste | Transfer the Mac clipboard to iOS using iDroid Clip |
 | Shift-Command-H | Home |
 | Command-L | Side button: lock, and turn the screen off |
 | Click on a screen that is off | Wake it, as the side button does |
@@ -190,6 +191,11 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 The toolbar has the same commands. iOS starts at its Lock Screen: swipe up from the bottom to
 open it (there is no passcode). The volume is iOS's own: the buttons and Control Center set the
 level of the sound you hear. iOS takes the Mac's time zone from the Mac app.
+
+To paste Mac text, a URL, or an image, copy it on the Mac and use Command-V or the Paste
+toolbar button. iDroid Clip opens while the transfer runs. Once it says **Copied to iOS**,
+return to your app using the link at the top left, or use Home, then paste in the destination
+app. A failed transfer shows an error; try again.
 
 ## Location
 

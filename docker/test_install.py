@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import importlib.util
+import base64
 import io
 import json
 import os
 import plistlib
+import socket
 import stat
 import struct
 import sys
@@ -14,7 +16,7 @@ import unittest
 import zipfile
 import zlib
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from setup_status import publish
 
@@ -32,6 +34,95 @@ def ipa(files):
             archive.writestr(info, value)
     data.seek(0)
     return data
+
+
+class ClipboardTests(unittest.TestCase):
+    def test_large_payload_and_inactive_retry(self):
+        payload = ("https://example.invalid/" + "é" * 100000).encode()
+        received = []
+        clients = []
+        threads = []
+        for reply in (b"\x03", b"\x01"):
+            client, server = socket.socketpair()
+            clients.append(client)
+
+            def serve(server=server, reply=reply):
+                with server:
+                    header = panel.recv_exact(server, 5)
+                    received.append((header[:1], panel.recv_exact(server, struct.unpack(">I", header[1:])[0])))
+                    server.sendall(reply)
+
+            thread = threading.Thread(target=serve)
+            thread.start()
+            threads.append(thread)
+        with patch.object(panel, "open_app", return_value=True), \
+             patch.object(panel, "_clipboard_socket", side_effect=clients):
+            panel.transfer_clipboard(b"W", payload)
+        for thread in threads:
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(received, [(b"W", payload), (b"W", payload)])
+
+    def test_unconfirmed_transfer_is_not_retried(self):
+        sock = MagicMock()
+        sock.recv.side_effect = TimeoutError()
+        with patch.object(panel, "open_app", return_value=True), \
+             patch.object(panel, "_clipboard_socket", return_value=sock) as connect:
+            with self.assertRaisesRegex(panel.ClipboardError, "could not be confirmed"):
+                panel.transfer_clipboard(b"I", b"image")
+        connect.assert_called_once()
+
+    def test_finds_only_helper_container(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            base = Path(tmp)
+            directory = base / "container"
+            directory.mkdir()
+            metadata = directory / ".com.apple.mobile_container_manager.metadata.plist"
+            metadata.write_bytes(plistlib.dumps({"MCMMetadataIdentifier": "dev.idroid.clip"}))
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(server.close)
+            server.bind(str(directory / ".idroid-clip.sock"))
+            os.chmod(directory / ".idroid-clip.sock", 0o600)
+            server.listen()
+            with panel._clipboard_socket(base, 1) as client:
+                self.assertIsNotNone(client)
+                peer, _ = server.accept()
+                peer.close()
+            metadata.write_bytes(plistlib.dumps({"MCMMetadataIdentifier": "other.app"}))
+            self.assertIsNone(panel._clipboard_socket(base, 1))
+
+    def post_clipboard(self, payload):
+        handler = panel.make_handler(panel.PanelBridge("127.0.0.1", 27042), None)
+        body = json.dumps(payload).encode()
+        request = (b"POST /api/clipboard HTTP/1.0\r\nHost: localhost\r\n"
+                   b"Content-Type: application/json\r\nContent-Length: " + str(len(body)).encode()
+                   + b"\r\n\r\n" + body)
+        connection = Mock()
+        connection.makefile.return_value = io.BytesIO(request)
+        handler(connection, ("127.0.0.1", 1234), None)
+        response = b"".join(call.args[0] for call in connection.sendall.call_args_list)
+        return response.split(b"\r\n\r\n", 1)
+
+    def test_endpoint_returns_failure_not_success(self):
+        with patch.object(panel, "transfer_clipboard",
+                          side_effect=panel.ClipboardError("iOS could not save the clipboard")):
+            headers, body = self.post_clipboard({"text": "https://example.invalid/"})
+        self.assertTrue(headers.startswith(b"HTTP/1.1 503"))
+        self.assertEqual(json.loads(body), {"error": "iOS could not save the clipboard"})
+
+    def test_image_is_forwarded_in_memory(self):
+        image = b"\x89PNG\r\n\x1a\nimage"
+        with patch.object(panel, "transfer_clipboard") as transfer:
+            headers, body = self.post_clipboard({"image": base64.b64encode(image).decode()})
+        self.assertTrue(headers.startswith(b"HTTP/1.1 200"))
+        self.assertEqual(json.loads(body), {"status": 1})
+        transfer.assert_called_once_with(b"I", image)
+
+    def test_malformed_clipboard_is_rejected(self):
+        with patch.object(panel, "transfer_clipboard") as transfer:
+            headers, _ = self.post_clipboard({"image": "not base64!"})
+        self.assertTrue(headers.startswith(b"HTTP/1.1 400"))
+        transfer.assert_not_called()
 
 
 class SetupTests(unittest.TestCase):
