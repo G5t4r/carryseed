@@ -66,9 +66,6 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-#if defined(__APPLE__) && defined(CARRYSEED_GPU_HOST_METAL) && CARRYSEED_GPU_HOST_METAL
-#include <sys/sysctl.h>
-#endif
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
@@ -107,25 +104,38 @@
 #include "RgfxSubmitGate.hpp"
 #include "RgfxUserClientABI.hpp"
 
-// 来宾从 OpenContext 读取起点和长度。分配槽位及报告长度必须使用同一单位。
+// Where the contexts' GPU addresses lie, and the unit they are handed out in: 1024 units, of
+// which OpenContext answers a context's base and span, and the bundle takes them from there.
+// On the Vulkan platform, the guest's band [RGFX_CONTEXT_VA_BASE, RGFX_CONTEXT_VA_END) in units
+// of RGFX_CONTEXT_VA_UNIT (RgfxContextSlots.hpp). On the Metal platform (built with
+// CARRYSEED_GPU_HOST_METAL), Metal pins its buffers and heaps where the guest picks, and which
+// addresses it pins depends on the Mac's GPU:
+//   Apple M6, macOS 27.2 (measured 2026-12-15): [64 GiB, 432 GiB) and [1040 GiB, 3 TiB), nothing
+//   at 2^43 or above.
+//   Apple M1, macOS 27.2.1 (measured 2026-12-17 on a MacBookAir10,1, issue #6): [96 GiB, 432 GiB)
+//   only; the M1 Pro and M1 Max refuse 2 TiB alike. Asking at 76 GiB panicked that Mac's AGX
+//   driver, so nothing here asks near a band's lower edge.
+// The contexts take [2 TiB, 3 TiB) in units of 1 GiB where Metal pins a heap at 2 TiB (asked
+// once, as this starts), and else [128 GiB, 384 GiB) in units of 256 MiB, which lies inside the
+// low band of both. Where every heap in a context was refused, iOS started and its window
+// stayed black.
 struct ContextAddressRange {
   uint64_t base;
   uint64_t unit;
 };
 
 #if defined(CARRYSEED_GPU_HOST_METAL) && CARRYSEED_GPU_HOST_METAL
-static ContextAddressRange metal_context_range() {
 #ifdef __APPLE__
-  char brand[128] = {};
-  size_t size = sizeof brand;
-  if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0) {
-    // 包括 M1、M1 Pro、M1 Max 和 M1 Ultra，排除名称以 M10 等开头的后续型号。
-    const std::string_view chip(brand);
-    if (chip == "Apple M1" || chip.rfind("Apple M1 ", 0) == 0)
-      return {128ull << 30, 256ull << 20};  // 1024 个槽位覆盖 [128, 384) GiB。
-  }
+int metal_pins_gpu_address(uint64_t address);  // display_out.hpp, display_out_mac.mm
 #endif
-  return {2ull << 40, 1ull << 30};
+static ContextAddressRange metal_context_range() {
+  const ContextAddressRange high = {2ull << 40, 1ull << 30}, low = {128ull << 30, 256ull << 20};
+#ifdef __APPLE__
+  // CARRYSEED_GPU_LOW_ADDRESSES=1 takes the low band on any Mac (to test it where 2 TiB pins).
+  const char* force = getenv("CARRYSEED_GPU_LOW_ADDRESSES");
+  if ((force && *force == '1') || metal_pins_gpu_address(high.base) == 0) return low;
+#endif
+  return high;
 }
 static const ContextAddressRange kContextRange = metal_context_range();
 #else
@@ -715,7 +725,7 @@ class Host {
     // A context's units hold twice the device's largest buffer.
     context_units_ = context_units_for(
         info.version == RGFX_DEVICE_INFO_VERSION ? info.sizes[RGFX_DEVICE_INFO_MAX_BUFFER_LENGTH] : 0);
-    say("图形上下文地址起点 %#llx，每槽 %llu MiB，每个上下文 %u 槽",
+    say("contexts' GPU addresses from %#llx in units of %llu MiB, %u units a context",
         static_cast<unsigned long long>(kContextRange.base),
         static_cast<unsigned long long>(kContextRange.unit >> 20), context_units_);
     say("wire %u, region %llu MiB, features 0x%llx ext 0x%x, taken 0x%llx, device info "

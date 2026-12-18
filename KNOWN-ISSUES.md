@@ -115,6 +115,14 @@ Also known:
   and the swipe up from the bottom edge do nothing until it is answered, on an iPhone and an iPad alike
   (not compared with a real device): tap one of its buttons. (Until 0.8.2 this was listed as an iPad taking no input while Maps is
   in front: it was Maps's location question, which the taps had missed.)
+- Fixed in 0.8.9, by report: on a Mac with an M1, M1 Pro or M1 Max, iOS started (its sounds
+  played) and the window stayed black, from 0.3 to 0.8.8 (#6). iOS's GPU memory was put at
+  GPU addresses that Macs with the M6 accept and those with an M1 refuse, so nothing it drew
+  was carried out. Carryseed now asks the Mac's Metal as it starts and uses a range both
+  accept where the first is refused. That range was checked on an M6 (forced with
+  `CARRYSEED_GPU_LOW_ADDRESSES=1`) and, in 0.6 builds, by three people on M1 Macs; 0.8.9
+  itself was not run on an M1 before release. The M2 to M5 were not measured: they keep the
+  range they had unless their Metal refuses it too.
 - Fixed in 0.8.8: the iPads had no camera from 0.6.11 to 0.8.7 (Camera opened with a black
   preview). From 0.6.7 to 0.6.10 opening Camera on the iPad mini sent it back to the Lock
   Screen: the capture service's OpenGL ES shaders reach the Mac as libraries its Metal

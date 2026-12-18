@@ -24,6 +24,10 @@
 #include <memory>
 #include <string>
 
+// Whether this Mac's Metal makes a heap pinned at the GPU address: 1 it does, 0 it refuses,
+// -1 it could not be asked (no device, or no such descriptor method).
+int metal_pins_gpu_address(uint64_t address);
+
 class DisplayOut {
  public:
   explicit DisplayOut(void (*say)(const char* fmt, ...));

@@ -11,7 +11,9 @@
 //                 'IDFR' pictures drawn, in so many milliseconds (about once a second, while they come)
 //   from the app: 'IDSH' showing (1: its window is on screen)
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 
 #include <errno.h>
 #include <poll.h>
@@ -188,4 +190,20 @@ void DisplayOut::set_live(bool live) {
   if (d.live == live) return;
   d.live = live;
   send_packet(d.app, kLive, live, 0, 0);
+}
+
+// MTLHeapDescriptor's setPinnedGPUAddress: (v@:Q, the method reims-vgpu's Metal platform pins a
+// context's heaps with) on a small shared placement heap, as that platform makes them.
+int metal_pins_gpu_address(uint64_t address) {
+  @autoreleasepool {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    MTLHeapDescriptor* heap = [MTLHeapDescriptor new];
+    SEL pin = NSSelectorFromString(@"setPinnedGPUAddress:");
+    if (!device || ![heap respondsToSelector:pin]) return -1;
+    heap.size = 0x20000;
+    heap.type = MTLHeapTypePlacement;
+    heap.storageMode = MTLStorageModeShared;
+    ((void (*)(id, SEL, uint64_t))objc_msgSend)(heap, pin, address);
+    return [device newHeapWithDescriptor:heap] != nil ? 1 : 0;
+  }
 }
