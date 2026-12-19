@@ -80,8 +80,13 @@ void event_port_gone(uint64_t name);
 // until the event of port `name` is at least `value`: false where it is not after
 // `timeout_ms`.
 bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms);
-// Sets the event of port `name` to `value`.
+// Sets the event of port `name` to `value` (display thread only).
 void event_signal(uint64_t name, uint64_t value);
+// Thread-safe signal from any thread (used by IOSurfaceSharedEvent setSignaledValue:).
+void event_signal_any(uint64_t name, uint64_t value);
+// Dedicated connection helpers for watching GPU-side signals on an IOSurfaceSharedEvent.
+int event_watch_open();
+int32_t event_watch_wait(int fd, uint64_t name, uint64_t value, uint32_t timeout_ms, uint64_t* now_out);
 // Shows surface `surface` on the display from the GPU's own picture of it (the host's display
 // link, kernel/display_link.h). False where the host shows nothing now. `*copied` (where
 // asked for): the picture is in the display's own buffer, and the surface may be drawn into
