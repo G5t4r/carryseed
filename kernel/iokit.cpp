@@ -2871,6 +2871,7 @@ bool surface_props(const std::string& ser, iosurface::Props* p) {
   p->bytes_per_element = static_cast<uint16_t>(num_of(d, "IOSurfaceBytesPerElement"));
   p->element_width = static_cast<uint8_t>(num_of(d, "IOSurfaceElementWidth"));
   p->element_height = static_cast<uint8_t>(num_of(d, "IOSurfaceElementHeight"));
+  p->metal_registry_id = num_of(d, "kMetalRegistryID");
   if (const Value* planes = d.get("IOSurfacePlaneInfo"); planes && planes->t == Value::kArray) {
     for (const Value& pl : planes->arr) {
       if (p->plane_count >= 4 || pl.t != Value::kDict) break;
@@ -2890,6 +2891,138 @@ bool surface_props(const std::string& ser, iosurface::Props* p) {
     }
   }
   return true;
+}
+
+void dict_set(Value& d, const std::string& k, Value v) {
+  d.t = Value::kDict;
+  for (auto& kv : d.dict) {
+    if (kv.first == k) {
+      kv.second = std::move(v);
+      return;
+    }
+  }
+  d.dict.emplace_back(k, std::move(v));
+}
+
+void dict_erase(Value& d, const std::string& k) {
+  if (d.t != Value::kDict) return;
+  for (auto it = d.dict.begin(); it != d.dict.end(); ++it) {
+    if (it->first == k) {
+      d.dict.erase(it);
+      return;
+    }
+  }
+}
+
+void iosurface_init_values(uint32_t id, const std::string& create_ser) {
+  Value create_dict;
+  if (!parse_matching(create_ser, &create_dict) || create_dict.t != Value::kDict) return;
+  const Value* name = create_dict.get("IOSurfaceName");
+  const Value* reg = create_dict.get("kMetalRegistryID");
+  // Avoid taking the global lock and serializing into the state page for ordinary surfaces that
+  // carry neither an explicit name nor a Metal registry ID for shared texture handles.
+  if (!name && !reg) return;
+  Value vals;
+  vals.t = Value::kDict;
+  if (name) dict_set(vals, "IOSurfaceName", *name);
+  dict_set(vals, "CreationProperties", create_dict);
+  uint32_t seed = 0;
+  if (iosurface::write_values(id, serialize(vals), &seed) != 0) {
+    Value slim;
+    slim.t = Value::kDict;
+    if (name) dict_set(slim, "IOSurfaceName", *name);
+    if (reg) {
+      Value cp;
+      cp.t = Value::kDict;
+      dict_set(cp, "kMetalRegistryID", *reg);
+      dict_set(slim, "CreationProperties", std::move(cp));
+    }
+    if (int32_t r = iosurface::write_values(id, serialize(slim), &seed); r != 0) {
+      ILOG(kMissing, "IOSurface %u: initial values dictionary did not fit (%#x)", id, r);
+    }
+  }
+}
+
+struct ValuesMutateCtx {
+  uint32_t selector;
+  const std::string* inband;
+};
+
+int32_t mutate_iosurface_values(const uint8_t* cur, size_t cur_len, std::vector<uint8_t>& next, void* raw) {
+  const auto* ctx = static_cast<const ValuesMutateCtx*>(raw);
+  const std::string& inband = *ctx->inband;
+  Value dict;
+  dict.t = Value::kDict;
+  if (cur && cur_len > 0) {
+    std::string s(reinterpret_cast<const char*>(cur), cur_len);
+    Value parsed;
+    if (parse_matching(s, &parsed) && parsed.t == Value::kDict) dict = std::move(parsed);
+  }
+  if (ctx->selector == 9) {  // set_value: {u32 id, u32, u32} + OSSerializeBinary([value, key])
+    Value arr;
+    if (inband.size() > 12 && parse_matching(inband.substr(12), &arr) &&
+        arr.t == Value::kArray && arr.arr.size() == 2 && arr.arr[1].t == Value::kString) {
+      std::string key = arr.arr[1].s;
+      while (!key.empty() && key.back() == '\0') key.pop_back();
+      if (!key.empty()) dict_set(dict, key, std::move(arr.arr[0]));
+    }
+  } else if (ctx->selector == 12) {  // set_values: {u32 id, u32, u32} + OSSerializeBinary(dict)
+    Value add;
+    if (inband.size() > 12 && parse_matching(inband.substr(12), &add) && add.t == Value::kDict) {
+      for (auto& kv : add.dict) dict_set(dict, kv.first, std::move(kv.second));
+    }
+  } else if (ctx->selector == 11) {  // remove_value: {u32 id, u32, u32} + NUL-terminated key
+    if (inband.size() > 12) {
+      const char* p = inband.data() + 12;
+      dict_erase(dict, std::string(p, strnlen(p, inband.size() - 12)));
+    }
+  }
+  next = serialize(dict);
+  return 0;
+}
+
+int32_t iosurface_values_method(uint32_t selector, const std::string& inband, std::vector<uint8_t>& so) {
+  if (inband.size() < 12) return kIOReturnBadArgument;
+  uint32_t id = 0;
+  memcpy(&id, inband.data(), 4);
+  if (selector == 10) {  // copy_value / copy_all_values
+    uint32_t cur_seed = 0;
+    std::vector<uint8_t> cur_blob;
+    if (!iosurface::read_values(id, &cur_seed, &cur_blob)) return kIOReturnNotFound;
+    Value dict;
+    dict.t = Value::kDict;
+    if (!cur_blob.empty()) {
+      std::string s(reinterpret_cast<const char*>(cur_blob.data()), cur_blob.size());
+      Value parsed;
+      if (parse_matching(s, &parsed) && parsed.t == Value::kDict) dict = std::move(parsed);
+    }
+    std::string key;
+    if (inband.size() > 12) {
+      const char* p = inband.data() + 12;
+      key.assign(p, strnlen(p, inband.size() - 12));
+    }
+    std::vector<uint8_t> payload;
+    if (key.empty()) {
+      payload = cur_blob.empty() ? serialize(dict) : cur_blob;
+    } else {
+      const Value* v = dict.get(key.c_str());
+      if (!v) return kIOReturnNotFound;
+      payload = serialize(*v);
+    }
+    so.assign(12 + payload.size(), 0);
+    memcpy(so.data() + 4, &cur_seed, 4);
+    memcpy(so.data() + 12, payload.data(), payload.size());
+    return 0;
+  }
+  ValuesMutateCtx ctx{selector, &inband};
+  uint32_t new_seed = 0;
+  if (int32_t r = iosurface::update_values(id, mutate_iosurface_values, &ctx, &new_seed); r != 0) {
+    ILOG(kMissing, "IOSurface %u: values method %u failed (%#x)", id, selector, r);
+    return r;
+  }
+  so.resize(4);
+  memcpy(so.data(), &new_seed, 4);
+  return 0;
 }
 
 }  // namespace
@@ -3544,20 +3677,41 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // fired.
         ILOG(kMissing, "IOSurface async method %u: accepted", selector);
       } else if (cls == "IOSurfaceRoot") {
-        iosurface::Props props;
-        bool have = selector == 0 && surface_props(inband, &props);
-        if (selector == 0 && !have) { out.ret = kIOReturnBadArgument; return true; }
         std::vector<uint8_t> so;
-        int32_t r = iosurface::method(selector, scalars, inband, have ? &props : nullptr, oscal, so);
+        int32_t r = 0;
+        if (selector == 9 || selector == 10 || selector == 11 || selector == 12) {
+          r = iosurface_values_method(selector, inband, so);
+        } else {
+          iosurface::Props props;
+          bool have = selector == 0 && surface_props(inband, &props);
+          if (selector == 0 && !have) { out.ret = kIOReturnBadArgument; return true; }
+          r = iosurface::method(selector, scalars, inband, have ? &props : nullptr, oscal, so);
+          if (!r && selector == 0 && so.size() >= 0x1c) {
+            uint32_t new_id = 0;
+            memcpy(&new_id, so.data() + 0x18, 4);
+            iosurface_init_values(new_id, inband);
+          }
+        }
         if (r) {
           if (!frame_call) ILOG(kMissing, "IOSurface method %u -> %#x", selector, r);
           out.ret = r;
           return true;
         }
-        if (so.size() > inband_out) so.resize(inband_out);
-        if (!so.empty() || selector == 0 || selector == 4 || selector == 13 || selector == 34) {
-          obytes = so;
-          inband_out = static_cast<uint32_t>(so.size());
+        if (ool_addr && ool_out) {
+          if (so.size() > ool_out || !vm::range_in_guest(ool_addr, so.size())) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          if (!so.empty()) memcpy(reinterpret_cast<void*>(ool_addr), so.data(), so.size());
+          ool_written = so.size();
+          inband_out = 0;
+        } else {
+          if (so.size() > inband_out) so.resize(inband_out);
+          if (!so.empty() || selector == 0 || selector == 4 || selector == 9 || selector == 10 ||
+              selector == 11 || selector == 12 || selector == 13 || selector == 34) {
+            obytes = so;
+            inband_out = static_cast<uint32_t>(so.size());
+          }
         }
       } else if (cls == "IOMobileFramebufferShim") {
         // The panel geometry (CLI --panel override or identity::get()). Everything else answers
