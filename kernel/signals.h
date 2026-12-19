@@ -59,6 +59,9 @@ struct ThreadHost {
   // The thread waits for the answer to its exception message: its registers (in_call) are
   // its state, readable and settable as a suspended thread's are.
   int32_t exc_wait;
+  // thread_set_exception_ports: per exception type, the port (its id, a send right), the
+  // behavior and the flavor. Asked before the task's.
+  struct { uint32_t port, behavior, flavor; } exc[14];
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -115,6 +118,10 @@ int thread_resume_port(uint32_t port);
 // `out` (room for `*count` words); `*count` becomes the words written.
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);
 int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count);
+// A thread's own exception handlers, as ipc::exception_set and exception_get are the task's.
+int thread_exception_set(uint32_t port, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor);
+int thread_exception_get(uint32_t port, int type, uint32_t* name, uint32_t* behavior, uint32_t* flavor,
+                         uint32_t* port_id);
 // Where another thread of the process stands in guest code, for a crash report.
 struct ReportThread {
   uint64_t id, pc, lr, fp, sp;

@@ -662,12 +662,18 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.ports(&name, &disp, 1);
       return 0;
     }
+    case gen::MIG_thread_get_exception_ports_from_user:
+    case gen::MIG_thread_swap_exception_ports:
     case gen::MIG_task_get_exception_ports_from_user:
     case gen::MIG_task_swap_exception_ports: {
       // (exception_mask [, new_port, behavior, new_flavor]) -> the handlers there were: 32
       // port descriptors, then NDR, masksCnt, and masks, behaviors and flavors of that
       // count. Types that share a port, behavior and flavor are one entry, as in XNU, those
       // with no handler too. The names are new send rights of the caller's.
+      // The same of a thread's own handlers (thread_get_exception_ports, thread_swap_...).
+      const bool of_thread = rq.id == gen::MIG_thread_get_exception_ports_from_user ||
+                             rq.id == gen::MIG_thread_swap_exception_ports;
+      const bool swap = rq.id == gen::MIG_task_swap_exception_ports || rq.id == gen::MIG_thread_swap_exception_ports;
       int task = static_cast<int>(rq.kobj_data);
       uint32_t mask = arg<uint32_t>(rq, 0);
       uint32_t names[32] = {}, disp[32];
@@ -678,7 +684,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         if (!(mask & (1u << t))) continue;
         uint32_t name = 0, behavior = 0, flavor = 0;
         uint32_t key = 0;
-        ipc::exception_get(task, t, &name, &behavior, &flavor, &key);
+        if (of_thread) thread_exception_get(rq.remote, t, &name, &behavior, &flavor, &key);
+        else ipc::exception_get(task, t, &name, &behavior, &flavor, &key);
         // A type with no handler is an entry too, with no port (XNU tells of every type asked).
         uint32_t k = 0;
         while (k < cnt && !(keys[k] == key && behaviors[k] == behavior && flavors[k] == flavor)) ++k;
@@ -698,8 +705,10 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       memcpy(data + 1, masks, 4 * cnt);
       memcpy(data + 1 + cnt, behaviors, 4 * cnt);
       memcpy(data + 1 + 2 * cnt, flavors, 4 * cnt);
-      if (rq.id == gen::MIG_task_swap_exception_ports) {
-        int kr = ipc::exception_set(task, mask, rq.nports ? rq.ports[0] : 0, arg<uint32_t>(rq, 4), arg<uint32_t>(rq, 8));
+      if (swap) {
+        const uint32_t to = rq.nports ? rq.ports[0] : 0, nb = arg<uint32_t>(rq, 4), nf = arg<uint32_t>(rq, 8);
+        int kr = of_thread ? thread_exception_set(rq.remote, mask, to, nb, nf)
+                           : ipc::exception_set(task, mask, to, nb, nf);
         if (kr) {
           for (uint32_t k = 0; k < cnt; ++k)
             if (names[k]) ipc::port_deallocate(names[k]);
@@ -710,8 +719,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.ports(names, disp, 32, data, 4 * (1 + 3 * cnt));
       return 0;
     }
-    case gen::MIG_host_get_exception_ports:
-    case gen::MIG_thread_get_exception_ports_from_user: {
+    case gen::MIG_host_get_exception_ports: {
       // No handlers: 32 null port descriptors, then NDR, masksCnt 0 (the other arrays
       // share that count and take no space).
       uint32_t names[32] = {}, disp[32];
@@ -730,10 +738,13 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = r.simple(ipc::exception_set(static_cast<int>(rq.kobj_data), arg<uint32_t>(rq, 0),
                                       rq.nports ? rq.ports[0] : 0, arg<uint32_t>(rq, 4), arg<uint32_t>(rq, 8)));
       return 0;
-    case gen::MIG_host_set_exception_ports:
     case gen::MIG_thread_set_exception_ports:
-      // Accepted and not kept: only a task's handlers are sent exception messages here; with
-      // a thread's or the host's alone, the exception is the signal it becomes.
+      n = r.simple(thread_exception_set(rq.remote, arg<uint32_t>(rq, 0), rq.nports ? rq.ports[0] : 0,
+                                        arg<uint32_t>(rq, 4), arg<uint32_t>(rq, 8)));
+      return 0;
+    case gen::MIG_host_set_exception_ports:
+      // Accepted and not kept: a thread's and a task's handlers are sent exception messages
+      // here, the host's are not.
       n = r.simple(KERN_SUCCESS);
       return 0;
     case gen::MIG_mach_ports_register:  // _kernelrpc_mach_ports_register3: three ports

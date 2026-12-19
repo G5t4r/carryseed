@@ -163,8 +163,8 @@ Since 0.10.7 a program's own Mach exception handler gets its faults: a port set 
 `task_set_exception_ports` is sent the exception message (bad access, bad instruction,
 breakpoint), and a handler that answers with success lets the thread go on, with the thread
 state it gives. That is what a tweak's hooks that work through breakpoints need, and an app's
-own crash reporter. A thread's own handlers (`thread_set_exception_ports`) are accepted and
-not sent to; there is still no debugger.
+own crash reporter. Since 0.10.9 a thread's own handlers (`thread_set_exception_ports`) are
+asked first, then the task's. There is still no debugger.
 
 ## With Theos
 

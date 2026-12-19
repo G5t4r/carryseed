@@ -170,7 +170,7 @@ Also known:
   stand-in and not by iOS's crash reporter: it has no symbol names, thread names or queues, and
   a program that another one ends with a signal leaves none. Since 0.10.7 a task's own Mach
   exception handler (`task_set_exception_ports`) is sent its faults and can let the thread go
-  on; a thread's own handlers are not sent to. Before 0.9.11 there was no report,
+  on, and since 0.10.9 a thread's own handlers too. Before 0.9.11 there was no report,
   and a crash's reason came only from what SpringBoard printed. `tweak install` watches SpringBoard
   only; a tweak that crashes an app is yours to remove. Before 0.9.4, after a tweak that
   crashed SpringBoard was taken out, the device could stay in safe mode (the request to

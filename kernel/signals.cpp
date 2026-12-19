@@ -702,51 +702,10 @@ int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, ui
   return 0;
 }
 
-// A fault of a guest thread as a Mach exception: where the task has a handler for it
-// (task_set_exception_ports), the thread sends the exception message XNU would (exc.defs and
-// mach_exc.defs: exception_raise, _state, _state_identity, by the handler's behavior) and
-// waits for the answer. An answer of success lets the thread go on, with the registers the
-// answer carries where the behavior has them. True then; false where there is no handler or
-// it does not take the exception, which is then the signal it was.
-// Not here: a thread's own handlers and the host's (kept nowhere), the protected behaviors
-// (EXCEPTION_IDENTITY_PROTECTED, EXCEPTION_STATE_IDENTITY_PROTECTED), and exceptions that are
-// not faults (EXC_SOFTWARE, EXC_CRASH, EXC_RESOURCE, EXC_GUARD, EXC_CORPSE_NOTIFY).
-bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
-  ThreadHost* th = current_thread();
-  if (!th || si->si_code <= 0 || load(&th->exc_wait)) return false;
-  const uint64_t addr = reinterpret_cast<uint64_t>(si->si_addr);
-  int type;
-  int64_t code[2];
-  switch (sig) {
-    case SIGSEGV:  // EXC_BAD_ACCESS: KERN_INVALID_ADDRESS or KERN_PROTECTION_FAILURE, the address
-      type = 1;
-      code[0] = si->si_code == SEGV_ACCERR ? 2 : 1;
-      code[1] = static_cast<int64_t>(addr);
-      break;
-    case SIGBUS:  // EXC_BAD_ACCESS: EXC_ARM_DA_ALIGN, or KERN_MEMORY_ERROR (a page that cannot be read in)
-      type = 1;
-      code[0] = si->si_code == BUS_ADRALN ? 0x101 : 10;
-      code[1] = static_cast<int64_t>(addr);
-      break;
-    case SIGILL: {  // EXC_BAD_INSTRUCTION: EXC_ARM_UNDEFINED, the instruction
-      type = 2;
-      uint32_t insn = 0;
-      trap::copy_in(&insn, uc->uc_mcontext.pc, 4);
-      code[0] = 1;
-      code[1] = insn;
-      break;
-    }
-    case SIGTRAP:  // EXC_BREAKPOINT: EXC_ARM_BREAKPOINT, the pc
-      type = 6;
-      code[0] = 1;
-      code[1] = static_cast<int64_t>(uc->uc_mcontext.pc);
-      break;
-    default:
-      return false;
-  }
-  uint32_t port = 0, behavior = 0, flavor = 0;
-  ipc::exception_get(ipc::current_task(), type, &port, &behavior, &flavor);
-  if (!port) return false;
+// One handler's turn (exception_deliver): the message to `port`, a send right of the caller's
+// that is let go here, and its answer. True where the handler took the exception.
+bool exception_send(ThreadHost* th, ucontext_t* uc, int type, const int64_t* code, uint32_t port,
+                    uint32_t behavior, uint32_t flavor) {
   const bool wide = behavior & 0x80000000u;  // MACH_EXCEPTION_CODES: 64-bit codes
   const uint32_t kind = behavior & 0xff;     // EXCEPTION_DEFAULT 1, _STATE 2, _STATE_IDENTITY 3
   alignas(8) uint8_t buf[1024] = {};
@@ -848,9 +807,99 @@ bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
   return true;
 }
 
+// A fault of a guest thread as a Mach exception: where the task has a handler for it
+// (task_set_exception_ports), the thread sends the exception message XNU would (exc.defs and
+// mach_exc.defs: exception_raise, _state, _state_identity, by the handler's behavior) and
+// waits for the answer. An answer of success lets the thread go on, with the registers the
+// answer carries where the behavior has them. True then; false where there is no handler or
+// it does not take the exception, which is then the signal it was.
+// Not here: the host's handlers (kept nowhere), the protected behaviors
+// (EXCEPTION_IDENTITY_PROTECTED, EXCEPTION_STATE_IDENTITY_PROTECTED), and exceptions that are
+// not faults (EXC_SOFTWARE, EXC_CRASH, EXC_RESOURCE, EXC_GUARD, EXC_CORPSE_NOTIFY).
+bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
+  ThreadHost* th = current_thread();
+  if (!th || si->si_code <= 0 || load(&th->exc_wait)) return false;
+  const uint64_t addr = reinterpret_cast<uint64_t>(si->si_addr);
+  int type;
+  int64_t code[2];
+  switch (sig) {
+    case SIGSEGV:  // EXC_BAD_ACCESS: KERN_INVALID_ADDRESS or KERN_PROTECTION_FAILURE, the address
+      type = 1;
+      code[0] = si->si_code == SEGV_ACCERR ? 2 : 1;
+      code[1] = static_cast<int64_t>(addr);
+      break;
+    case SIGBUS:  // EXC_BAD_ACCESS: EXC_ARM_DA_ALIGN, or KERN_MEMORY_ERROR (a page that cannot be read in)
+      type = 1;
+      code[0] = si->si_code == BUS_ADRALN ? 0x101 : 10;
+      code[1] = static_cast<int64_t>(addr);
+      break;
+    case SIGILL: {  // EXC_BAD_INSTRUCTION: EXC_ARM_UNDEFINED, the instruction
+      type = 2;
+      uint32_t insn = 0;
+      trap::copy_in(&insn, uc->uc_mcontext.pc, 4);
+      code[0] = 1;
+      code[1] = insn;
+      break;
+    }
+    case SIGTRAP:  // EXC_BREAKPOINT: EXC_ARM_BREAKPOINT, the pc
+      type = 6;
+      code[0] = 1;
+      code[1] = static_cast<int64_t>(uc->uc_mcontext.pc);
+      break;
+    default:
+      return false;
+  }
+  // The thread's own handler first, then the task's, as XNU asks them: the next is asked
+  // where one is not there or does not take the exception.
+  for (int level = 0; level < 2; ++level) {
+    uint32_t port = 0, behavior = 0, flavor = 0;
+    if (level == 0) {
+      behavior = th->exc[type].behavior;
+      flavor = th->exc[type].flavor;
+      port = ipc::right_name(th->exc[type].port);
+    } else {
+      ipc::exception_get(ipc::current_task(), type, &port, &behavior, &flavor);
+    }
+    if (port && exception_send(th, uc, type, code, port, behavior, flavor)) return true;
+  }
+  return false;
+}
+
+int thread_exception_set(uint32_t port, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor) {
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;
+  for (int i = 1; i < 14; ++i) {
+    if (!(mask & (1u << i))) continue;
+    int kr = 0;
+    uint32_t id = ipc::right_keep(name, &kr);
+    if (kr) return kr;
+    ipc::right_drop(th->exc[i].port);
+    th->exc[i] = {id, behavior, flavor};
+  }
+  return 0;
+}
+
+int thread_exception_get(uint32_t port, int type, uint32_t* name, uint32_t* behavior, uint32_t* flavor,
+                         uint32_t* port_id) {
+  ThreadHost* th = live_find(port);
+  *name = 0;
+  if (!th || type < 1 || type >= 14) return 4;
+  *behavior = th->exc[type].behavior;
+  *flavor = th->exc[type].flavor;
+  *name = ipc::right_name(th->exc[type].port);
+  if (port_id) *port_id = *name ? th->exc[type].port : 0;
+  return 0;
+}
+
 void thread_retire() {
   ThreadHost* th = current_thread();
   if (!th) return;
+  // Its exception handlers go with it (the block is the next new thread's).
+  for (auto& x : th->exc) {
+    ipc::right_drop(x.port);
+    x = {};
+  }
+  th->exc_wait = 0;
   dump_signal_mask(SIG_BLOCK);
   live_remove(th);
   RetiredHold h;
@@ -875,6 +924,9 @@ void threads_retired_reset() {
   // The threads of the parent but this one are not here.
   for (auto& slot : g_live)
     if (slot.load() != g_tls_th) slot.store(nullptr);
+  // The child's one thread is a new thread: it has none of the handlers of the thread that
+  // forked (whose rights are the parent's to let go).
+  if (g_tls_th) memset(g_tls_th->exc, 0, sizeof g_tls_th->exc);
 }
 
 bool thread_registered(const ThreadHost* th) { return live_has(th); }
