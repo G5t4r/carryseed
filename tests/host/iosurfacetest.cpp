@@ -69,7 +69,8 @@ uint32_t surface_row_alignment() { return g_rows; }
 bool surface_ram(int*, uint64_t*) { return false; }
 uint64_t surface_window() { return 0; }
 uint64_t surface_ram_offset() { return 0; }
-bool surface_gone(uint32_t) { return true; }
+uint32_t g_last_gone = 0;
+bool surface_gone(uint32_t id) { g_last_gone = id; return true; }
 void surface_lock(uint32_t, bool) {}
 }  // namespace gpu
 }  // namespace idroid
@@ -582,8 +583,13 @@ int main() {
       check(set(2, 0x10) == 0 && at[57] == 2 && at[100] == 0, "another one set later does not bring it back");
       check(take(id, 0x3fffff) == 0 && at[56] == 0 && at[57] == 0, "all of them taken away");
       check(take(id + 1, 0x4000) != 0, "there is none to take from a surface that does not exist");
+      check(iosurface::held(id) && !iosurface::held(id + 1), "held() matches active surface");
+      check(iosurface::mark_shared_texture(id) && !iosurface::mark_shared_texture(id + 1),
+            "mark_shared_texture() requires held surface");
+      gpu::g_last_gone = 0;
       const uint64_t a[6] = {id};
       iosurface::trap(5, a);  // its last reference, and its file
+      check(gpu::g_last_gone == id, "shared texture token notifies gpu::surface_gone on final release");
     }
     rmdir(path::g_shm_dir);
   }
