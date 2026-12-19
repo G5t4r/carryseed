@@ -1244,6 +1244,47 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
 
 }  // namespace
 
+// What the host has mapped at a fault's address and beside it: a fault on memory that is
+// there (a protection, a file shorter than its mapping) is told from one on memory that is not.
+void log_mapping_at(uint64_t addr) {
+  int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  static char buf[1 << 16];  // one fault is reported at a time (the process ends after)
+  char prev[160] = "", line[160];
+  size_t have = 0;
+  int after = 0;
+  bool found = false;
+  for (;;) {
+    ssize_t n = read(fd, buf + have, sizeof buf - have);
+    if (n <= 0) break;
+    have += static_cast<size_t>(n);
+    size_t start = 0;
+    for (size_t i = 0; i < have; ++i) {
+      if (buf[i] != '\n') continue;
+      size_t len = i - start < sizeof line - 1 ? i - start : sizeof line - 1;
+      memcpy(line, buf + start, len);
+      line[len] = 0;
+      start = i + 1;
+      unsigned long long lo = 0, hi = 0;
+      if (sscanf(line, "%llx-%llx", &lo, &hi) != 2) continue;
+      if (after > 0) {
+        logf("  map  %s", line);
+        if (--after == 0) { close(fd); return; }
+      } else if (!found && hi > addr) {
+        found = true;
+        if (prev[0]) logf("  map  %s", prev);
+        logf("  map %c%s", lo <= addr ? '>' : ' ', line);
+        after = 1;
+      }
+      memcpy(prev, line, sizeof prev);
+    }
+    memmove(buf, buf + start, have - start);
+    have -= start;
+    if (have == sizeof buf) have = 0;
+  }
+  close(fd);
+}
+
 void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
   auto& m = uc->uc_mcontext;
   if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
@@ -1255,6 +1296,10 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
          (unsigned long long)m.regs[i], i + 1, (unsigned long long)m.regs[i + 1], i + 2,
          (unsigned long long)(i + 2 < 31 ? m.regs[i + 2] : 0), i + 3,
          (unsigned long long)(i + 3 < 31 ? m.regs[i + 3] : 0));
+  if (sig == SIGSEGV || sig == SIGBUS) {
+    log_mapping_at(reinterpret_cast<uint64_t>(si->si_addr));
+    vm::log_held(reinterpret_cast<uint64_t>(si->si_addr));
+  }
   log_guest_frames(m.regs[29]);
   identify_tweak_culprit(m.pc, m.regs[30], m.regs[29]);
   log_crash_messages();

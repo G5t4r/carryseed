@@ -389,6 +389,15 @@ std::mutex g_share_lock;  // one make_shareable at a time
 std::atomic<uint64_t> g_held_lo{0}, g_held_hi{0};
 std::atomic<uint32_t> g_holding{0};  // 1 while the range is held
 std::atomic<int64_t> g_released_ns{0};
+// The ranges let go lately. A thread that faulted in one may reach its handler when the next
+// range is already held (apps make several buffers shareable in a row), and the one range
+// above no longer tells of its fault.
+struct Released {
+  std::atomic<uint64_t> lo{0}, hi{0};
+  std::atomic<int64_t> at_ns{0};
+};
+Released g_released[8];
+std::atomic<uint32_t> g_released_next{0};
 
 int64_t monotonic_ns() {
   timespec ts;
@@ -425,6 +434,11 @@ bool make_shareable(uint64_t addr, uint64_t len, int prot) {
   if (!ok) mprotect(at, len, prot);
   close(fd);
   g_released_ns = monotonic_ns();
+  Released& was = g_released[g_released_next.fetch_add(1) % 8];
+  was.at_ns = 0;  // not matched while it is rewritten
+  was.lo = addr;
+  was.hi = addr + len;
+  was.at_ns = g_released_ns.load();
   g_holding = 0;
   syscall(SYS_futex, &g_holding, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
   return ok;
@@ -439,10 +453,28 @@ bool share_at(uint64_t src, uint64_t len, uint64_t dst) {
 }
 
 bool write_held(uint64_t addr) {
-  if (addr < g_held_lo.load() || addr >= g_held_hi.load()) return false;
-  while (g_holding.load() == 1) shm::wait(&g_holding, 1, 100 * 1000000ll);
-  // One taken while the range was held; a fault there long after it is another matter.
-  return monotonic_ns() - g_released_ns.load() < 2 * 1000000000ll;
+  if (addr >= g_held_lo.load() && addr < g_held_hi.load()) {
+    while (g_holding.load() == 1) shm::wait(&g_holding, 1, 100 * 1000000ll);
+    // One taken while the range was held; a fault there long after it is another matter.
+    if (monotonic_ns() - g_released_ns.load() < 2 * 1000000000ll) return true;
+  }
+  const int64_t now = monotonic_ns();
+  for (const Released& r : g_released) {
+    const int64_t at = r.at_ns.load();
+    if (at && now - at < 2 * 1000000000ll && addr >= r.lo.load() && addr < r.hi.load()) return true;
+  }
+  return false;
+}
+
+void log_held(uint64_t addr) {
+  const int64_t now = monotonic_ns();
+  logf("  held %#llx-%#llx holding %u, let go %lld ms ago", (unsigned long long)g_held_lo.load(),
+       (unsigned long long)g_held_hi.load(), g_holding.load(),
+       (long long)((now - g_released_ns.load()) / 1000000));
+  for (const Released& r : g_released)
+    if (r.at_ns.load() && addr >= r.lo.load() - (1ull << 20) && addr < r.hi.load() + (1ull << 20))
+      logf("  lately held %#llx-%#llx, let go %lld ms ago", (unsigned long long)r.lo.load(),
+           (unsigned long long)r.hi.load(), (long long)((now - r.at_ns.load()) / 1000000));
 }
 
 }  // namespace idroid::vm

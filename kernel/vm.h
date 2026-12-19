@@ -91,5 +91,7 @@ bool share_at(uint64_t src, uint64_t len, uint64_t dst);
 // In the fault handler: whether a write fault at `addr` is one make_shareable caused. It
 // returns once the memory is writable again, and the instruction is to be run again.
 bool write_held(uint64_t addr);
+// For a fault's report: the ranges held and lately held near `addr`.
+void log_held(uint64_t addr);
 
 }  // namespace idroid::vm

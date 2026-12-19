@@ -988,8 +988,44 @@ void port_gone(uint64_t index) {
   __atomic_sub_fetch(&g->entries[index].ports, 1, __ATOMIC_ACQ_REL);
 }
 
+namespace {
+
+// The ranges lately made writable again (under LocalGuard). Two threads may write into such
+// a range at once: both fault, the first makes it writable and forgets it, and the second,
+// whose fault was taken while it was read-only, finds nothing to tell it so. Its write goes
+// again as the first's does. (Irisin ended so at its first launch after a boot, in a memmove
+// into memory another thread was writing.)
+struct Restored {
+  uint64_t lo, hi;
+  int64_t at_ns;
+};
+Restored g_restored[8];
+uint32_t g_restored_next;
+std::atomic<bool> g_restored_any{false};  // read without the guard: a process that never had such a range
+
+int64_t restored_now_ns() {
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+
+void note_restored_locked(uint64_t lo, uint64_t hi) {
+  g_restored[g_restored_next++ % 8] = {lo, hi, restored_now_ns()};
+  g_restored_any.store(true, std::memory_order_relaxed);
+}
+
+bool lately_restored_locked(uint64_t addr) {
+  const int64_t now = restored_now_ns();
+  for (const Restored& r : g_restored)
+    if (r.at_ns && now - r.at_ns < 2 * 1000000000ll && addr >= r.lo && addr < r.hi) return true;
+  return false;
+}
+
+}  // namespace
+
 bool on_write_fault(uint64_t addr) {
-  if (g_cow_count.load(std::memory_order_relaxed) == 0) return false;
+  if (g_cow_count.load(std::memory_order_relaxed) == 0 && !g_restored_any.load(std::memory_order_relaxed))
+    return false;
   LocalGuard lg;
   for (int i = 0; i < g_local_used; ++i) {
     LocalMap& m = g_local[i];
@@ -999,10 +1035,11 @@ bool on_write_fault(uint64_t addr) {
       int prot = m.orig_prot;
       erase_slot_locked(i);
       mprotect(reinterpret_cast<void*>(lo), hi - lo, prot);
+      note_restored_locked(lo, hi);
       return true;
     }
   }
-  return false;
+  return lately_restored_locked(addr);
 }
 
 bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr) {
@@ -1029,6 +1066,7 @@ bool prepare_write(uint64_t addr, uint64_t len) {
       int prot = m.orig_prot;
       erase_slot_locked(i);
       mprotect(reinterpret_cast<void*>(mlo), mhi - mlo, prot);
+      note_restored_locked(mlo, mhi);
       changed = true;
     }
   }
