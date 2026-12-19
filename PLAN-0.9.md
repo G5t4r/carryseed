@@ -167,6 +167,10 @@
 
 - **从访达打开的应用里设备启动即停**：访达启动的进程软上限是 256 个文件，krun-vm 继承它；每个用 GPU 画图的 iOS 进程在 krun-vm 里占一个套接字加一对管道，Duo 主屏幕时约 260 个。到上限后新进程连不上 GPU 主机（"no host there"），设备启动中停止。应用启动时把上限提到硬上限（至多 65536）。测试一直从终端启动（上限很高）所以没暴露；用 `ulimit -S -n 256` 复现和验证。
 
+## 0.9.7 做完的（2026-12-18）
+
+- **手动倾斜和摇一摇**：工具栏加 Tilt 按钮（弹出面板：Lean、Upright 两个滑杆，Level、Shake），Device 菜单加 Tilt Left / Tilt Right / Hold Level（⌥⌘←/→/↓，每次 15°）和 Shake（⌃⌘Z）。和 `carryseed tilt`、`shake` 走同一条路。
+
 ## 风险
 
 - **18 Pro、Duo 上 ElleKit 能否工作**没验证过。缓存被改写过（函数开头的 `pacibsp` 可能是 NOP），ElleKit 跨 128 MB 的 hook 靠 `brk` 加 Mach 异常端口，而我们现在不投递异常。iPhone 14 上 0.4 验收时是好的；新机型可能需要给 ikernel 补 `EXC_BREAKPOINT` 投递，或限定只用近跳转。0.9.4 才碰，结果可能是"0.9 只支持 iPhone 14"。

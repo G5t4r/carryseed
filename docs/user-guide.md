@@ -186,6 +186,9 @@ window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 | Command-Up / Command-Down | Volume (the level shows at the left edge) |
 | Command-O | Install an app |
 | Command-Left / Command-Right, or Device > Rotate Left / Right | Turn the phone: apps with a landscape layout turn with it |
+| The toolbar's Tilt button | How the phone is held: Lean to a side, how Upright, Level, and Shake |
+| Option-Command-Left / Right / Down, or Device > Tilt Left / Tilt Right / Hold Level | Lean the phone 15 degrees more to a side; hold it level again |
+| Control-Command-Z, or Device > Shake | Shake the phone |
 | Command-comma | Settings (battery level and charging) |
 
 The toolbar has the same commands. iOS starts at its Lock Screen: swipe up from the bottom to
@@ -219,7 +222,8 @@ Each iOS app still asks for permission the first time, as on a phone.
 ## Compass
 
 A Mac has no motion sensors, so iOS sees a phone held still, tilted up a little (the
-`carryseed tilt` and `shake` commands move it, see [Agents](agents.md)). Its top points
+toolbar's Tilt button, Device > Tilt Left, Tilt Right and Shake, and the `carryseed tilt`
+and `shake` commands move it, see [Agents](agents.md)). Its top points
 the way Settings > Device > Heading says (degrees from magnetic north). Compass and the
 apps that use the heading follow the slider as you move it.
 

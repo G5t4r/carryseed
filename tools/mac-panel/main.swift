@@ -4030,6 +4030,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     private static let foldItem = NSToolbarItem.Identifier("fold")
     private static let hingeItem = NSToolbarItem.Identifier("hinge")
+    private static let tiltItem = NSToolbarItem.Identifier("tilt")
     private var hingeControl: HingeControl?
     private var hingePopover: NSPopover?
 
@@ -4074,8 +4075,54 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     /// does not turn.
     @discardableResult
     /// For agents and tweak developers: how the phone is held, and a shake (MotionSensors).
-    func tilt(pitch: Float?, roll: Float?) { panel.motion.setTilt(pitch: pitch, roll: roll) }
+    func tilt(pitch: Float?, roll: Float?) {
+        if let roll { tiltRoll = roll }
+        if let pitch { tiltPitch = pitch }
+        if tiltPopover?.isShown == true { tiltControl?.show(roll: tiltRoll, pitch: tiltPitch) }
+        panel.motion.setTilt(pitch: pitch, roll: roll)
+    }
     func shake() { panel.motion.shake() }
+
+    // The toolbar's Tilt button: a popover with how far the phone leans to a side and how
+    // upright it is held, a button that sets it level again and one that shakes it.
+    private var tiltPopover: NSPopover?
+    private weak var tiltControl: TiltControl?
+    @objc func showTilt(_ sender: Any?) {
+        if let tiltPopover, tiltPopover.isShown {
+            tiltPopover.close()
+            return
+        }
+        let control = TiltControl(roll: tiltRoll, pitch: tiltPitch)
+        control.changed = { [weak self] pitch, roll in self?.tilt(pitch: pitch, roll: roll) }
+        control.shaken = { [weak self] in self?.shake() }
+        let popover = NSPopover()
+        popover.contentViewController = control
+        popover.behavior = .transient
+        let button = window.toolbar?.items.first(where: { $0.itemIdentifier == Self.tiltItem })?.view
+        if let button, button.window != nil {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        } else {
+            popover.show(relativeTo: hingeAnchor, of: view, preferredEdge: .minY)
+        }
+        tiltControl = control
+        tiltPopover = popover
+    }
+
+    // Device > Tilt Left / Tilt Right / Hold Level / Shake: what `carryseed tilt roll=` and
+    // `shake` do, by hand. A tilt leans the phone 15 degrees more to that side, as far as on
+    // its edge; Hold Level sets it straight again.
+    private var tiltRoll: Float = 0
+    private var tiltPitch: Float = MotionSensors.pitch
+    static let tiltStep: Float = 15
+    @objc func tiltDevice(_ sender: NSMenuItem) {
+        let roll = sender.tag == 0 ? 0 : max(-90, min(90, tiltRoll + Float(sender.tag) * Self.tiltStep))
+        tilt(pitch: sender.tag == 0 ? MotionSensors.pitch : nil, roll: roll)
+        confirm(roll == 0 ? "Level" : "Tilted \(Int(abs(roll)))\u{00b0} \(roll < 0 ? "left" : "right")")
+    }
+    @objc func shakeDevice(_ sender: Any?) {
+        shake()
+        confirm("Shake")
+    }
 
     func turnDevice(to wanted: Int) -> Bool {
         guard vm.device.model.supportsRotation else { return false }
@@ -4468,7 +4515,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     private static let settingsItem = NSToolbarItem.Identifier("settings")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : []) + toolbarCommands.map(\.id)
+        [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
+            + (vm.device.model.family == .watch ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
             + [.space] + (vm.device.model.family == .watch ? [] : [Self.pasteItem]) + [Self.settingsItem]
     }
 
@@ -4521,6 +4569,22 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.image = NSImage(systemSymbolName: "angle", accessibilityDescription: "Hinge")
             item.target = self
             item.action = #selector(showHinge(_:))
+            return item
+        }
+        if id == Self.tiltItem {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Tilt"
+            item.paletteLabel = "Tilt"
+            item.toolTip = "Tilt or shake the device"
+            let button = NSButton(image: NSImage(systemSymbolName: "gyroscope", accessibilityDescription: "Tilt")
+                                    ?? NSImage(systemSymbolName: "rotate.3d", accessibilityDescription: "Tilt") ?? NSImage(),
+                                  target: self, action: #selector(showTilt(_:)))
+            button.bezelStyle = .toolbar
+            button.setAccessibilityLabel("Tilt")
+            item.view = button
+            let overflow = NSMenuItem(title: "Tilt", action: #selector(showTilt(_:)), keyEquivalent: "")
+            overflow.target = self
+            item.menuFormRepresentation = overflow
             return item
         }
         guard let command = toolbarCommands.first(where: { $0.id == id }) else { return nil }
@@ -5033,6 +5097,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
             item.tag = tag
             item.image = NSImage(systemSymbolName: tag > 0 ? "rotate.left" : "rotate.right", accessibilityDescription: title)
         }
+        // How the phone is held, for apps and tweaks that read the motion sensors.
+        for (title, key, tag, symbol) in [("Tilt Left", "\u{f702}", -1, "arrow.turn.up.left"), ("Tilt Right", "\u{f703}", 1, "arrow.turn.up.right"),
+                                          ("Hold Level", "\u{f701}", 0, "level")] {
+            let item = device.addItem(withTitle: title, action: #selector(DeviceController.tiltDevice(_:)), keyEquivalent: key)
+            item.keyEquivalentModifierMask = [.command, .option]
+            item.tag = tag
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        }
+        device.addItem(withTitle: "Shake", action: #selector(DeviceController.shakeDevice(_:)), keyEquivalent: "z")
+            .keyEquivalentModifierMask = [.command, .control]
         device.addItem(withTitle: "Unfold", action: #selector(DeviceController.toggleFold(_:)), keyEquivalent: "f")
             .keyEquivalentModifierMask = [.command, .option]
         // An iPhone Duo's hinge at its three stops; the toolbar's slider has the rest.
@@ -5101,6 +5175,78 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
         NSApp.helpMenu = help
         NSApp.mainMenu = bar
     }
+}
+
+/// The Tilt button's popover: Lean (roll, right edge down is positive), Upright (pitch: 0
+/// flat on its back, 90 upright), Level and Shake. Sliders tell as they are dragged.
+final class TiltControl: NSViewController {
+    var changed: ((_ pitch: Float?, _ roll: Float?) -> Void)?
+    var shaken: (() -> Void)?
+    private let roll = NSSlider(value: 0, minValue: -90, maxValue: 90, target: nil, action: nil)
+    private let pitch = NSSlider(value: 0, minValue: 0, maxValue: 90, target: nil, action: nil)
+    private let rollText = NSTextField(labelWithString: "")
+    private let pitchText = NSTextField(labelWithString: "")
+
+    init(roll: Float, pitch: Float) {
+        super.init(nibName: nil, bundle: nil)
+        show(roll: roll, pitch: pitch)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(roll r: Float, pitch p: Float) {
+        roll.doubleValue = Double(max(-90, min(90, r)))
+        pitch.doubleValue = Double(max(0, min(90, p)))
+        say()
+    }
+
+    private func say() {
+        let r = Int(roll.doubleValue.rounded()), p = Int(pitch.doubleValue.rounded())
+        rollText.stringValue = r == 0 ? "0\u{00b0}" : "\(abs(r))\u{00b0} \(r < 0 ? "left" : "right")"
+        pitchText.stringValue = "\(p)\u{00b0}"
+    }
+
+    override func loadView() {
+        func row(_ title: String, _ slider: NSSlider, _ text: NSTextField, _ id: String) -> NSView {
+            let name = NSTextField(labelWithString: title)
+            name.widthAnchor.constraint(equalToConstant: 56).isActive = true
+            slider.target = self
+            slider.action = #selector(dragged(_:))
+            slider.isContinuous = true
+            slider.identifier = NSUserInterfaceItemIdentifier(id)
+            slider.setAccessibilityLabel(title)
+            slider.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            text.alignment = .right
+            text.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            text.textColor = .secondaryLabelColor
+            text.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            let stack = NSStackView(views: [name, slider, text])
+            stack.spacing = 8
+            return stack
+        }
+        let level = NSButton(title: "Level", target: self, action: #selector(setLevel))
+        let shake = NSButton(title: "Shake", target: self, action: #selector(doShake))
+        let buttons = NSStackView(views: [level, shake])
+        buttons.spacing = 8
+        let stack = NSStackView(views: [row("Lean", roll, rollText, "TiltRoll"), row("Upright", pitch, pitchText, "TiltPitch"), buttons])
+        stack.orientation = .vertical
+        stack.alignment = .trailing
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        view = stack
+    }
+
+    @objc private func dragged(_ sender: NSSlider) {
+        say()
+        if sender === roll { changed?(nil, Float(roll.doubleValue.rounded())) }
+        else { changed?(Float(pitch.doubleValue.rounded()), nil) }
+    }
+
+    @objc private func setLevel() {
+        changed?(MotionSensors.pitch, 0)
+        show(roll: 0, pitch: MotionSensors.pitch)
+    }
+
+    @objc private func doShake() { shaken?() }
 }
 
 /// An app opened from the Finder may hold 256 files, and a device's VM (krun-vm, which takes
