@@ -193,7 +193,46 @@
 - **E 调**：ikernel 内置 gdb-remote，没做。
 - **AI**：skill 和十次 agent 试验做完，在 mtweak 那边（mtweak.dev/docs/agent）。
 
-接下来：0.9.11 崩溃符号化，0.9.12 iOS 自己重启后设备停掉，0.9.13 Duo 的原始加速度计和陀螺仪；然后 0.9 收尾。Frida 和调试器看反馈再定。下面「要你定的」里第 4 条（先只保证 iPhone 14）已经过时：Duo、iPhone 14 和 iPad mini 都验证过。
+接下来的顺序在下一节。Frida 和调试器看反馈再定。下面「要你定的」里第 4 条（先只保证 iPhone 14）已经过时：Duo、iPhone 14 和 iPad mini 都验证过。
+
+## OwnGoal 的六个工具，和接下来的顺序（2026-12-19，用户定）
+
+用户给了六个项目，要求看怎么和我们结合。只读了它们的 README、许可和发布页，**没有安装或运行任何一个**，下面"能不能在 Carryseed 里跑"都是待验证的。
+
+共同点：都是 MIT，同一个团队（OwnGoal Studio / Lakr233），都出 rootless（`iphoneos-arm64`）和 RootHide（`iphoneos-arm64e`）两种包，软件源 `apt.owngoal.dev`；已经在适配 iPhone Duo，源里还有给 vphone 用的 bootstrap 包。它们大量依赖系统内部接口（root 守护进程、launchd 任务、进程信息、Mach 端口、崩溃报告、符号缓存），所以也是检验 ikernel 的样本。
+
+| 项目 | 是什么 | 怎么结合 | 主要不确定 |
+| --- | --- | --- | --- |
+| Irisin（Lakr233/Irisin） | 包管理器，可替代 Sileo；有命令行 | Sileo 之外的可选项；Apelin 依赖它，第一个验证 | 它的守护进程和安装流程在 ikernel 上是否完整 |
+| Xrash（owngoal-dev/Xrash） | 读系统崩溃报告、符号化、指出哪个 tweak 在崩溃线程上；不注入、不 hook | 对应 0.9.11。它只读系统已经写好的报告，关键在我们这边 | iOS 在 Carryseed 里现在是否会写出崩溃报告（我们不投递 Mach 异常，很可能不会） |
+| Apelin（owngoal-dev/Apelin） | 设备上的 IDE，agent 在设备里写、编、装 tweak；需要 Irisin | 和 `mtweak` 是两条路：一条在 Mac 上，一条在设备里，都能在 Carryseed 里走 | 要在 iOS 里跑 Apple 的编译器 |
+| iGhostVT（owngoal-dev/iGhostVT） | 终端，带命令行和 MCP，可配对远程访问，有 Mac 版 | 设备里的交互式 shell；Mac 版配对后开设备里的终端 | 用 GPU 画；远程配对要 Mac 和设备之间的网络通路 |
+| Inspector（owngoal-dev/Inspector） | 进程查看器，带命令行 `inspector` | `carryseed exec` 调它，agent 能看进程、线程、已加载的库 | 依赖的进程和端口信息接口我们实现了多少 |
+| Fila（owngoal-dev/Fila） | root 文件管理器，带 WebDAV 共享 | 设备内的文件管理，补充 `push`/`pull` | 共享要从 Mac 连进设备的端口 |
+
+做法：
+
+1. **不捆绑、不搬代码。** 不内置这些包，文档里说明怎么加源。MIT 可以并入 GPL-3.0（保留声明、提交里写来源），但目前没有必要。
+2. **每个兼容问题当作一个已知问题修**，修一项发一版，标准是和 XNU 行为一致，不为某个应用开特例。
+3. **崩溃报告走系统自己的路。** 不自己写符号化工具：补上异常投递，让 iOS 自己写报告，Xrash 直接可用；`carryseed` 再加把报告取回 Mac 的命令给 agent 用。
+4. **补 Mac 到设备的端口转发**（原计划 D 层里就有）。
+5. **边界**：Apelin 的 Keystone 扩展是 GPL-2.0，不碰。Apelin 在设备上自己下载 Apple 的编译器和 SDK，是用户在设备里的操作，不进仓库。模型和 GitHub 的登录由用户自己做。不做的事不变（绕过检测、FairPlay、任何保护的绕过）。
+
+顺序（每项先在测试设备上摸底：rootless 的 Duo 和 RootHide 的 iPhone 14；摸底结果可能改变顺序或省掉某一版）：
+
+| 版本 | 内容 | 验收 |
+| --- | --- | --- |
+| 0.9.11 | 异常投递和崩溃报告；`carryseed` 取回报告 | 故意崩溃的 tweak，Xrash 里能看到报告并指出它 |
+| 0.9.12 | iOS 自己重启后设备停掉 | SpringBoard 连崩后设备自己起来 |
+| 0.9.13 | Irisin | 装上、加源、装一个包 |
+| 0.9.14 | Apelin | 在设备里建一个 tweak 工程，编译、安装、加载 |
+| 0.9.15 | Mac 到设备的端口转发 | Fila 的共享能从 Mac 打开 |
+| 0.9.16 起 | iGhostVT、Inspector、Fila | 各自能打开并完成基本操作 |
+| 靠后 | Duo 的原始加速度计和陀螺仪 | |
+
+未定：想早点开始 0.10 的话，只做到 0.9.14，后面的挪到 0.10 之后穿插做。
+
+mtweak 那边（并行）：目录收录这六个并写明试到什么程度；Tumble 的 README 加 "Open in Apelin" 按钮；试 Apelin 的"从 GitHub 取 skill"能不能用 mtweak 的 skill；0.9.11 之后 `mtweak install` 报 `crashed` 时附带符号的崩溃栈；文档加一页「设备上的工具」。
 
 ## 风险
 
