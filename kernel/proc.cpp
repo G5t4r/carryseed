@@ -1329,6 +1329,30 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       int type, fd;
       memcpy(&type, act, 4);
       memcpy(&fd, act + 4, 4);
+      if (type == 4) {
+        // FILEPORT_DUP2 (posix_spawn_file_actions_add_fileportdup2_np): the file a fileport
+        // of the caller's stands for becomes descriptor nfd. `fd` is the port's name here.
+        // launchd gives a job started for a connection (inetdCompatibility: sshd) its socket
+        // so, as its standard input and output.
+        int nfd;
+        memcpy(&nfd, act + 8, 4);
+        uint64_t key = 0;
+        int got = ipc::kobject_of(static_cast<uint32_t>(fd), &key) == mig::Kobj::kFileport ? fileport::copy(key) : -1;
+        if (got < 0 || nfd < 0 || nfd >= 1024 || fileport::is_endpoint(nfd) || is_image_fd(nfd)) {
+          ILOG(kMissing, "posix_spawn %s: fileport %#x for descriptor %d: no file", gpath, fd, nfd);
+          if (got >= 0) close(got);
+          continue;
+        }
+        keep[nfd] = true;
+        if (got != nfd) {
+          if (dup2(got, nfd) >= 0) {
+            if (setexec) kevent::socket_gone(nfd);
+            trap::net_fd_closed(nfd);
+          }
+          close(got);
+        }
+        continue;
+      }
       if (type >= 0 && type <= 3 && (fileport::is_endpoint(fd) || is_image_fd(fd))) continue;
       if (type == 2) {
         int nfd;
