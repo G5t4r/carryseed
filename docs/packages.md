@@ -55,8 +55,8 @@ From OwnGoal Packages these were tried, on rootless and RootHide:
   Procursus tools in its `PATH` (`apt`, `dpkg`, the core utilities). `tty` there says "not a
   tty": the terminal has no name of iOS's kind yet, which programs that ask for it miss.
 - **Fila**, a file manager: opens and browses.
-- **Inspector**, a process viewer: opens, but lists only its own daemon. `ps -ax` in a root
-  shell lists every process since 0.10.3.
+- **Inspector**, a process viewer: since 0.10.4 it lists every process with its memory and
+  processor use (before, only its own daemon). `ps -ax` in a root shell lists them since 0.10.3.
 - **Xrash**, crash reports: opens.
 - **Apelin**, an IDE: see [Developing tweaks](tweak-development.md#on-the-device-apelin).
 

@@ -35,33 +35,47 @@ time_t g_start = time(nullptr);
 // Darwin sys/proc_info.h, proc_taskinfo. Linux /proc/PID/stat fields 14,
 // 15, 20 and 24 are CPU ticks, thread count and resident pages. Skip comm
 // through its last ')' since executable names may contain spaces and ')'.
-void task_counters(int pid, uint8_t* b) {
+// What Linux counts of a guest process, in Darwin's units: resident bytes, user and system
+// time and the time it started (since the boot) in mach absolute time units, and its threads.
+struct Counters {
+  uint64_t resident, user, system, start;
+  int threads;
+};
+
+bool counters_of(int pid, Counters* out) {
   int hp = proc::host_pid_of(pid);
-  if (hp <= 0) return;
+  if (hp <= 0) return false;
   static const long clk_tck = sysconf(_SC_CLK_TCK);
   static const long page_size = sysconf(_SC_PAGESIZE);
-  if (clk_tck <= 0 || page_size <= 0) return;
+  if (clk_tck <= 0 || page_size <= 0) return false;
   char path[64], line[1024];
   snprintf(path, sizeof path, "/proc/%d/stat", hp);
   FILE* file = fopen(path, "re");
-  if (!file) return;
+  if (!file) return false;
   const char* end = fgets(line, sizeof line, file) ? strrchr(line, ')') : nullptr;
   fclose(file);
-  if (!end) return;
-  unsigned long long user = 0, system = 0;
+  if (!end) return false;
+  unsigned long long user = 0, system = 0, start = 0;
   long long pages = 0;
   int threads = 0;
   if (sscanf(end + 1, " %*c %*d %*d %*d %*d %*d %*u %*llu %*llu %*llu %*llu %llu %llu"
-                      " %*lld %*lld %*ld %*ld %d %*ld %*llu %*llu %lld",
-             &user, &system, &threads, &pages) != 4) return;
+                      " %*lld %*lld %*ld %*ld %d %*ld %llu %*llu %lld",
+             &user, &system, &threads, &start, &pages) != 5) return false;
   if (pages < 0) pages = 0;
   if (threads < 0) threads = 0;
   const uint64_t hz = static_cast<uint64_t>(clk_tck);
   const uint64_t freq = commpage::frequency();
-  uint64_t values[] = {static_cast<uint64_t>(pages) * static_cast<uint64_t>(page_size),
-                       user * freq / hz, system * freq / hz};
+  *out = {static_cast<uint64_t>(pages) * static_cast<uint64_t>(page_size), user * freq / hz,
+          system * freq / hz, start * freq / hz, threads};
+  return true;
+}
+
+void task_counters(int pid, uint8_t* b) {
+  Counters n;
+  if (!counters_of(pid, &n)) return;
+  uint64_t values[] = {n.resident, n.user, n.system};
   memcpy(b + 8, values, sizeof values);
-  memcpy(b + 84, &threads, 4);
+  memcpy(b + 84, &n.threads, 4);
 }
 
 Sys copy_out(uint64_t buf, uint64_t cap, const void* src, size_t len) {
@@ -220,11 +234,23 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
           return Sys::fail(d::ENOTSUP_);
       }
     }
-    case 9: {  // PIDRUSAGE (proc_pid_rusage): rusage_info_v0..v6, all zero
+    case 9: {  // PIDRUSAGE (proc_pid_rusage): rusage_info_v0..v6
+      // Zero but for what every version begins with (sys/resource.h, rusage_info_v0) and
+      // Linux counts: the times, the resident size (the footprint too: Linux has no such
+      // number) and when the process started. A process viewer leaves out one with none.
       static const uint32_t kSizes[7] = {96, 144, 160, 248, 296, 304, 464};
       if (flavor < 0 || flavor > 6) return Sys::fail(d::EINVAL_);
       if (!proc::path_of(pid, nullptr, 0)) return Sys::fail(d::ESRCH_);
-      memset(reinterpret_cast<void*>(buf), 0, kSizes[flavor]);
+      uint8_t b[464] = {};
+      Counters n;
+      if (counters_of(pid, &n)) {
+        const uint64_t v[] = {n.user, n.system};  // ri_user_time, ri_system_time
+        memcpy(b + 16, v, sizeof v);
+        memcpy(b + 64, &n.resident, 8);  // ri_resident_size
+        memcpy(b + 72, &n.resident, 8);  // ri_phys_footprint
+        memcpy(b + 80, &n.start, 8);     // ri_proc_start_abstime
+      }
+      if (!idroid::trap::copy_out(buf, b, kSizes[flavor])) return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
     case 7: {  // TERMINATE (libproc's proc_terminate): how launchd stops its jobs at shutdown
