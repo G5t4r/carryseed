@@ -3,6 +3,7 @@
 #include "mig.h"
 
 #include <cstdio>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/sysinfo.h>
@@ -293,6 +294,89 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
   }
 }
 
+// What Linux counts of a task's memory, in bytes (/proc/PID/status and maps).
+struct TaskMemory {
+  uint64_t virt = 0, resident = 0, peak = 0, anon = 0, file = 0, shmem = 0, min = 0, max = 0;
+  int32_t regions = 0;
+};
+
+// The host /proc entry of a task's process.
+bool task_proc_dir(int task, char* out, size_t cap) {
+  int32_t pid = ipc::pid_of_task(task);
+  if (pid < 0) return false;
+  if (pid == proc::self_pid()) {
+    snprintf(out, cap, "/proc/self");
+    return true;
+  }
+  int hp = proc::host_pid_of(pid);
+  if (hp <= 0) return false;
+  snprintf(out, cap, "/proc/%d", hp);
+  return true;
+}
+
+bool task_memory(int task, TaskMemory* m) {
+  char dir[48], path[64], line[256];
+  if (!task_proc_dir(task, dir, sizeof dir)) return false;
+  snprintf(path, sizeof path, "%s/status", dir);
+  FILE* f = fopen(path, "re");
+  if (!f) return false;
+  while (fgets(line, sizeof line, f)) {
+    char key[32];
+    unsigned long long kb;
+    if (sscanf(line, "%31s %llu", key, &kb) != 2) continue;
+    uint64_t b = kb * 1024;
+    if (!strcmp(key, "VmSize:")) m->virt = b;
+    else if (!strcmp(key, "VmRSS:")) m->resident = b;
+    else if (!strcmp(key, "VmHWM:")) m->peak = b;
+    else if (!strcmp(key, "RssAnon:")) m->anon = b;
+    else if (!strcmp(key, "RssFile:")) m->file = b;
+    else if (!strcmp(key, "RssShmem:")) m->shmem = b;
+  }
+  fclose(f);
+  if (m->peak < m->resident) m->peak = m->resident;
+  snprintf(path, sizeof path, "%s/maps", dir);
+  if ((f = fopen(path, "re"))) {
+    unsigned long long lo, hi;
+    while (fgets(line, sizeof line, f)) {
+      if (sscanf(line, "%llx-%llx", &lo, &hi) != 2) continue;
+      if (!m->regions++) m->min = lo;
+      m->max = hi;
+      // A line longer than the buffer: the rest of it is no region.
+      while (!strchr(line, '\n') && fgets(line, sizeof line, f)) {}
+    }
+    fclose(f);
+  }
+  return true;
+}
+
+// The CPU time of a task's live threads, user and system, in microseconds.
+bool task_thread_times(int task, uint64_t* user_us, uint64_t* sys_us) {
+  char dir[48], path[96], line[512];
+  if (!task_proc_dir(task, dir, sizeof dir)) return false;
+  snprintf(path, sizeof path, "%s/task", dir);
+  DIR* d = opendir(path);
+  if (!d) return false;
+  static const long hz = sysconf(_SC_CLK_TCK) > 0 ? sysconf(_SC_CLK_TCK) : 100;
+  unsigned long long ut = 0, st = 0;
+  while (dirent* e = readdir(d)) {
+    if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+    snprintf(path, sizeof path, "%s/task/%s/stat", dir, e->d_name);
+    FILE* f = fopen(path, "re");
+    if (!f) continue;
+    const char* end = fgets(line, sizeof line, f) ? strrchr(line, ')') : nullptr;
+    fclose(f);
+    unsigned long long u = 0, s = 0;
+    if (end && sscanf(end + 1, " %*c %*d %*d %*d %*d %*d %*u %*llu %*llu %*llu %*llu %llu %llu", &u, &s) == 2) {
+      ut += u;
+      st += s;
+    }
+  }
+  closedir(d);
+  *user_us = ut * 1000000ull / static_cast<uint64_t>(hz);
+  *sys_us = st * 1000000ull / static_cast<uint64_t>(hz);
+  return true;
+}
+
 uint32_t task_info(int task, int32_t flavor, int32_t* out, uint32_t cap) {
   memset(out, 0, cap * 4);
   switch (flavor) {
@@ -320,11 +404,64 @@ uint32_t task_info(int task, int32_t flavor, int32_t* out, uint32_t cap) {
     }
     case 25:  // TASK_WAIT_STATE_INFO (osfmk/mach/task_info.h: 2 u64 + 4 u32 = 8 words)
       return cap < 8 ? 0 : 8;
-    case 20: {  // MACH_TASK_BASIC_INFO
-      uint64_t v[5] = {memsize(), 64ull << 20, 64ull << 20, 0, 0};
-      memcpy(out, v, 40);
+    case 3: {  // TASK_THREAD_TIMES_INFO: user, system time of the live threads (time_value_t)
+      if (cap < 4) return 0;
+      uint64_t u, sy;
+      if (!task_thread_times(task, &u, &sy)) return 0;
+      int32_t v[4] = {static_cast<int32_t>(u / 1000000), static_cast<int32_t>(u % 1000000),
+                      static_cast<int32_t>(sy / 1000000), static_cast<int32_t>(sy % 1000000)};
+      memcpy(out, v, 16);
+      return 4;
+    }
+    // The basic records' times are those of the threads that ended (XNU's total_user_time):
+    // ikernel keeps none, so they are zero, as XNU's are for a task none of whose threads ended.
+    case 18: {  // TASK_BASIC_INFO_64_2: suspend_count, virtual, resident, user, system, policy (packed by 4)
+      if (cap < 10) return 0;
+      TaskMemory m;
+      if (!task_memory(task, &m)) return 0;
+      memcpy(out + 1, &m.virt, 8);
+      memcpy(out + 3, &m.resident, 8);
+      out[9] = 1;  // POLICY_TIMESHARE
+      return 10;
+    }
+    case 20: {  // MACH_TASK_BASIC_INFO: virtual, resident, resident_max, user, system, policy, suspend_count
+      if (cap < 12) return 0;
+      TaskMemory m;
+      if (!task_memory(task, &m)) return 0;
+      uint64_t v[3] = {m.virt, m.resident, m.peak};
+      memcpy(out, v, 24);
       out[10] = 1;  // policy
-      return cap < 12 ? cap : 12;
+      return 12;
+    }
+    case 22: {  // TASK_VM_INFO
+      // The words of each revision of struct task_vm_info: the largest that fits is answered.
+      static const uint32_t kRevs[] = {36, 38, 42, 84, 86, 87, 89, 93};
+      uint32_t words = 0;
+      for (uint32_t r : kRevs)
+        if (r <= cap) words = r;
+      if (!words) return 0;
+      TaskMemory m;
+      if (!task_memory(task, &m)) return 0;
+      // Anonymous and shared anonymous memory is "internal", file pages "external"; the
+      // footprint is what the task alone keeps resident: its internal memory.
+      uint64_t internal = m.anon + m.shmem;
+      auto put64 = [&](uint32_t word, uint64_t v) { memcpy(out + word, &v, 8); };
+      put64(0, m.virt);
+      out[2] = m.regions;
+      out[3] = 16384;  // the guest's page size
+      put64(4, m.resident);
+      put64(6, m.peak);
+      put64(12, internal);
+      put64(14, internal);
+      put64(16, m.file);
+      put64(18, m.file);
+      if (words >= 38) put64(36, internal);  // phys_footprint
+      if (words >= 42) {
+        put64(38, m.min);
+        put64(40, m.max);
+      }
+      if (words >= 44) put64(42, internal);  // ledger_phys_footprint_peak
+      return words;
     }
     default:
       ILOG(kMissing, "task_info flavor %d: zeroes", flavor);
@@ -1168,6 +1305,16 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint32_t reply[1 + 70] = {};
       if (count > 70) count = 70;
       int kr = thread_get_state_port(rq.remote, flavor, reply + 1, &count);
+      reply[0] = count;
+      n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, reply, 4 * (1 + count));
+      return 0;
+    }
+    case gen::MIG_thread_info: {
+      // (flavor, thread_info_outCnt) -> thread_info_outCnt, thread_info_out[thread_info_outCnt]
+      uint32_t flavor = arg<uint32_t>(rq, 0), count = arg<uint32_t>(rq, 4);
+      uint32_t reply[1 + 32] = {};
+      if (count > 32) count = 32;
+      int kr = thread_info_port(rq.remote, flavor, reply + 1, &count);
       reply[0] = count;
       n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, reply, 4 * (1 + count));
       return 0;

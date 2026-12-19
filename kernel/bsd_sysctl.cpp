@@ -65,6 +65,8 @@ Value i64(int64_t v) { return {T::kI64, nullptr, v}; }
 struct timeval32x { int64_t sec; int32_t usec; int32_t pad; };
 timeval32x g_boottime;
 const timeval32x kZeroTimeval{};
+// struct clockinfo: hz, tick (microseconds), tickadj, stathz, profhz, as XNU answers them.
+const int32_t kClockrate[5] = {100, 10000, 0, 100, 100};
 
 const Entry kEntries[] = {
     {"kern.ostype", {1, 1}, [] { return str("Darwin"); }},
@@ -80,6 +82,8 @@ const Entry kEntries[] = {
     {"kern.securelevel", {1, 9}, [] { return i32(0); }},
     {"kern.hostname", {1, 10}, [] { return str(loader::is_macos() ? "Mac" : identity::get().hostname); }},
     {"kern.hostid", {1, 11}, [] { return i32(0); }},
+    // top, ps and process viewers turn tick counts into time with it.
+    {"kern.clockrate", {1, 12}, [] { return Value{T::kOpaque, nullptr, 0, kClockrate, 20}; }},
     // NGROUPS_MAX. Darwin's sysconf(_SC_NGROUPS_MAX) reads it; apt sizes a group list with that
     // before it drops to _apt, and crashed (new gid_t[-1]) while the sysctl failed.
     {"kern.ngroups", {1, 18}, [] { return i32(16); }},
@@ -288,13 +292,14 @@ Sys read_value(const Entry& e, uint64_t oldp, uint64_t oldlenp) {
     len = 4;
   }
   if (oldp) {
-    if (cap < len && v.type != T::kStr) return Sys::fail(d::ENOMEM_);
-    size_t n = cap < len ? cap : len;
-    memcpy(reinterpret_cast<void*>(oldp), src, n);
+    // A buffer too short, for a number, a string or a record alike: ENOMEM, and the length
+    // comes back 0 (XNU's; tests/abi/clockrate).
     if (cap < len) {
-      memcpy(reinterpret_cast<void*>(oldlenp), &n, 8);
+      const uint64_t zero = 0;
+      memcpy(reinterpret_cast<void*>(oldlenp), &zero, 8);
       return Sys::fail(d::ENOMEM_);
     }
+    memcpy(reinterpret_cast<void*>(oldp), src, len);
   }
   uint64_t l = len;
   memcpy(reinterpret_cast<void*>(oldlenp), &l, 8);
