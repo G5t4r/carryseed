@@ -131,7 +131,9 @@ Also known:
   the Home Screen and that the Home Screen "was not updated"; the app is there all the same
   (Carryseed's installer registered it first). Irisin updating itself was not tried. Of the other
   OwnGoal apps, Xrash, Fila and Inspector were tried (they install and open, rootless and
-  RootHide; Inspector lists every process since 0.10.4), Apelin builds a tweak since 0.10.1, and
+  RootHide; Inspector lists every process since 0.10.4, and a process's threads and open files
+  since 0.10.14, where another process's thread names end at 15 characters), Apelin builds a
+  tweak since 0.10.1 and its widget shows (looked at in 0.10.14), and
   Irisin often ended at its first launch after a start of the device, until 0.10.8.
   iGhostVT, which stayed at "Connecting…", opens a shell since 0.10.3 (and `tty` in it names
   the terminal since 0.10.6). The extensions of apps from packages (widgets, Live Activities) run since 0.10.5:

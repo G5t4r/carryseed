@@ -55,14 +55,16 @@ What each of these tools is, its project and how to install and use it is in
 - **iGhostVT**, a terminal: since 0.10.3 it opens a shell (`zsh`, as `mobile`) with the
   Procursus tools in its `PATH` (`apt`, `dpkg`, the core utilities). Since 0.10.6 the terminal
   has a name as on iOS (`tty` says `/dev/ttys000`).
-- **Fila**, a file manager: opens and browses.
+- **Fila**, a file manager: opens and browses (0.8.9 was tried in 0.10.14).
 - **Inspector**, a process viewer: since 0.10.4 it lists every process with its memory and
-  processor use (before, only its own daemon). `ps -ax` in a root shell lists them since 0.10.3.
+  processor use (before, only its own daemon), and since 0.10.14 a process's threads and open
+  files. `ps -ax` in a root shell lists them since 0.10.3.
 - **Xrash**, crash reports: opens.
 - **Apelin**, an IDE: see [Developing tweaks](tweak-development.md#on-the-device-apelin).
 
 Since 0.10.5 the extensions of these apps run (iGhostVT's shows its session beside the
-clock); before, each ended as it started. Their widgets on the Home Screen were not looked at.
+clock); before, each ended as it started. Apelin's widget shows on the Home Screen (looked at in 0.10.14);
+the others' widgets were not looked at.
 
 ### Devices set up before 0.10 (Sileo)
 

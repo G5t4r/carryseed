@@ -73,8 +73,9 @@ The steps in full, and how to install what it built, are in
 [Developing tweaks](tweak-development.md#on-the-device-apelin).
 
 Tried: the toolchain installs, the template builds, the tweak loads in SpringBoard (0.10.1).
-Not tried: Apelin's agent writing the code (it needs a model provider you sign in to), Swift
-projects, a RootHide device.
+Its **Chats** widget shows on the Home Screen (looked at in 0.10.14, RootHide; in 0.10.1 it
+stopped as it started, which the extensions' fix in 0.10.5 covers). Not tried: Apelin's agent writing the code (it needs a model provider you sign in to),
+Swift projects, building on a RootHide device.
 
 ## iGhostVT
 
@@ -93,14 +94,17 @@ A process viewer. Open it and it lists every process with its memory and process
 Select a process for its threads, open files and ports, and its **Loaded Modules** (0.10.12):
 every library in it, with a tweak's among them, which is how to see that a tweak loaded. Tried
 on a rootless iPhone Duo: backboardd's list, and Notes' 1,593 with a tweak's library found by
-name.
+name. **Threads** (names, states, priorities) and **Open Files** (files, TCP and UDP ports with
+their peers, Unix sockets) work since 0.10.14: before, the first said "Couldn't Load This" and
+the second was empty. Another process's thread names end at 15 characters (the host's limit;
+iOS keeps 63).
 
 In a shell, `ps -ax` as root lists the same processes.
 
 ## Fila
 
 A file manager for the whole file system. Tried on rootless and RootHide: it opens and
-browses. Not tried: its sharing over the network.
+browses (0.8.9 in 0.10.14 too). Not tried: its sharing over the network.
 
 ## Xrash
 
