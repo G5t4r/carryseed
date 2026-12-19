@@ -1364,6 +1364,76 @@ void front_unlock() {
   t_front_read = 0;
 }
 
+std::atomic<int> g_panel_watcher_pid{0};
+
+bool is_panel_owner() {
+  if (!g_displays) return true;
+  const int32_t owner = g_displays->panel_owner.load(std::memory_order_acquire);
+  return owner == 0 || owner == getpid();
+}
+
+void* watch_panel_displays(void*) {
+  const int self = getpid();
+  uint32_t seen = g_displays->panel_gen.load(std::memory_order_acquire);
+  bool last_power = g_displays->power_on.load(std::memory_order_acquire);
+  if (g_displays->front_surface.load(std::memory_order_acquire)) {
+    hostlink::set_scanout(front_lock, front_unlock);
+    hostlink::changed(g_displays->front_on_host.load(std::memory_order_acquire));
+  }
+  while (g_displays->panel_owner.load(std::memory_order_acquire) == self) {
+    shm::wait(&g_displays->panel_gen, seen, -1);
+    if (g_displays->panel_owner.load(std::memory_order_acquire) != self) break;
+    const uint32_t now = g_displays->panel_gen.load(std::memory_order_acquire);
+    if (now == seen) continue;
+    seen = now;
+    const bool power = g_displays->power_on.load(std::memory_order_acquire);
+    if (power != last_power) {
+      last_power = power;
+      hostlink::power(power);
+    }
+    if (g_displays->front_surface.load(std::memory_order_acquire)) {
+      hostlink::set_scanout(front_lock, front_unlock);
+      hostlink::changed(g_displays->front_on_host.load(std::memory_order_acquire));
+    }
+  }
+  int expected = self;
+  g_panel_watcher_pid.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+  return nullptr;
+}
+
+void ensure_panel_watcher() {
+  if (!g_displays) return;
+  const int self = getpid();
+  if (g_panel_watcher_pid.exchange(self) == self) return;
+  hostlink::set_scanout(front_lock, front_unlock);
+  pthread_t thread;
+  if (create_host_thread(&thread, nullptr, watch_panel_displays, nullptr) == 0)
+    pthread_detach(thread);
+  else
+    g_panel_watcher_pid.store(0);
+}
+
+void notify_panel_changed(bool on_host) {
+  if (g_displays) g_displays->front_on_host.store(on_host, std::memory_order_release);
+  if (is_panel_owner()) {
+    hostlink::set_scanout(front_lock, front_unlock);
+    hostlink::changed(on_host);
+  } else if (g_displays) {
+    g_displays->panel_gen.fetch_add(1, std::memory_order_release);
+    shm::wake_all(&g_displays->panel_gen);
+  }
+}
+
+void notify_panel_power(bool on) {
+  if (g_displays) g_displays->power_on.store(on, std::memory_order_release);
+  if (is_panel_owner()) {
+    hostlink::power(on);
+  } else if (g_displays) {
+    g_displays->panel_gen.fetch_add(1, std::memory_order_release);
+    shm::wake_all(&g_displays->panel_gen);
+  }
+}
+
 // Whether the last swap went to the screen as the GPU's own picture (the host's display link),
 // so the panel link has nothing to read of it.
 std::atomic<bool> g_front_on_host{false};
@@ -1405,7 +1475,7 @@ bool shows(int display) {
   g_displays->shown.store(display, std::memory_order_release);
   logf("framebuffer: the panel link shows display %d (%ux%u)%s", display, panel_width(display),
        panel_height(display), hinged >= 0 ? ", the hinge's" : "");
-  hostlink::power(true);
+  notify_panel_power(true);
   return true;
 }
 
@@ -1417,6 +1487,7 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
   if (copied) *copied = false;
   if (surface_id) g_display_surface[display].store(surface_id);
   if (!shows(display)) return;  // nothing of it reaches the screen
+  const uint32_t prev_surface = g_displays ? g_displays->front_surface.load(std::memory_order_acquire) : g_front.id;
   if (surface_id != g_front.id) {
     iosurface::Props lay;
     void* base = nullptr;
@@ -1447,7 +1518,6 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
     }
     if (old) iosurface::unhold(old);
   }
-  hostlink::set_scanout(front_lock, front_unlock);
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
   const uint64_t period_ns = hostlink::g_refresh_hz > 0 ? 1000000000ull / hostlink::g_refresh_hz : 0;
   // With the panel's size where the device has two, so the host's display is the one shown's.
@@ -1455,7 +1525,8 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
                              ? uint64_t{panel_width(display)} << 32 | panel_height(display) : 0;
   const bool on_host = by_host && gpu::present_surface(surface_id, copied, since_ns, period_ns, panel);
   g_front_on_host.store(on_host);
-  if (!on_host) hostlink::changed();
+  if (g_displays) g_displays->front_on_host.store(on_host, std::memory_order_release);
+  if (!on_host || prev_surface == 0) notify_panel_changed(on_host);
 }
 
 // A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
@@ -1539,7 +1610,7 @@ void* show_swaps(void*) {
           // of the panel link that takes those: a tool's screenshot.)
           settle = false;
           hold.unlock();
-          hostlink::changed(g_front_on_host.load());
+          notify_panel_changed(g_front_on_host.load());
           hold.lock();
         }
       }
@@ -1615,10 +1686,10 @@ void display_power(int d, bool on) {
   if (want != shown) {
     g_displays->shown.store(want, std::memory_order_release);
     logf("framebuffer: the panel link shows display %d (%ux%u)", want, panel_width(want), panel_height(want));
-    hostlink::power(g_displays->on[want].load(std::memory_order_acquire));
+    notify_panel_power(g_displays->on[want].load(std::memory_order_acquire));
     if (uint32_t surface = g_display_surface[want].load(); surface && want != hinged) present(want, 0, surface);
   } else if (d == shown) {
-    hostlink::power(on);
+    notify_panel_power(on);
   }
   if (!on) swaps_blank(d);
 }
@@ -3404,8 +3475,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             g_button_reader = getpid();
           }
         }
+        // The HID reader (backboardd) always owns the panel link: take ownership unconditionally
+        // so a respring where the old PID is still tearing down never leaves input dead.
+        if (g_displays) {
+          g_displays->panel_owner.store(getpid(), std::memory_order_release);
+          g_displays->panel_gen.fetch_add(1, std::memory_order_release);
+          shm::wake_all(&g_displays->panel_gen);
+        }
         hostlink::set_input_sink(input_from_host);
         hostlink::start();
+        ensure_panel_watcher();
       }
       out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, g_conns.size() - 1));
       out.u32(0);  // result
