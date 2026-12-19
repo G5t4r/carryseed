@@ -1863,6 +1863,82 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask) {
   }
 }
 
+// sigpending: what waits for the thread's mask, the guest's queue and what the host holds
+// back for it (a blocked signal stays pending in the host thread, as its mask is the guest's).
+uint32_t guest_sigpending(ThreadHost* th) {
+  sigset_t host{};
+  sigemptyset(&host);
+  ::sigpending(&host);
+  uint32_t pend = __atomic_load_n(&g_pending_guest_sigs, __ATOMIC_ACQUIRE);
+  if (th) pend |= __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0 && sigismember(&host, lsig) == 1) pend |= 1u << (dsig - 1);
+  }
+  return pend;
+}
+
+// pselect's wait: poll with the guest's mask replaced by dmask for the wait, as
+// guest_sigsuspend has it. A signal dmask lets through (pending before the wait or arriving
+// during it) ends the wait with EINTR and runs under dmask, after which the thread's own mask
+// is back (as XNU's pselect). Returns poll's count, or -1 with *err set.
+int guest_pselect_wait(ThreadHost* th, uint32_t dmask, struct pollfd* fds, nfds_t nfds, int timeout_ms, int* err) {
+  dmask &= ~kUncatchableDarwinMask;
+  const uint32_t old_dmask = th ? th->guest_sigmask : read_host_sigmask_darwin();
+  sigset_t all_deliv{}, saved_lmask{}, lmask{};
+  sigemptyset(&all_deliv);
+  for (int dsig : kDeliverableDarwinSigs) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    if (lsig > 0) sigaddset(&all_deliv, lsig);
+  }
+  pthread_sigmask(SIG_BLOCK, &all_deliv, &saved_lmask);
+  lmask = saved_lmask;
+  apply_darwin_mask_to_sigset(dmask, &lmask);
+  timespec deadline{};
+  if (timeout_ms >= 0) {
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_sec += timeout_ms / 1000;
+    deadline.tv_nsec += static_cast<long>(timeout_ms % 1000) * 1000000;
+    if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec += 1; deadline.tv_nsec -= 1000000000; }
+  }
+  for (;;) {
+    if (__atomic_exchange_n(&g_need_reap_children, 0, __ATOMIC_ACQ_REL) ||
+        (g_sigchld_autoreap.load(std::memory_order_acquire) &&
+         !g_sigchld_caught.load(std::memory_order_acquire) && proc::take_child_exited())) {
+      proc::reap_auto_reaped_children();
+    }
+    uint32_t th_pend = th ? __atomic_load_n(&th->pending_sigs, __ATOMIC_ACQUIRE) : 0;
+    uint32_t gl_pend = __atomic_load_n(&g_pending_guest_sigs, __ATOMIC_ACQUIRE);
+    if (((th_pend | gl_pend) & ~dmask) != 0) {
+      if (th && dmask != old_dmask) {
+        th->sigsuspend_restore_mask = old_dmask;
+        th->sigsuspend_temp_mask = dmask;
+        th->has_sigsuspend_restore = 1;
+      }
+      pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+      *err = d::EINTR_;
+      return -1;
+    }
+    timespec left{}, *wait = nullptr;
+    if (timeout_ms >= 0) {
+      timespec now{};
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      left.tv_sec = deadline.tv_sec - now.tv_sec;
+      left.tv_nsec = deadline.tv_nsec - now.tv_nsec;
+      if (left.tv_nsec < 0) { left.tv_sec -= 1; left.tv_nsec += 1000000000; }
+      if (left.tv_sec < 0) left = timespec{};
+      wait = &left;
+    }
+    int r = ::ppoll(fds, nfds, wait, &lmask);
+    if (r >= 0 || errno != EINTR) {
+      int e = errno;
+      pthread_sigmask(SIG_SETMASK, &saved_lmask, nullptr);
+      if (r < 0) *err = d::err(e);
+      return r;
+    }
+  }
+}
+
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
   if (oss_addr && !vm::range_in_guest(oss_addr, sizeof(DarwinSigAltStack))) return d::EFAULT_;
   if (nss_addr && !vm::range_in_guest(nss_addr, sizeof(DarwinSigAltStack))) return d::EFAULT_;
