@@ -4055,17 +4055,49 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             return
         }
         let control = HingeControl(degrees: hingeTarget)
-        control.changed = { [weak self] degrees, sweep in self?.setHinge(degrees, sweep: sweep) }
+        control.changed = { [weak self] degrees, sweep in
+            self?.setHinge(degrees, sweep: sweep)
+            // (The slider's last word comes as the button goes up: back to the toolbar's button.)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self?.placeHingePopover() }
+        }
         let popover = NSPopover()
         popover.contentViewController = control
         popover.behavior = .transient
-        // Over the crease: the window folds about its middle, so the slider stays where it
-        // is under the pointer that drags it (at the toolbar's button it would move away as
-        // the window narrows). Above the screen, so that the fold it drives can be seen;
-        // macOS puts it below where there is no room above.
-        popover.show(relativeTo: hingeAnchor, of: view, preferredEdge: .maxY)
+        // From the toolbar's button and above the screen, as the Tilt popover is, so that the
+        // fold it drives can be seen; macOS puts it below where there is no room above.
+        let button = window.toolbar?.items.first(where: { $0.itemIdentifier == Self.hingeItem })?.view
+        if let button, button.window != nil {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        } else {
+            popover.show(relativeTo: hingeAnchor, of: view, preferredEdge: .maxY)
+        }
         hingeControl = control
         hingePopover = popover
+        hingePopoverOrigin = control.view.window?.frame.origin
+        // The window narrows about its middle as the hinge closes, which moves the toolbar's
+        // button. While the slider is dragged the popover stays where it is on the screen,
+        // under the pointer; with the button up it goes back to its button.
+        hingeResize = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+            self?.placeHingePopover()
+        }
+        hingeClosed = NotificationCenter.default.addObserver(forName: NSPopover.didCloseNotification, object: popover, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            for observer in [self.hingeResize, self.hingeClosed] { observer.map(NotificationCenter.default.removeObserver) }
+            self.hingeResize = nil
+            self.hingeClosed = nil
+        }
+    }
+    private var hingePopoverOrigin: NSPoint?
+    private var hingeResize: NSObjectProtocol?
+    private var hingeClosed: NSObjectProtocol?
+    private func placeHingePopover() {
+        guard let hingePopover, hingePopover.isShown, let panel = hingePopover.contentViewController?.view.window else { return }
+        if NSEvent.pressedMouseButtons & 1 != 0, let origin = hingePopoverOrigin {
+            panel.setFrameOrigin(origin)
+        } else if let button = window.toolbar?.items.first(where: { $0.itemIdentifier == Self.hingeItem })?.view, button.window != nil {
+            hingePopover.positioningRect = button.bounds
+            hingePopoverOrigin = panel.frame.origin
+        }
     }
 
     private var hingeAnchor: CGRect { CGRect(x: view.bounds.midX - 1, y: view.bounds.maxY - 1, width: 2, height: 1) }
@@ -4581,9 +4613,15 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
             item.label = "Hinge"
             item.paletteLabel = "Hinge"
             item.toolTip = "Open the hinge part of the way"
-            item.image = NSImage(systemSymbolName: "angle", accessibilityDescription: "Hinge")
-            item.target = self
-            item.action = #selector(showHinge(_:))
+            // A button of its own, as Tilt has: the popover hangs from it.
+            let button = NSButton(image: NSImage(systemSymbolName: "angle", accessibilityDescription: "Hinge") ?? NSImage(),
+                                  target: self, action: #selector(showHinge(_:)))
+            button.bezelStyle = .toolbar
+            button.setAccessibilityLabel("Hinge")
+            item.view = button
+            let overflow = NSMenuItem(title: "Hinge", action: #selector(showHinge(_:)), keyEquivalent: "")
+            overflow.target = self
+            item.menuFormRepresentation = overflow
             return item
         }
         if id == Self.tiltItem {
