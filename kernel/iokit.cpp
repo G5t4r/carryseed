@@ -64,6 +64,14 @@ struct Displays {
   std::atomic<bool> fresh[kDisplays];  // switched on, and nothing drawn on it since
   std::atomic<int> shown;
   std::atomic<int> hinged;  // the display the hinge says (-1: none told)
+  // Cross-process panel link coordination (e.g. visionOS, where backboardd owns HID and the panel
+  // TCP listener while wakeboardd owns IOMobileFramebuffer and swaps frames).
+  shm::Lock front_lock;                 // synchronizes front_surface swap vs front_lock() hold
+  std::atomic<int32_t> panel_owner;     // PID of the HID owner listening on the panel TCP port (0: none)
+  std::atomic<uint32_t> front_surface;  // IOSurfaceID of the current front buffer (0: none)
+  std::atomic<bool> front_on_host;      // whether the GPU host shows the front buffer directly
+  std::atomic<bool> power_on;           // power state of the shown display
+  std::atomic<uint32_t> panel_gen;      // bumped on cross-process present / settle / power updates
 };
 Displays* g_displays;
 }
@@ -74,6 +82,11 @@ void init_panel_power() {
   for (auto& on : g_displays->on) on.store(true);
   g_displays->shown.store(0);
   g_displays->hinged.store(-1);
+  g_displays->panel_owner.store(0);
+  g_displays->front_surface.store(0);
+  g_displays->front_on_host.store(false);
+  g_displays->power_on.store(true);
+  g_displays->panel_gen.store(0);
 }
 
 namespace {
@@ -1287,25 +1300,59 @@ void ool_reply(ReplySpec& out, const std::vector<uint8_t>& bytes) {
 struct FrontBuffer {
   std::mutex lock;  // its fields
   uint32_t id = 0;
-  hostlink::Picture picture{};
 };
 FrontBuffer g_front;
 // The surface a thread of the link reads: held for the read, so its pages stay.
 thread_local uint32_t t_front_read = 0;
 
-// The link's read of the front buffer. It holds the surface, not the front buffer's lock:
-// making the pixels current may wait for the GPU, whose work on the surface may wait for a
-// swap to be shown, and showing one takes the lock. (So a swap may come meanwhile, and what
-// is read is then a later picture of that surface: one that was or will be on the screen.)
+bool picture_of(const iosurface::Props& lay, void* base, hostlink::Picture* out) {
+  const uint32_t w = static_cast<uint32_t>(lay.width), h = static_cast<uint32_t>(lay.height);
+  const bool rgba16f = lay.pixel_format == 0x52476841 && lay.bytes_per_element == 8;  // RGhA
+  // Where the picture's rows are: the surface's own, or the colour plane of a 10-bit
+  // extended-range BGR plane and an 8-bit alpha one (what an iPhone Duo's compositor draws
+  // its framebuffers as on the GPU, once iOS takes the phone for no virtual machine), which
+  // the link reads alone. (From tiann/iDroid#2456.)
+  const iosurface::Plane& colour = lay.planes[0];
+  const bool xr = lay.plane_count == 2 && colour.bytes_per_element == 4 && colour.element_width == 1 &&
+                  colour.element_height == 1 && colour.width >= w && colour.height >= h;
+  const uint64_t first = xr ? colour.offset : lay.offset;
+  const uint64_t stride = xr ? colour.bytes_per_row : lay.bytes_per_row;
+  const uint64_t bpp = rgba16f ? 8 : 4;
+  const uint64_t row_bytes = uint64_t{w} * bpp;
+  uint64_t tail_rows = 0;
+  const bool valid_layout =
+      w && h && w <= 8192 && h <= 8192 && (rgba16f || lay.bytes_per_element == 4) &&
+      (lay.plane_count == 0 || xr) && (xr || lay.offset == 0) && lay.element_width == 1 &&
+      lay.element_height == 1 && stride >= row_bytes &&
+      !__builtin_mul_overflow(uint64_t{h - 1}, stride, &tail_rows) && first <= lay.alloc_size &&
+      tail_rows <= lay.alloc_size - first && row_bytes <= lay.alloc_size - first - tail_rows;
+  if (!valid_layout) return false;
+  if (out) *out = {static_cast<const uint8_t*>(base) + first, w, h, stride, rgba16f, xr};
+  return true;
+}
+
+// The link's read of the front buffer. It holds g_displays->front_lock only while reading the
+// current front_surface ID and acquiring an iosurface::hold() reference, so present() cannot
+// unhold the previous surface out from under it (in-process or cross-process), then releases the
+// lock before cpu_reads() so GPU waits cannot deadlock present().
 bool front_lock(hostlink::Picture* out) {
-  uint32_t id;
-  {
+  uint32_t id = 0;
+  iosurface::Props lay;
+  void* base = nullptr;
+  bool held = false;
+  if (g_displays) {
+    shm::Hold h(g_displays->front_lock);
+    id = g_displays->front_surface.load(std::memory_order_acquire);
+    if (id) held = iosurface::hold(id, &lay, &base);
+  } else {
     std::lock_guard<std::mutex> hold(g_front.lock);
     id = g_front.id;
-    iosurface::Props lay;
-    void* base = nullptr;
-    if (!id || !iosurface::hold(id, &lay, &base)) return false;
-    *out = g_front.picture;
+    if (id) held = iosurface::hold(id, &lay, &base);
+  }
+  if (!held) return false;
+  if (!picture_of(lay, base, out)) {
+    iosurface::unhold(id);
+    return false;
   }
   t_front_read = id;
   // (Where the GPU works on the surface in place, its pixels are made current first.)
@@ -1315,6 +1362,76 @@ bool front_lock(hostlink::Picture* out) {
 void front_unlock() {
   if (t_front_read) iosurface::unhold(t_front_read);
   t_front_read = 0;
+}
+
+std::atomic<int> g_panel_watcher_pid{0};
+
+bool is_panel_owner() {
+  if (!g_displays) return true;
+  const int32_t owner = g_displays->panel_owner.load(std::memory_order_acquire);
+  return owner == 0 || owner == getpid();
+}
+
+void* watch_panel_displays(void*) {
+  const int self = getpid();
+  uint32_t seen = g_displays->panel_gen.load(std::memory_order_acquire);
+  bool last_power = g_displays->power_on.load(std::memory_order_acquire);
+  if (g_displays->front_surface.load(std::memory_order_acquire)) {
+    hostlink::set_scanout(front_lock, front_unlock);
+    hostlink::changed(g_displays->front_on_host.load(std::memory_order_acquire));
+  }
+  while (g_displays->panel_owner.load(std::memory_order_acquire) == self) {
+    shm::wait(&g_displays->panel_gen, seen, -1);
+    if (g_displays->panel_owner.load(std::memory_order_acquire) != self) break;
+    const uint32_t now = g_displays->panel_gen.load(std::memory_order_acquire);
+    if (now == seen) continue;
+    seen = now;
+    const bool power = g_displays->power_on.load(std::memory_order_acquire);
+    if (power != last_power) {
+      last_power = power;
+      hostlink::power(power);
+    }
+    if (g_displays->front_surface.load(std::memory_order_acquire)) {
+      hostlink::set_scanout(front_lock, front_unlock);
+      hostlink::changed(g_displays->front_on_host.load(std::memory_order_acquire));
+    }
+  }
+  int expected = self;
+  g_panel_watcher_pid.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+  return nullptr;
+}
+
+void ensure_panel_watcher() {
+  if (!g_displays) return;
+  const int self = getpid();
+  if (g_panel_watcher_pid.exchange(self) == self) return;
+  hostlink::set_scanout(front_lock, front_unlock);
+  pthread_t thread;
+  if (create_host_thread(&thread, nullptr, watch_panel_displays, nullptr) == 0)
+    pthread_detach(thread);
+  else
+    g_panel_watcher_pid.store(0);
+}
+
+void notify_panel_changed(bool on_host) {
+  if (g_displays) g_displays->front_on_host.store(on_host, std::memory_order_release);
+  if (is_panel_owner()) {
+    hostlink::set_scanout(front_lock, front_unlock);
+    hostlink::changed(on_host);
+  } else if (g_displays) {
+    g_displays->panel_gen.fetch_add(1, std::memory_order_release);
+    shm::wake_all(&g_displays->panel_gen);
+  }
+}
+
+void notify_panel_power(bool on) {
+  if (g_displays) g_displays->power_on.store(on, std::memory_order_release);
+  if (is_panel_owner()) {
+    hostlink::power(on);
+  } else if (g_displays) {
+    g_displays->panel_gen.fetch_add(1, std::memory_order_release);
+    shm::wake_all(&g_displays->panel_gen);
+  }
 }
 
 // Whether the last swap went to the screen as the GPU's own picture (the host's display link),
@@ -1358,7 +1475,7 @@ bool shows(int display) {
   g_displays->shown.store(display, std::memory_order_release);
   logf("framebuffer: the panel link shows display %d (%ux%u)%s", display, panel_width(display),
        panel_height(display), hinged >= 0 ? ", the hinge's" : "");
-  hostlink::power(true);
+  notify_panel_power(true);
   return true;
 }
 
@@ -1370,6 +1487,7 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
   if (copied) *copied = false;
   if (surface_id) g_display_surface[display].store(surface_id);
   if (!shows(display)) return;  // nothing of it reaches the screen
+  const uint32_t prev_surface = g_displays ? g_displays->front_surface.load(std::memory_order_acquire) : g_front.id;
   if (surface_id != g_front.id) {
     iosurface::Props lay;
     void* base = nullptr;
@@ -1377,45 +1495,29 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
       ILOG(kMissing, "framebuffer: swap %u names surface %u, which does not exist", swap_id, surface_id);
       return;
     }
-    uint32_t w = static_cast<uint32_t>(lay.width), h = static_cast<uint32_t>(lay.height);
-    const bool rgba16f = lay.pixel_format == 0x52476841 && lay.bytes_per_element == 8;  // RGhA
-    // Where the picture's rows are: the surface's own, or the colour plane of a 10-bit
-    // extended-range BGR plane and an 8-bit alpha one (what an iPhone Duo's compositor draws
-    // its framebuffers as on the GPU, once iOS takes the phone for no virtual machine), which
-    // the link reads alone. (From tiann/iDroid#2456.)
-    const iosurface::Plane& colour = lay.planes[0];
-    const bool xr = lay.plane_count == 2 && colour.bytes_per_element == 4 && colour.element_width == 1 &&
-                    colour.element_height == 1 && colour.width >= w && colour.height >= h;
-    const uint64_t first = xr ? colour.offset : lay.offset;
-    const uint64_t stride = xr ? colour.bytes_per_row : lay.bytes_per_row;
-    const uint64_t bpp = rgba16f ? 8 : 4;
-    const uint64_t row_bytes = uint64_t{w} * bpp;
-    uint64_t tail_rows = 0;
-    const bool valid_layout =
-        w && h && w <= 8192 && h <= 8192 && (rgba16f || lay.bytes_per_element == 4) &&
-        (lay.plane_count == 0 || xr) && (xr || lay.offset == 0) && lay.element_width == 1 &&
-        lay.element_height == 1 && stride >= row_bytes &&
-        !__builtin_mul_overflow(uint64_t{h - 1}, stride, &tail_rows) && first <= lay.alloc_size &&
-        tail_rows <= lay.alloc_size - first && row_bytes <= lay.alloc_size - first - tail_rows;
-    if (!valid_layout) {
+    if (!picture_of(lay, base, nullptr)) {
       ILOG(kMissing,
-           "framebuffer: swap %u surface %u invalid layout (%ux%u, format %08x, bpe=%u, stride=%llu, planes=%u, elem=%ux%u, alloc=%llu)",
-           swap_id, surface_id, w, h, lay.pixel_format, lay.bytes_per_element,
-           static_cast<unsigned long long>(lay.bytes_per_row), lay.plane_count,
+           "framebuffer: swap %u surface %u invalid layout (%llux%llu, format %08x, bpe=%u, stride=%llu, planes=%u, elem=%ux%u, alloc=%llu)",
+           swap_id, surface_id, static_cast<unsigned long long>(lay.width), static_cast<unsigned long long>(lay.height),
+           lay.pixel_format, lay.bytes_per_element, static_cast<unsigned long long>(lay.bytes_per_row), lay.plane_count,
            lay.element_width, lay.element_height, static_cast<unsigned long long>(lay.alloc_size));
       iosurface::unhold(surface_id);
       return;
     }
-    uint32_t old;
-    {
+    uint32_t old = 0;
+    if (g_displays) {
+      shm::Hold sh(g_displays->front_lock);
       std::lock_guard<std::mutex> hold(g_front.lock);
       old = g_front.id;
       g_front.id = surface_id;
-      g_front.picture = {static_cast<const uint8_t*>(base) + first, w, h, stride, rgba16f, xr};
+      g_displays->front_surface.store(surface_id, std::memory_order_release);
+    } else {
+      std::lock_guard<std::mutex> hold(g_front.lock);
+      old = g_front.id;
+      g_front.id = surface_id;
     }
     if (old) iosurface::unhold(old);
   }
-  hostlink::set_scanout(front_lock, front_unlock);
   // The GPU's picture, where the host shows those: the surface's pages are not read at all.
   const uint64_t period_ns = hostlink::g_refresh_hz > 0 ? 1000000000ull / hostlink::g_refresh_hz : 0;
   // With the panel's size where the device has two, so the host's display is the one shown's.
@@ -1423,7 +1525,8 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
                              ? uint64_t{panel_width(display)} << 32 | panel_height(display) : 0;
   const bool on_host = by_host && gpu::present_surface(surface_id, copied, since_ns, period_ns, panel);
   g_front_on_host.store(on_host);
-  if (!on_host) hostlink::changed();
+  if (g_displays) g_displays->front_on_host.store(on_host, std::memory_order_release);
+  if (!on_host || prev_surface == 0) notify_panel_changed(on_host);
 }
 
 // A swap names, for each layer, a shared event to wait on and one to signal: the GPU's work
@@ -1507,7 +1610,7 @@ void* show_swaps(void*) {
           // of the panel link that takes those: a tool's screenshot.)
           settle = false;
           hold.unlock();
-          hostlink::changed(g_front_on_host.load());
+          notify_panel_changed(g_front_on_host.load());
           hold.lock();
         }
       }
@@ -1583,10 +1686,10 @@ void display_power(int d, bool on) {
   if (want != shown) {
     g_displays->shown.store(want, std::memory_order_release);
     logf("framebuffer: the panel link shows display %d (%ux%u)", want, panel_width(want), panel_height(want));
-    hostlink::power(g_displays->on[want].load(std::memory_order_acquire));
+    notify_panel_power(g_displays->on[want].load(std::memory_order_acquire));
     if (uint32_t surface = g_display_surface[want].load(); surface && want != hinged) present(want, 0, surface);
   } else if (d == shown) {
-    hostlink::power(on);
+    notify_panel_power(on);
   }
   if (!on) swaps_blank(d);
 }
@@ -2871,6 +2974,7 @@ bool surface_props(const std::string& ser, iosurface::Props* p) {
   p->bytes_per_element = static_cast<uint16_t>(num_of(d, "IOSurfaceBytesPerElement"));
   p->element_width = static_cast<uint8_t>(num_of(d, "IOSurfaceElementWidth"));
   p->element_height = static_cast<uint8_t>(num_of(d, "IOSurfaceElementHeight"));
+  p->metal_registry_id = num_of(d, "kMetalRegistryID");
   if (const Value* planes = d.get("IOSurfacePlaneInfo"); planes && planes->t == Value::kArray) {
     for (const Value& pl : planes->arr) {
       if (p->plane_count >= 4 || pl.t != Value::kDict) break;
@@ -2890,6 +2994,138 @@ bool surface_props(const std::string& ser, iosurface::Props* p) {
     }
   }
   return true;
+}
+
+void dict_set(Value& d, const std::string& k, Value v) {
+  d.t = Value::kDict;
+  for (auto& kv : d.dict) {
+    if (kv.first == k) {
+      kv.second = std::move(v);
+      return;
+    }
+  }
+  d.dict.emplace_back(k, std::move(v));
+}
+
+void dict_erase(Value& d, const std::string& k) {
+  if (d.t != Value::kDict) return;
+  for (auto it = d.dict.begin(); it != d.dict.end(); ++it) {
+    if (it->first == k) {
+      d.dict.erase(it);
+      return;
+    }
+  }
+}
+
+void iosurface_init_values(uint32_t id, const std::string& create_ser) {
+  Value create_dict;
+  if (!parse_matching(create_ser, &create_dict) || create_dict.t != Value::kDict) return;
+  const Value* name = create_dict.get("IOSurfaceName");
+  const Value* reg = create_dict.get("kMetalRegistryID");
+  // Avoid taking the global lock and serializing into the state page for ordinary surfaces that
+  // carry neither an explicit name nor a Metal registry ID for shared texture handles.
+  if (!name && !reg) return;
+  Value vals;
+  vals.t = Value::kDict;
+  if (name) dict_set(vals, "IOSurfaceName", *name);
+  dict_set(vals, "CreationProperties", create_dict);
+  uint32_t seed = 0;
+  if (iosurface::write_values(id, serialize(vals), &seed) != 0) {
+    Value slim;
+    slim.t = Value::kDict;
+    if (name) dict_set(slim, "IOSurfaceName", *name);
+    if (reg) {
+      Value cp;
+      cp.t = Value::kDict;
+      dict_set(cp, "kMetalRegistryID", *reg);
+      dict_set(slim, "CreationProperties", std::move(cp));
+    }
+    if (int32_t r = iosurface::write_values(id, serialize(slim), &seed); r != 0) {
+      ILOG(kMissing, "IOSurface %u: initial values dictionary did not fit (%#x)", id, r);
+    }
+  }
+}
+
+struct ValuesMutateCtx {
+  uint32_t selector;
+  const std::string* inband;
+};
+
+int32_t mutate_iosurface_values(const uint8_t* cur, size_t cur_len, std::vector<uint8_t>& next, void* raw) {
+  const auto* ctx = static_cast<const ValuesMutateCtx*>(raw);
+  const std::string& inband = *ctx->inband;
+  Value dict;
+  dict.t = Value::kDict;
+  if (cur && cur_len > 0) {
+    std::string s(reinterpret_cast<const char*>(cur), cur_len);
+    Value parsed;
+    if (parse_matching(s, &parsed) && parsed.t == Value::kDict) dict = std::move(parsed);
+  }
+  if (ctx->selector == 9) {  // set_value: {u32 id, u32, u32} + OSSerializeBinary([value, key])
+    Value arr;
+    if (inband.size() > 12 && parse_matching(inband.substr(12), &arr) &&
+        arr.t == Value::kArray && arr.arr.size() == 2 && arr.arr[1].t == Value::kString) {
+      std::string key = arr.arr[1].s;
+      while (!key.empty() && key.back() == '\0') key.pop_back();
+      if (!key.empty()) dict_set(dict, key, std::move(arr.arr[0]));
+    }
+  } else if (ctx->selector == 12) {  // set_values: {u32 id, u32, u32} + OSSerializeBinary(dict)
+    Value add;
+    if (inband.size() > 12 && parse_matching(inband.substr(12), &add) && add.t == Value::kDict) {
+      for (auto& kv : add.dict) dict_set(dict, kv.first, std::move(kv.second));
+    }
+  } else if (ctx->selector == 11) {  // remove_value: {u32 id, u32, u32} + NUL-terminated key
+    if (inband.size() > 12) {
+      const char* p = inband.data() + 12;
+      dict_erase(dict, std::string(p, strnlen(p, inband.size() - 12)));
+    }
+  }
+  next = serialize(dict);
+  return 0;
+}
+
+int32_t iosurface_values_method(uint32_t selector, const std::string& inband, std::vector<uint8_t>& so) {
+  if (inband.size() < 12) return kIOReturnBadArgument;
+  uint32_t id = 0;
+  memcpy(&id, inband.data(), 4);
+  if (selector == 10) {  // copy_value / copy_all_values
+    uint32_t cur_seed = 0;
+    std::vector<uint8_t> cur_blob;
+    if (!iosurface::read_values(id, &cur_seed, &cur_blob)) return kIOReturnNotFound;
+    Value dict;
+    dict.t = Value::kDict;
+    if (!cur_blob.empty()) {
+      std::string s(reinterpret_cast<const char*>(cur_blob.data()), cur_blob.size());
+      Value parsed;
+      if (parse_matching(s, &parsed) && parsed.t == Value::kDict) dict = std::move(parsed);
+    }
+    std::string key;
+    if (inband.size() > 12) {
+      const char* p = inband.data() + 12;
+      key.assign(p, strnlen(p, inband.size() - 12));
+    }
+    std::vector<uint8_t> payload;
+    if (key.empty()) {
+      payload = cur_blob.empty() ? serialize(dict) : cur_blob;
+    } else {
+      const Value* v = dict.get(key.c_str());
+      if (!v) return kIOReturnNotFound;
+      payload = serialize(*v);
+    }
+    so.assign(12 + payload.size(), 0);
+    memcpy(so.data() + 4, &cur_seed, 4);
+    memcpy(so.data() + 12, payload.data(), payload.size());
+    return 0;
+  }
+  ValuesMutateCtx ctx{selector, &inband};
+  uint32_t new_seed = 0;
+  if (int32_t r = iosurface::update_values(id, mutate_iosurface_values, &ctx, &new_seed); r != 0) {
+    ILOG(kMissing, "IOSurface %u: values method %u failed (%#x)", id, selector, r);
+    return r;
+  }
+  so.resize(4);
+  memcpy(so.data(), &new_seed, 4);
+  return 0;
 }
 
 }  // namespace
@@ -3372,8 +3608,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             g_button_reader = getpid();
           }
         }
+        // The HID reader (backboardd) always owns the panel link: take ownership unconditionally
+        // so a respring where the old PID is still tearing down never leaves input dead.
+        if (g_displays) {
+          g_displays->panel_owner.store(getpid(), std::memory_order_release);
+          g_displays->panel_gen.fetch_add(1, std::memory_order_release);
+          shm::wake_all(&g_displays->panel_gen);
+        }
         hostlink::set_input_sink(input_from_host);
         hostlink::start();
+        ensure_panel_watcher();
       }
       out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, g_conns.size() - 1));
       out.u32(0);  // result
@@ -3544,20 +3788,41 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // fired.
         ILOG(kMissing, "IOSurface async method %u: accepted", selector);
       } else if (cls == "IOSurfaceRoot") {
-        iosurface::Props props;
-        bool have = selector == 0 && surface_props(inband, &props);
-        if (selector == 0 && !have) { out.ret = kIOReturnBadArgument; return true; }
         std::vector<uint8_t> so;
-        int32_t r = iosurface::method(selector, scalars, inband, have ? &props : nullptr, oscal, so);
+        int32_t r = 0;
+        if (selector == 9 || selector == 10 || selector == 11 || selector == 12) {
+          r = iosurface_values_method(selector, inband, so);
+        } else {
+          iosurface::Props props;
+          bool have = selector == 0 && surface_props(inband, &props);
+          if (selector == 0 && !have) { out.ret = kIOReturnBadArgument; return true; }
+          r = iosurface::method(selector, scalars, inband, have ? &props : nullptr, oscal, so);
+          if (!r && selector == 0 && so.size() >= 0x1c) {
+            uint32_t new_id = 0;
+            memcpy(&new_id, so.data() + 0x18, 4);
+            iosurface_init_values(new_id, inband);
+          }
+        }
         if (r) {
           if (!frame_call) ILOG(kMissing, "IOSurface method %u -> %#x", selector, r);
           out.ret = r;
           return true;
         }
-        if (so.size() > inband_out) so.resize(inband_out);
-        if (!so.empty() || selector == 0 || selector == 4 || selector == 13 || selector == 34) {
-          obytes = so;
-          inband_out = static_cast<uint32_t>(so.size());
+        if (ool_addr && ool_out) {
+          if (so.size() > ool_out || !vm::range_in_guest(ool_addr, so.size())) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          if (!so.empty()) memcpy(reinterpret_cast<void*>(ool_addr), so.data(), so.size());
+          ool_written = so.size();
+          inband_out = 0;
+        } else {
+          if (so.size() > inband_out) so.resize(inband_out);
+          if (!so.empty() || selector == 0 || selector == 4 || selector == 9 || selector == 10 ||
+              selector == 11 || selector == 12 || selector == 13 || selector == 34) {
+            obytes = so;
+            inband_out = static_cast<uint32_t>(so.size());
+          }
         }
       } else if (cls == "IOMobileFramebufferShim") {
         // The panel geometry (CLI --panel override or identity::get()). Everything else answers

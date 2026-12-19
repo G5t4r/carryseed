@@ -7,6 +7,7 @@
 //   scripts/test-host.sh
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <pthread.h>
 #include <unistd.h>
 
 #include <cstdarg>
@@ -16,6 +17,8 @@
 #include <limits>
 #include <string>
 #include <cstring>
+#include <ctime>
+#include <map>
 
 #include "../../kernel/gpu.h"
 #include "../../kernel/iosurface.h"
@@ -46,10 +49,24 @@ namespace path {
 static char g_shm_dir[256];  // of this run alone (main)
 const char* shm_dir() { return g_shm_dir; }
 }  // namespace path
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
+  return pthread_create(t, attr, fn, arg);
+}
 namespace shm {
 void* alloc(size_t n) { return calloc(1, n); }
 void Lock::lock() {}
 void Lock::unlock() {}
+bool wait(std::atomic<uint32_t>* addr, uint32_t expected, int64_t timeout_ns, bool* intr) {
+  (void)intr;
+  (void)addr;
+  (void)expected;
+  if (timeout_ns > 0) {
+    struct timespec ts{timeout_ns / 1000000000ll, timeout_ns % 1000000000ll};
+    nanosleep(&ts, nullptr);
+  }
+  return false;
+}
+void wake_all(std::atomic<uint32_t>*) {}
 }  // namespace shm
 namespace vm {
 uint64_t allocate(uint64_t len, uint64_t, uint64_t) {
@@ -59,8 +76,19 @@ uint64_t allocate(uint64_t len, uint64_t, uint64_t) {
 void release(uint64_t addr, uint64_t len) { munmap(reinterpret_cast<void*>(addr), len); }
 }  // namespace vm
 namespace ipc {
-mig::Kobj kobject_of(uint32_t, uint64_t*) { return mig::Kobj::kNone; }
-uint32_t kobject_port(mig::Kobj, uint64_t) { return 0; }
+static std::map<uint32_t, std::pair<mig::Kobj, uint64_t>> g_ports;
+static uint32_t g_next_port = 0x100;
+mig::Kobj kobject_of(uint32_t port, uint64_t* data) {
+  auto it = g_ports.find(port);
+  if (it == g_ports.end()) return mig::Kobj::kNone;
+  if (data) *data = it->second.second;
+  return it->second.first;
+}
+uint32_t kobject_port(mig::Kobj kind, uint64_t data) {
+  uint32_t p = g_next_port++;
+  g_ports[p] = {kind, data};
+  return p;
+}
 }  // namespace ipc
 namespace gpu {
 // The GPU host's alignment of linear images' rows, as the device info gives it (64: none).
@@ -69,8 +97,13 @@ uint32_t surface_row_alignment() { return g_rows; }
 bool surface_ram(int*, uint64_t*) { return false; }
 uint64_t surface_window() { return 0; }
 uint64_t surface_ram_offset() { return 0; }
-bool surface_gone(uint32_t) { return true; }
+uint32_t g_last_gone = 0;
+bool surface_gone(uint32_t id) { g_last_gone = id; return true; }
 void surface_lock(uint32_t, bool) {}
+uint64_t event_port_open() { return 0; }
+void event_signal_any(uint64_t, uint64_t) {}
+int event_watch_open() { return -1; }
+int32_t event_watch_wait(int, uint64_t, uint64_t, uint32_t, uint64_t*) { return static_cast<int32_t>(0xe00002d8); }
 }  // namespace gpu
 }  // namespace idroid
 
@@ -582,10 +615,85 @@ int main() {
       check(set(2, 0x10) == 0 && at[57] == 2 && at[100] == 0, "another one set later does not bring it back");
       check(take(id, 0x3fffff) == 0 && at[56] == 0 && at[57] == 0, "all of them taken away");
       check(take(id + 1, 0x4000) != 0, "there is none to take from a surface that does not exist");
+
+      // Values dictionary round-trip, atomic update_values, and capacity overflow rejection.
+      {
+        std::vector<uint8_t> blob = {0xd3, 0x00, 0x00, 0x00, 0x01, 0x02};
+        uint32_t seed1 = 0, seed2 = 0, read_seed = 0;
+        std::vector<uint8_t> got;
+        check(iosurface::write_values(id, blob, &seed1) == 0 && seed1 > 0, "write_values stores blob");
+        check(iosurface::read_values(id, &read_seed, &got) && read_seed == seed1 && got == blob,
+              "read_values returns stored blob and seed");
+        auto append_byte = [](const uint8_t* cur, size_t cur_len, std::vector<uint8_t>& next, void*) -> int32_t {
+          next.assign(cur, cur + cur_len);
+          next.push_back(0x99);
+          return 0;
+        };
+        check(iosurface::update_values(id, append_byte, nullptr, &seed2) == 0 && seed2 == seed1 + 1,
+              "update_values mutates atomically and bumps seed");
+        check(iosurface::read_values(id, &read_seed, &got) && got.size() == blob.size() + 1 && got.back() == 0x99,
+              "read_values reflects atomic update");
+        std::vector<uint8_t> huge(5000, 0xaa);
+        check(iosurface::write_values(id, huge, &seed2) == static_cast<int32_t>(0xe00002d5),
+              "write_values rejects > 4064-byte payload with kIOReturnNoSpace");
+      }
+      check(iosurface::held(id) && !iosurface::held(id + 1), "held() matches active surface");
+      check(iosurface::mark_shared_texture(id) && !iosurface::mark_shared_texture(id + 1),
+            "mark_shared_texture() requires held surface");
+      gpu::g_last_gone = 0;
       const uint64_t a[6] = {id};
       iosurface::trap(5, a);  // its last reference, and its file
+      check(gpu::g_last_gone == id, "shared texture token notifies gpu::surface_gone on final release");
     }
     rmdir(path::g_shm_dir);
+  }
+
+
+  // IOSurfaceSharedEvent: create (sel 36), attach (sel 38), setSignaledValue (trap 7),
+  // waitUntilSignaledValue (trap 6, including timeout & large overflow-safe timeout), and cleanup.
+  {
+    std::vector<uint64_t> out;
+    std::vector<uint8_t> so;
+    check(iosurface::method(36, {0}, {}, nullptr, out, so) == 0 && out.size() >= 2 && out[0] != 0,
+          "shared event create (sel 36)");
+    const uint32_t port = static_cast<uint32_t>(out[0]);
+    auto* val_ptr = reinterpret_cast<std::atomic<uint64_t>*>(out[1]);
+    check(val_ptr != nullptr && val_ptr->load() == 0, "shared event initial value is 0");
+
+    std::vector<uint64_t> att;
+    check(iosurface::method(38, {port}, {}, nullptr, att, so) == 0 && att.size() >= 4 && att[1] == out[1],
+          "shared event attach (sel 38)");
+
+    uint64_t p_sig[2] = {port, 5};
+    check(iosurface::trap(7, p_sig) == 0 && val_ptr->load() == 5, "shared event signal to 5");
+    uint64_t p_lower[2] = {port, 3};
+    check(iosurface::trap(7, p_lower) == 0 && val_ptr->load() == 5, "shared event monotonic without rollback");
+
+    uint64_t p_wait_ok[3] = {port, 5, 10};
+    check(iosurface::trap(6, p_wait_ok) == 0, "shared event wait satisfied immediately");
+    uint64_t p_wait_to[3] = {port, 6, 5};
+    check(iosurface::trap(6, p_wait_to) == 0xe00002d6u, "shared event wait times out");
+
+    // Large timeout that would overflow timeout_ms * 1_000_000 must saturate, not time out immediately.
+    uint64_t p_wait_big[3] = {port, 5, UINT64_MAX - 1};
+    check(iosurface::trap(6, p_wait_big) == 0, "shared event large timeout does not overflow");
+
+    uint64_t data = 0;
+    check(ipc::kobject_of(port, &data) == mig::Kobj::kIoConnect, "shared event kobject port");
+    iosurface::event_port_gone(data & ~gpu::kEventPortTag);
+    check(val_ptr->load() == 5, "shared event port_gone clears slot cleanly");
+  }
+  // Rollback option (bit 0) allows decreasing signaledValue.
+  {
+    std::vector<uint64_t> out;
+    std::vector<uint8_t> so;
+    check(iosurface::method(36, {1}, {}, nullptr, out, so) == 0 && out.size() >= 2,
+          "shared event rollback create");
+    const uint32_t port = static_cast<uint32_t>(out[0]);
+    auto* val_ptr = reinterpret_cast<std::atomic<uint64_t>*>(out[1]);
+    uint64_t p1[2] = {port, 10}, p2[2] = {port, 2};
+    check(iosurface::trap(7, p1) == 0 && val_ptr->load() == 10, "shared event rollback raise");
+    check(iosurface::trap(7, p2) == 0 && val_ptr->load() == 2, "shared event rollback lower");
   }
 
   if (failures) {

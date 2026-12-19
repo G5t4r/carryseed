@@ -28,6 +28,7 @@ void socket_gone(int) {}
 }
 namespace iosurface {
 void port_gone(uint32_t) {}
+void event_port_gone(uint64_t) {}
 }
 namespace trap {
 void necp_duplicated(int, int, bool, bool) {}
