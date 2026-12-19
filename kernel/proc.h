@@ -82,6 +82,8 @@ void reap_auto_reaped_children();  // reap zombies when guest sets SIGCHLD SIG_I
 bool take_child_exited();          // lock-free check-and-clear of child-exited flag for self
 // The guest's memorystatus level under host memory pressure (see proc.cpp: shed_under_pressure).
 int32_t memorystatus_level();
+// Per-boot kern.bootsessionuuid (36-char uppercase UUID, shared by every process in this boot).
+const char* boot_session_uuid();
 // memorystatus_control(SET_PRIORITY_PROPERTIES): the jetsam priority runningboardd gives a
 // process, which shed_under_pressure reads. False: no such process.
 bool set_jetsam_priority(int32_t pid, int32_t priority);
