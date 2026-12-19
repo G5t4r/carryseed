@@ -133,10 +133,10 @@ other commands that act on a device do. The device's own service ports (8080, 27
 are not forwarded.
 
 Since 0.10.10 the OpenSSH package's server answers on port 22 (`carryseed forward port=22`):
-launchd starts it per connection, and before, that start gave it no connection. `ssh` gets as
-far as asking who you are; a login with a key was refused in the one try made, for a reason not
-found yet, so a server run by hand on another port (`/var/jb/usr/sbin/sshd -D -p 2223`) is still
-the way that is known to work.
+launchd starts it per connection, and before, that start gave it no connection. A login with a
+key works, with a terminal too. The key goes in the packages' home of the user, not iOS's:
+`/var/jb/var/mobile/.ssh/authorized_keys` on a rootless device. `scp` did not finish in the one
+try made.
 
 ## Turn it off
 
