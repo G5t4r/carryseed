@@ -1129,7 +1129,14 @@ final class ControlService: @unchecked Sendable {
         if ! dpkg -s ellekit >/dev/null 2>&1; then
           printf 'Types: deb\\nURIs: https://ellekit.space/\\nSuites: ./\\nComponents:\\nTrusted: yes\\n' > /var/jb/etc/apt/sources.list.d/ellekit.sources
           apt-get update -o Dir::Etc::sourcelist=/var/jb/etc/apt/sources.list.d/ellekit.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 2>&1 | tail -3
-          apt-get install -y ellekit 2>&1 | tail -4
+          # Downloaded and installed by itself: apt-get install would first want every installed
+          # package's needs met, and Procursus's `essential` asks for a package manager among
+          # Sileo, Zebra, Cydia and openssh-server, which a device with Irisin has none of.
+          # ElleKit needs nothing else.
+          cd /var/tmp && rm -f ellekit_*.deb
+          apt-get download ellekit -o Dir::Etc::sourcelist=/var/jb/etc/apt/sources.list.d/ellekit.sources -o Dir::Etc::sourceparts=- 2>&1 | tail -2
+          dpkg -i ellekit_*.deb 2>&1 | tail -4
+          rm -f ellekit_*.deb
         fi
         dpkg -s ellekit | grep -E '^(Package|Version|Status)'
         """
