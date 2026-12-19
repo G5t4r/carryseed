@@ -118,6 +118,7 @@ struct Proc {
   uint64_t udp_rx_bytes, udp_tx_bytes, udp_rx_packets, udp_tx_packets;
   bool jetsam_set;                // runningboardd gave it a jetsam priority (band)
   int32_t jetsam_priority;
+  bool sugid;                     // P_SUGID: its image changed its ids (setuid/setgid); issetugid
 };
 
 struct Table {
@@ -413,6 +414,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   for (int i = 0; i < nenv; ++i) envp[i] = strdup(envp_in[i]);
 
   // Support #! shebang scripts (e.g. dpkg maintainer scripts, /var/jb CLI scripts).
+  bool via_script = false;
   for (int depth = 0; g_sileo_enabled && depth < 4; ++depth) {
     char host_path[path::kMax];
     if (path::resolve(path_buf, true, host_path) != 0) break;
@@ -466,6 +468,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     argv = new_argv;
     argc = new_argc;
     snprintf(path_buf, sizeof path_buf, "%s", resolved_interp);
+    via_script = true;
   }
 
 
@@ -699,6 +702,25 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     logf("ikernel: cannot load %s: errno %d", path_buf, e);
     on_exit(127 << 8);
     _exit(127);
+  }
+  // Set-user-ID and set-group-ID programs, as XNU's exec: the effective ids become the file's
+  // owner and group when its mode has the bit (and it is another's), and the saved ids then
+  // are the effective ones, whether or not they changed. A script's bits are not honored here
+  // (the image is its interpreter's). The owner and mode are the guest's (darwin.h).
+  {
+    Cred& cr = self().cred;
+    bool changed = false;
+    char hp[path::kMax];
+    struct stat st;
+    if (!via_script && path::resolve(path_buf, true, hp) == 0 && stat(hp, &st) == 0) {
+      darwin::apply_guest_mode(st, hp, -1, true);
+      if ((st.st_mode & S_ISUID) && st.st_uid != cr.euid) cr.euid = st.st_uid, changed = true;
+      if ((st.st_mode & S_ISGID) && st.st_gid != cr.egid) cr.egid = st.st_gid, changed = true;
+    }
+    cr.svuid = cr.euid;
+    cr.svgid = cr.egid;
+    self().sugid = changed;
+    if (changed) ILOG(kLoad, "exec %s: set-id, euid %u egid %u", path_buf, cr.euid, cr.egid);
   }
   // The Sandbox policy puts a program into a sandbox as it is entered when its signature
   // names a profile, or when it is an app (those run in containers). "temporary-sandbox"
@@ -1454,6 +1476,7 @@ trap::Sys fork() {
     p.asid = self().asid ? self().asid : 100000;
     p.start_abstime = commpage::absolute_time();
     p.sandboxed = self().sandboxed;
+    p.sugid = self().sugid;
     memcpy(p.container, self().container, sizeof p.container);
     p.task = slot;
     snprintf(p.path, sizeof p.path, "%s", self().path);
@@ -1553,6 +1576,7 @@ int assume_identity(uint32_t uid, uint32_t gid) {
 // kept is whether a process has had one applied, which programs ask about themselves
 // (sandbox_check with no operation) and some insist on.
 void set_sandboxed() { self().sandboxed = true; }
+bool issetugid() { return self().sugid; }
 
 bool sandboxed(int32_t pid) {
   shm::Hold h(g->lock);

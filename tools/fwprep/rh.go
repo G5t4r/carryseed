@@ -151,6 +151,7 @@ func rhInstallOrRefresh(root, cache string, download bool) error {
 	if rhInstalled(root) {
 		name := rhFind(root)
 		jb := filepath.Join(rhBundleDir(root), name)
+		jbRepairModes(jb, filepath.Join(cache, rhInputs[0].name), rhRel)
 		if err := rhRefresh(root, jb, filepath.Join(rhSharedDir(root), name), name); err != nil {
 			return err
 		}

@@ -161,6 +161,9 @@ int32_t asid_of_pid(int32_t pid);
 // Whether a sandbox profile has been applied to a process (at spawn, or by itself).
 void set_sandboxed();
 bool sandboxed(int32_t pid);
+// issetugid: whether this process's image changed its ids as it was entered (set-user-ID or
+// set-group-ID), or its parent's had when it forked (P_SUGID).
+bool issetugid();
 // Whether the managed opt-in ElleKit tweak injector was applied to this process by ikernel.
 bool tweak_injected(int32_t pid);
 // The sandbox data container path of a process (empty if uncontainerized).

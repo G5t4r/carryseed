@@ -138,8 +138,22 @@ to the Mac.
 Only this Mac reaches the port (127.0.0.1), and the forward ends when the device stops
 ([more on ports](packages.md#reach-a-port-of-the-device-from-the-mac)).
 
+4. Act as root with `sudo` (0.10.11 and later), for example to install a package you copied
+   over. It asks for `mobile`'s password, iOS's default `alpine`; `-t` gives it a terminal to
+   ask on:
+
+   ```sh
+   scp -P 10022 tweak.deb mobile@127.0.0.1:/var/tmp/
+   ssh -t -p 10022 mobile@127.0.0.1 'sudo dpkg -i /var/tmp/tweak.deb'
+   ```
+
+   The package's set-user-ID programs (`sudo`, `su`, `login`, `passwd`) run as root since
+   0.10.11; on a device whose packages were set up before, they get their mode back at its next
+   start.
+
 Tried on a rootless iPhone Duo: a login with a key, with a terminal and without, `scp` in both
-protocols, `sftp`, and a 3 MB file up and down that compared equal. The very first `scp` hung
+protocols, `sftp`, a 3 MB file up and down that compared equal, and (0.10.11) `sudo dpkg -i`
+and `-r` of a tweak, typing the password at the prompt. The very first `scp` hung
 once and did not again. On a RootHide device the port answers; a login was not tried there.
 
 ## What does not work
