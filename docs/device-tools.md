@@ -158,8 +158,11 @@ Only this Mac reaches the port (127.0.0.1), and the forward ends when the device
 
 Tried on a rootless iPhone Duo: a login with a key, with a terminal and without, `scp` in both
 protocols, `sftp`, a 3 MB file up and down that compared equal, and (0.10.11) `sudo dpkg -i`
-and `-r` of a tweak, typing the password at the prompt. The very first `scp` hung
-once and did not again. On a RootHide device the port answers; a login was not tried there.
+and `-r` of a tweak, typing the password at the prompt. Until 0.10.13 a command run over ssh
+(`ssh … id`) often printed its output and then stayed open: sshd waits for its child's end in
+`pselect`, with a signal mask that ikernel did not apply. On a RootHide iPhone 14 (0.10.13):
+OpenSSH from RootHide's source, a login with a key, commands that ended at once, a terminal, and
+`scp` of 3 MB five times each way, compared equal.
 
 ## What does not work
 

@@ -77,6 +77,22 @@ there with Sileo in Irisin's place. What differs:
 To get Irisin on such a device, add `https://apt.owngoal.dev` in Sileo and install **Irisin**, or
 remove the packages (**Remove Packages…**, below) and turn them on again.
 
+### Sileo on a new device
+
+A device set up since 0.10 has Irisin; Sileo can be added beside it, as a package. In Irisin,
+search for **Sileo** and install it, or in a root shell (`carryseed exec sh=…`):
+
+```sh
+apt-get install org.coolstar.sileo
+```
+
+Tried in 0.10.13 on a RootHide iPhone 14: Sileo 2.5.1 from RootHide's source installs, opens,
+adds a source by hand (Sources, then +) and installs packages from it (Tumble, with ElleKit and
+PreferenceLoader). Its **Add to Sileo** links from web pages answer "Invalid URL" there: add the
+address by hand. On a fresh RootHide device `apt-get update` says RootHide's Procursus source "is
+not signed": the keyring its bootstrap brings lacks the key that source signs with now
+(`664421BE84375685`). Sileo installed from it all the same. Rootless was not tried.
+
 ## Use tweaks
 
 With rootless:
@@ -137,7 +153,7 @@ Since 0.10.10 the OpenSSH package's server answers on port 22 (`carryseed forwar
 launchd starts it per connection, and before, that start gave it no connection. A login with a
 key works, with a terminal too. The key goes in the packages' home of the user, not iOS's:
 `/var/jb/var/mobile/.ssh/authorized_keys` on a rootless device. `scp` and `sftp` copy files
-both ways (the very first `scp` tried hung once and did not again).
+both ways. Before 0.10.13 a command over ssh often stayed open after its output.
 
 ## Turn it off
 

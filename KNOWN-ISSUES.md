@@ -117,7 +117,9 @@ Also known:
   Wi-Fi only. They take packages and tweaks since 0.9.3 (tried on the iPad mini; not
   yet on the iPad Air).
 - Packages (since 0.4, [guide](docs/packages.md)): since 0.10.0 a first setup installs Irisin as the
-  package manager; a device set up before keeps Sileo. Since 0.10.0 too, on every device with
+  package manager; a device set up before keeps Sileo. Sileo can be installed beside Irisin, as a
+  package ([guide](docs/packages.md#sileo-on-a-new-device); tried on RootHide in 0.10.13, where its
+  web links answer "Invalid URL" and a source is added by hand). Since 0.10.0 too, on every device with
   packages: their LaunchDaemons are loaded at each start of iOS (not jobs marked Disabled, nor
   the bootstrap's `shshd`), their `launchctl` is the real one except for restarts (before, it did
   nothing), and their apps run in place from the packages' `Applications`. `irisin-cli`, Irisin's
@@ -161,7 +163,9 @@ Also known:
   `carryseed forward` ([guide](docs/packages.md#reach-a-port-of-the-device-from-the-mac)), TCP
   only, until the device stops; there is no window for it yet. The OpenSSH package's server
   answers on port 22 since 0.10.10 (launchd's start per connection gave it no connection
-  before), and a login with a key, `scp` and `sftp` work.
+  before), and a login with a key, `scp` and `sftp` work. Until 0.10.13 a command given to `ssh`
+  often printed its output and then the session stayed open (`pselect` did not apply its signal
+  mask, so sshd never heard its child end).
 - Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo, an
   iPhone 14 and (since 0.9.3) an iPad mini with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
   with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install
