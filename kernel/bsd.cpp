@@ -1592,6 +1592,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x5413, gp<void>(a[2])));
       if (req == 0x80087467u)  // TIOCSWINSZ
         return host(ioctl(fd, 0x5414, gp<void>(a[2])));
+      if (req == 0x4004667au && isatty(fd)) {  // FIODTYPE (sys/filio.h) on a terminal: D_TTY (sys/conf.h)
+        // What ttyname asks first; anything else stays unanswered, as before.
+        if (!vm::range_in_guest(a[2], 4)) return Sys::fail(d::EFAULT_);
+        *gp<int32_t>(a[2]) = 3;
+        return Sys::ok();
+      }
       if (req == 0x20007454u)  // TIOCPTYGRANT
         return Sys::ok();
       if (req == 0x20007452u) {  // TIOCPTYUNLK -> Linux TIOCSPTLCK(0)

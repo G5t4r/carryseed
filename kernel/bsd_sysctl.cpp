@@ -392,9 +392,31 @@ Sys grade_cputype(const uint64_t* a) {
 // as used by the Darwin 27.2 (xnu-13432.42.3) guest. Fill the fields programs read:
 // the pid, the name (powerlogd runs only if its parent's is launchd's), the parent, the ids.
 // A pid not in the table reads as no process: length 0.
+constexpr size_t kKinfoProcSize = 648;
+
+// One process's struct kinfo_proc into b (kKinfoProcSize bytes, zeroed).
+void fill_kinfo_proc(int32_t pid, const proc::Info& info, uint8_t* b) {
+  auto put = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
+  put(32, 0x4);                   // p_flag: P_LP64
+  b[36] = info.exited ? 5 : 2;    // p_stat: SZOMB until its parent reaps it, else SRUN
+  put(40, static_cast<uint32_t>(pid));
+  memcpy(b + 243, info.comm, sizeof info.comm);  // p_comm
+  const proc::Cred& cr = info.cred;
+  put(392, cr.ruid);  // e_pcred
+  put(396, cr.svuid);
+  put(400, cr.rgid);
+  put(404, cr.svgid);
+  put(420, cr.euid);  // e_ucred.cr_uid
+  const uint16_t group_count = 1;
+  memcpy(b + 424, &group_count, sizeof group_count);  // e_ucred.cr_ngroups
+  put(428, cr.egid);  // e_ucred.cr_groups[0]
+  put(560, static_cast<uint32_t>(info.ppid));  // e_ppid
+  put(564, proc::pgid_of(pid));               // e_pgid
+}
+
 Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
   if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
-  constexpr size_t kSize = 648;
+  constexpr size_t kSize = kKinfoProcSize;
   proc::Info info;
   uint64_t len = proc::info_of_pid(pid, &info) ? kSize : 0;
   if (oldp && len) {
@@ -406,26 +428,44 @@ Sys kern_proc_pid(int32_t pid, uint64_t oldp, uint64_t oldlenp) {
       return Sys::fail(d::ENOMEM_);
     }
     uint8_t b[kSize] = {};
-    auto put = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
-    put(32, 0x4);                   // p_flag: P_LP64
-    b[36] = info.exited ? 5 : 2;    // p_stat: SZOMB until its parent reaps it, else SRUN
-    put(40, static_cast<uint32_t>(pid));
-    memcpy(b + 243, info.comm, sizeof info.comm);  // p_comm
-    const proc::Cred& cr = info.cred;
-    put(392, cr.ruid);  // e_pcred
-    put(396, cr.svuid);
-    put(400, cr.rgid);
-    put(404, cr.svgid);
-    put(420, cr.euid);  // e_ucred.cr_uid
-    const uint16_t group_count = 1;
-    memcpy(b + 424, &group_count, sizeof group_count);  // e_ucred.cr_ngroups
-    put(428, cr.egid);  // e_ucred.cr_groups[0]
-    put(560, static_cast<uint32_t>(info.ppid));  // e_ppid
-    put(564, proc::pgid_of(pid));               // e_pgid
+    fill_kinfo_proc(pid, info, b);
     if (!copy_out(oldp, b, kSize)) return Sys::fail(d::EFAULT_);
   }
   if (!copy_out(oldlenp, &len, sizeof len)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
+}
+
+// KERN_PROC_ALL, KERN_PROC_UID and KERN_PROC_RUID: an array of struct kinfo_proc, one a
+// process (what ps and a process viewer read). Root gets every process; anyone else its own
+// alone, as proc_listpids answers here (an app in its sandbox is refused the list on iOS).
+// With no buffer the length is what the list needs now and a few more, as XNU pads it for
+// processes started before the second call; a buffer too small is filled and ENOMEM.
+Sys kern_proc_list(int what, uint32_t uid, uint64_t oldp, uint64_t oldlenp) {
+  if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
+  int32_t pids[proc::kMaxProcs];
+  int count = 0;
+  if (proc::cred().euid == 0) count = proc::guest_pids(pids);
+  else pids[count++] = proc::self_pid();
+  uint64_t cap = 0;
+  if (oldp && !copy_in(&cap, oldlenp, sizeof cap)) return Sys::fail(d::EFAULT_);
+  uint64_t len = 0;
+  bool full = false;
+  for (int i = 0; i < count; ++i) {
+    proc::Info info;
+    if (!proc::info_of_pid(pids[i], &info)) continue;
+    if (what == 5 && info.cred.euid != uid) continue;  // KERN_PROC_UID
+    if (what == 6 && info.cred.ruid != uid) continue;  // KERN_PROC_RUID
+    if (oldp) {
+      if (len + kKinfoProcSize > cap) { full = true; break; }
+      uint8_t b[kKinfoProcSize] = {};
+      fill_kinfo_proc(pids[i], info, b);
+      if (!copy_out(oldp + len, b, kKinfoProcSize)) return Sys::fail(d::EFAULT_);
+    }
+    len += kKinfoProcSize;
+  }
+  if (!oldp) len += 8 * kKinfoProcSize;
+  if (!copy_out(oldlenp, &len, sizeof len)) return Sys::fail(d::EFAULT_);
+  return full ? Sys::fail(d::ENOMEM_) : Sys::ok();
 }
 
 // KERN_PROCARGS2: int argc, executable path, NUL, argv[0], NUL, trailing NUL.
@@ -552,7 +592,9 @@ Sys sysctl(Ctx&, const uint64_t* a) {
       return net_mib(name, n, a[2], a[3]);
     if (n == 4 && name[0] == 1 && name[1] == 14 && name[2] == 1)  // KERN_PROC, KERN_PROC_PID
       return kern_proc_pid(name[3], a[2], a[3]);
-    if (n >= 2 && name[0] == 1 && name[1] == 14) {  // KERN_PROC: no process list yet
+    if (n >= 3 && name[0] == 1 && name[1] == 14 && (name[2] == 0 || ((name[2] == 5 || name[2] == 6) && n >= 4)))
+      return kern_proc_list(name[2], n >= 4 ? static_cast<uint32_t>(name[3]) : 0, a[2], a[3]);
+    if (n >= 2 && name[0] == 1 && name[1] == 14) {  // KERN_PROC: the other selections (pgrp, tty, session)
       ILOG(kMissing, "sysctl kern.proc %d", n > 2 ? name[2] : -1);
       if (a[3]) { uint64_t z = 0; memcpy(reinterpret_cast<void*>(a[3]), &z, 8); }
       return Sys::ok();

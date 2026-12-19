@@ -49,12 +49,18 @@ packages (choose **Off**, then **Remove Packages…**, below).
 Irisin keeps its own list of repositories, apart from apt's. `apt` on the command line still has
 Procursus, Chariz and Havoc in its sources files (and RootHide's on RootHide).
 
-From OwnGoal Packages, Xrash (crash reports), Fila (a file manager) and Inspector (a process
-viewer) were tried: they install and open, on rootless and RootHide. iGhostVT (a terminal)
-installs and opens but stays at "Connecting…".
+From OwnGoal Packages these were tried, on rootless and RootHide:
 
-To get a shell, install a terminal app from a repository that offers one. Its shell has
-the Procursus tools in its `PATH` (`apt`, `dpkg`, `zsh`, the core utilities).
+- **iGhostVT**, a terminal: since 0.10.3 it opens a shell (`zsh`, as `mobile`) with the
+  Procursus tools in its `PATH` (`apt`, `dpkg`, the core utilities). `tty` there says "not a
+  tty": the terminal has no name of iOS's kind yet, which programs that ask for it miss.
+- **Fila**, a file manager: opens and browses.
+- **Inspector**, a process viewer: opens, but lists only its own daemon. `ps -ax` in a root
+  shell lists every process since 0.10.3.
+- **Xrash**, crash reports: opens.
+- **Apelin**, an IDE: see [Developing tweaks](tweak-development.md#on-the-device-apelin).
+
+The Home Screen widgets of these apps do not run.
 
 ### Devices set up before 0.10 (Sileo)
 

@@ -129,7 +129,9 @@ Also known:
   the Home Screen and that the Home Screen "was not updated"; the app is there all the same
   (Carryseed's installer registered it first). Irisin updating itself was not tried. Of the other
   OwnGoal apps, Xrash, Fila and Inspector were tried (they install and open, rootless and
-  RootHide); iGhostVT installs and opens but stays at "Connecting…".
+  RootHide; Inspector lists only its own daemon), Apelin builds a tweak since 0.10.1, and
+  iGhostVT, which stayed at "Connecting…", opens a shell since 0.10.3 (`tty` in it says "not a
+  tty"). The Home Screen widgets of apps from packages do not run.
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed

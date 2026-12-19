@@ -365,6 +365,21 @@ int task_of_pid(int32_t pid) {
   return p && !p->exited ? p->task : -1;
 }
 
+// An exec closes the descriptors marked close-on-exec, as XNU's does. Without it a child kept
+// them all: a parent that waits for its pipe's other end to close at the child's exec (a
+// forkpty of a shell that reports a failed exec through such a pipe) waited until the child
+// exited, and every program started by a daemon held that daemon's private files open.
+// The guest's descriptors alone: from 900 up are ikernel's own (kevent's edge copies, the
+// log at kLogFd, the private ones from fileport::kPrivate), which a new image keeps.
+static void close_on_exec() {
+  for (int fd = 0; fd < 900; ++fd) {
+    int flags = fcntl(fd, F_GETFD);
+    if (flags < 0 || !(flags & FD_CLOEXEC)) continue;
+    trap::net_fd_closed(fd);
+    close(fd);
+  }
+}
+
 void exec_image(const char* path_in, const char* const* argv_in, const char* const* envp_in) {
   // Copy everything that may live in the old image first.
   char path_buf[1024];
@@ -434,6 +449,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   }
 
 
+  close_on_exec();
   snprintf(g_exe_path, 1024, "%s", path_buf);
   snprintf(self().path, sizeof self().path, "%s", path_buf);
   set_comm(self(), path_buf);
