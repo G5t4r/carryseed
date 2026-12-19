@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -59,6 +60,8 @@ struct DisplayOut::Impl {
   int app = -1;  // lock held
   std::atomic<bool> showing{false};
   bool live = false;  // lock held
+  CFTimeInterval live_said = 0;  // lock held: when a change of `live` was last logged
+  uint32_t live_unsaid = 0;      // lock held: the changes since that were not
   uint32_t drawn = 0;  // pictures since `drawn_since` (the present lock's, gpu-host.cpp)
   CFTimeInterval drawn_since = 0;
 
@@ -113,29 +116,31 @@ namespace {
 // MetalPresenter::draw on reims-vgpu.window, calling setDrawableSize: on every frame).
 // Leaving uncommitted implicit CATransactions on runloop-less threads emits QuartzCore
 // warnings and can stall CAMetalLayer's CAImageQueue drawable return across processes.
-// Configure the layer up front in a flushed CATransaction (with displaySyncEnabled = NO,
-// since guest swaps are already paced and WindowServer composites CALayerHost on vsync),
-// skip redundant no-op setter calls on this layer, and flush real changes immediately.
+// Configure the layer up front in a flushed CATransaction, skip redundant no-op setter calls
+// on this layer, and flush real changes immediately.
+//
+// Only CAMetalLayer's own methods are replaced, and only those the presenter calls or that
+// belong to the drawables (CALayer's setBackgroundColor: and setOpaque: are every layer's in
+// the process, and nothing sets them after start()). Each original is stored before its
+// replacement can be called, and read atomically.
 std::atomic<const void*> g_display_layer{nullptr};
 std::atomic<void (*)(const char*, ...)> g_display_say{nullptr};
 std::atomic<uint64_t> g_next_drawable_nils{0};
+std::atomic<uint64_t> g_next_drawable_said_ns{0};  // when a nil was last logged
 
 using SetSizeFn = void (*)(id, SEL, CGSize);
 using SetObjFn = void (*)(id, SEL, id);
 using SetFmtFn = void (*)(id, SEL, MTLPixelFormat);
 using SetBoolFn = void (*)(id, SEL, BOOL);
 using SetCSFn = void (*)(id, SEL, CGColorSpaceRef);
-using SetColorFn = void (*)(id, SEL, CGColorRef);
 using NextDrawableFn = id (*)(id, SEL);
 
-SetSizeFn g_orig_set_drawable_size = nullptr;
-SetObjFn g_orig_set_device = nullptr;
-SetFmtFn g_orig_set_pixel_format = nullptr;
-SetBoolFn g_orig_set_fb_only = nullptr;
-SetCSFn g_orig_set_colorspace = nullptr;
-SetColorFn g_orig_set_bg_color = nullptr;
-SetBoolFn g_orig_set_opaque = nullptr;
-NextDrawableFn g_orig_next_drawable = nullptr;
+std::atomic<SetSizeFn> g_orig_set_drawable_size{nullptr};
+std::atomic<SetObjFn> g_orig_set_device{nullptr};
+std::atomic<SetFmtFn> g_orig_set_pixel_format{nullptr};
+std::atomic<SetBoolFn> g_orig_set_fb_only{nullptr};
+std::atomic<SetCSFn> g_orig_set_colorspace{nullptr};
+std::atomic<NextDrawableFn> g_orig_next_drawable{nullptr};
 
 inline bool is_display_layer(id self) {
   return (__bridge const void*)self == g_display_layer.load(std::memory_order_acquire);
@@ -143,7 +148,7 @@ inline bool is_display_layer(id self) {
 
 void safe_set_drawable_size(id self, SEL _cmd, CGSize size) {
   if (!is_display_layer(self)) {
-    g_orig_set_drawable_size(self, _cmd, size);
+    g_orig_set_drawable_size.load()(self, _cmd, size);
     return;
   }
   const CGSize cur = ((CAMetalLayer*)self).drawableSize;
@@ -151,7 +156,7 @@ void safe_set_drawable_size(id self, SEL _cmd, CGSize size) {
   @autoreleasepool {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g_orig_set_drawable_size(self, _cmd, size);
+    g_orig_set_drawable_size.load()(self, _cmd, size);
     [CATransaction commit];
     [CATransaction flush];
   }
@@ -159,14 +164,14 @@ void safe_set_drawable_size(id self, SEL _cmd, CGSize size) {
 
 void safe_set_device(id self, SEL _cmd, id device) {
   if (!is_display_layer(self)) {
-    g_orig_set_device(self, _cmd, device);
+    g_orig_set_device.load()(self, _cmd, device);
     return;
   }
   if (((CAMetalLayer*)self).device == device) return;
   @autoreleasepool {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g_orig_set_device(self, _cmd, device);
+    g_orig_set_device.load()(self, _cmd, device);
     [CATransaction commit];
     [CATransaction flush];
   }
@@ -174,14 +179,14 @@ void safe_set_device(id self, SEL _cmd, id device) {
 
 void safe_set_pixel_format(id self, SEL _cmd, MTLPixelFormat fmt) {
   if (!is_display_layer(self)) {
-    g_orig_set_pixel_format(self, _cmd, fmt);
+    g_orig_set_pixel_format.load()(self, _cmd, fmt);
     return;
   }
   if (((CAMetalLayer*)self).pixelFormat == fmt) return;
   @autoreleasepool {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g_orig_set_pixel_format(self, _cmd, fmt);
+    g_orig_set_pixel_format.load()(self, _cmd, fmt);
     [CATransaction commit];
     [CATransaction flush];
   }
@@ -189,14 +194,14 @@ void safe_set_pixel_format(id self, SEL _cmd, MTLPixelFormat fmt) {
 
 void safe_set_fb_only(id self, SEL _cmd, BOOL fb_only) {
   if (!is_display_layer(self)) {
-    g_orig_set_fb_only(self, _cmd, fb_only);
+    g_orig_set_fb_only.load()(self, _cmd, fb_only);
     return;
   }
   if (((CAMetalLayer*)self).framebufferOnly == fb_only) return;
   @autoreleasepool {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g_orig_set_fb_only(self, _cmd, fb_only);
+    g_orig_set_fb_only.load()(self, _cmd, fb_only);
     [CATransaction commit];
     [CATransaction flush];
   }
@@ -204,7 +209,7 @@ void safe_set_fb_only(id self, SEL _cmd, BOOL fb_only) {
 
 void safe_set_colorspace(id self, SEL _cmd, CGColorSpaceRef cs) {
   if (!is_display_layer(self)) {
-    g_orig_set_colorspace(self, _cmd, cs);
+    g_orig_set_colorspace.load()(self, _cmd, cs);
     return;
   }
   CGColorSpaceRef cur = ((CAMetalLayer*)self).colorspace;
@@ -212,48 +217,21 @@ void safe_set_colorspace(id self, SEL _cmd, CGColorSpaceRef cs) {
   @autoreleasepool {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g_orig_set_colorspace(self, _cmd, cs);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
-}
-
-void safe_set_bg_color(id self, SEL _cmd, CGColorRef bg) {
-  if (!is_display_layer(self)) {
-    g_orig_set_bg_color(self, _cmd, bg);
-    return;
-  }
-  CGColorRef cur = ((CALayer*)self).backgroundColor;
-  if (cur == bg || (cur && bg && CGColorEqualToColor(cur, bg))) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    g_orig_set_bg_color(self, _cmd, bg);
-    [CATransaction commit];
-    [CATransaction flush];
-  }
-}
-
-void safe_set_opaque(id self, SEL _cmd, BOOL opaque) {
-  if (!is_display_layer(self)) {
-    g_orig_set_opaque(self, _cmd, opaque);
-    return;
-  }
-  if (((CALayer*)self).opaque == opaque) return;
-  @autoreleasepool {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    g_orig_set_opaque(self, _cmd, opaque);
+    g_orig_set_colorspace.load()(self, _cmd, cs);
     [CATransaction commit];
     [CATransaction flush];
   }
 }
 
 id safe_next_drawable(id self, SEL _cmd) {
-  id drawable = g_orig_next_drawable(self, _cmd);
+  id drawable = g_orig_next_drawable.load()(self, _cmd);
   if (!drawable && is_display_layer(self)) {
+    // The first few, then one line in five seconds at most: a stalled presenter asks again
+    // and again.
     const uint64_t n = ++g_next_drawable_nils;
-    if (n <= 5 || n % 32 == 0) {
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    uint64_t said = g_next_drawable_said_ns.load();
+    if ((n <= 5 || now - said >= 5000000000ull) && g_next_drawable_said_ns.compare_exchange_strong(said, now)) {
       if (auto say = g_display_say.load(std::memory_order_acquire)) {
         CAMetalLayer* l = (CAMetalLayer*)self;
         say("the display: nextDrawable returned nil (%llu so far, %.0fx%.0f, sync=%d)",
@@ -265,36 +243,28 @@ id safe_next_drawable(id self, SEL _cmd) {
   return drawable;
 }
 
+// Replaces CAMetalLayer's own `sel` with `mine`, the original into `orig` first. A method the
+// class only inherits is left alone: replacing it would replace its superclass's.
+template <typename Fn>
+void guard_method(Class cls, SEL sel, std::atomic<Fn>& orig, Fn mine) {
+  Method m = class_getInstanceMethod(cls, sel);
+  if (!m || m == class_getInstanceMethod(class_getSuperclass(cls), sel)) return;
+  orig.store(reinterpret_cast<Fn>(method_getImplementation(m)));
+  orig.store(reinterpret_cast<Fn>(method_setImplementation(m, reinterpret_cast<IMP>(mine))));
+}
+
 void install_metal_layer_guards(CAMetalLayer* layer, void (*say)(const char* fmt, ...)) {
   g_display_say.store(say, std::memory_order_release);
   g_display_layer.store((__bridge const void*)layer, std::memory_order_release);
   static std::once_flag once;
   std::call_once(once, [] {
     Class cls = [CAMetalLayer class];
-    if (Method m = class_getInstanceMethod(cls, @selector(setDrawableSize:)))
-      g_orig_set_drawable_size = reinterpret_cast<SetSizeFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_drawable_size)));
-    if (Method m = class_getInstanceMethod(cls, @selector(setDevice:)))
-      g_orig_set_device = reinterpret_cast<SetObjFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_device)));
-    if (Method m = class_getInstanceMethod(cls, @selector(setPixelFormat:)))
-      g_orig_set_pixel_format = reinterpret_cast<SetFmtFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_pixel_format)));
-    if (Method m = class_getInstanceMethod(cls, @selector(setFramebufferOnly:)))
-      g_orig_set_fb_only = reinterpret_cast<SetBoolFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_fb_only)));
-    if (Method m = class_getInstanceMethod(cls, @selector(setColorspace:)))
-      g_orig_set_colorspace = reinterpret_cast<SetCSFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_colorspace)));
-    if (Method m = class_getInstanceMethod(cls, @selector(setBackgroundColor:)))
-      g_orig_set_bg_color = reinterpret_cast<SetColorFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_bg_color)));
-    if (Method m = class_getInstanceMethod(cls, @selector(setOpaque:)))
-      g_orig_set_opaque = reinterpret_cast<SetBoolFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_opaque)));
-    if (Method m = class_getInstanceMethod(cls, @selector(nextDrawable)))
-      g_orig_next_drawable = reinterpret_cast<NextDrawableFn>(
-          method_setImplementation(m, reinterpret_cast<IMP>(safe_next_drawable)));
+    guard_method(cls, @selector(setDrawableSize:), g_orig_set_drawable_size, &safe_set_drawable_size);
+    guard_method(cls, @selector(setDevice:), g_orig_set_device, &safe_set_device);
+    guard_method(cls, @selector(setPixelFormat:), g_orig_set_pixel_format, &safe_set_pixel_format);
+    guard_method(cls, @selector(setFramebufferOnly:), g_orig_set_fb_only, &safe_set_fb_only);
+    guard_method(cls, @selector(setColorspace:), g_orig_set_colorspace, &safe_set_colorspace);
+    guard_method(cls, @selector(nextDrawable), g_orig_next_drawable, &safe_next_drawable);
   });
 }
 
@@ -321,14 +291,11 @@ bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socke
     d.layer.drawableSize = CGSizeMake(width, height);
     d.layer.device = MTLCreateSystemDefaultDevice();
     d.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    if (CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
-      d.layer.colorspace = srgb;
-      CGColorSpaceRelease(srgb);
-    }
+    // No color space is set, as before: with one, every Mac would show iOS's colors differently.
     d.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     d.layer.opaque = YES;
     d.layer.framebufferOnly = NO;
-    d.layer.displaySyncEnabled = NO;
+    // displaySyncEnabled stays the layer's default (on), as before: off changes every Mac's frame pacing.
     d.context.layer = d.layer;
     [CATransaction commit];
     [CATransaction flush];
@@ -396,7 +363,18 @@ void DisplayOut::set_live(bool live) {
   if (d.live == live) return;
   d.live = live;
   send_packet(d.app, kLive, live, 0, 0);
-  d.say("the display: %s", live ? "live" : "fallback");
+  // A line a second at most, with the count of the changes that got none.
+  const CFTimeInterval now = CACurrentMediaTime();
+  if (now - d.live_said < 1) {
+    ++d.live_unsaid;
+    return;
+  }
+  if (d.live_unsaid)
+    d.say("the display: %s (%u changes before it not logged)", live ? "live" : "fallback", d.live_unsaid);
+  else
+    d.say("the display: %s", live ? "live" : "fallback");
+  d.live_said = now;
+  d.live_unsaid = 0;
 }
 
 // MTLHeapDescriptor's setPinnedGPUAddress: (v@:Q, the method reims-vgpu's Metal platform pins a
