@@ -403,7 +403,9 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let row = table.clickedRow
+        // A click names its row; the keyboard's menu (Control-Return, VoiceOver) has no click
+        // and is the selected device's.
+        let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
         guard store.devices.indices.contains(row) else {
             let item = NSMenuItem(title: "New Device…", action: #selector(newDevice), keyEquivalent: "")
             item.target = self
@@ -417,7 +419,7 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let stopped = state == "Stopped"
         let unavailable = device.model.unavailable
 
-        func add(_ title: String, symbol: String, action: Selector, enabled: Bool = true) {
+        func addItem(_ title: String, symbol: String, action: Selector, enabled: Bool = true) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             item.representedObject = device
@@ -428,19 +430,19 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
 
         let primaryTitle = stopped ? "Start" : state == "Stopping" ? "Stopping…" : "Show Window"
         let primaryEnabled = state != "Stopping" && ((unavailable == nil && device.connected && !device.moving) || !stopped)
-        add(primaryTitle, symbol: stopped ? "play.fill" : "macwindow", action: #selector(contextPrimary(_:)), enabled: primaryEnabled)
+        addItem(primaryTitle, symbol: stopped ? "play.fill" : "macwindow", action: #selector(contextPrimary(_:)), enabled: primaryEnabled)
         if !stopped && state != "Stopping" {
-            add("Stop", symbol: "stop.fill", action: #selector(contextStop(_:)))
+            addItem("Stop", symbol: "stop.fill", action: #selector(contextStop(_:)))
         }
         menu.addItem(.separator())
-        add("Rename…", symbol: "pencil", action: #selector(contextRename(_:)))
-        add("Duplicate", symbol: "plus.square.on.square", action: #selector(contextDuplicate(_:)),
+        addItem("Rename…", symbol: "pencil", action: #selector(contextRename(_:)))
+        addItem("Duplicate", symbol: "plus.square.on.square", action: #selector(contextDuplicate(_:)),
             enabled: stopped && device.installed && !device.moving)
-        add("Move…", symbol: "folder", action: #selector(contextMove(_:)),
+        addItem("Move…", symbol: "folder", action: #selector(contextMove(_:)),
             enabled: stopped && device.connected && !device.moving && window.attachedSheet == nil)
-        add("Show in Finder", symbol: "arrow.up.right.square", action: #selector(contextReveal(_:)))
+        addItem("Show in Finder", symbol: "arrow.up.right.square", action: #selector(contextReveal(_:)))
         menu.addItem(.separator())
-        add("Move to Trash…", symbol: "trash", action: #selector(contextDelete(_:)),
+        addItem("Move to Trash…", symbol: "trash", action: #selector(contextDelete(_:)),
             enabled: stopped && !device.moving)
     }
 

@@ -51,7 +51,8 @@ on the left: each one's name and whether it is running, stopped or not set up
 yet. Select one to see it on the right, with **Start** (or **Show Window** and
 **Stop** while it runs), its memory and CPUs, and **Rename**, **Duplicate**,
 **Show in Finder** and **Move to Trash**. Each device runs in a window of its
-own that shows only its screen.
+own that shows only its screen. A right-click on a device in the list offers the
+same commands, and on the empty part of the list **New Device**.
 
 **File > New Device** (Command-N), or **New Device** under the list, shows the
 models you can add; each says what its first start downloads:
