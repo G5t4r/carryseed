@@ -15,6 +15,8 @@ export default {
   // The documents are plain Markdown written for GitHub, not MDX.
   markdown: { format: 'detect', hooks: { onBrokenMarkdownLinks: 'throw' } },
   i18n: { defaultLocale: 'en', locales: ['en'] },
+  // llms.txt, llms-full.txt and a .md beside every page, for language models (plugins/llms.mjs).
+  plugins: [['./plugins/llms.mjs', { intro: 'llms-intro.md' }]],
   presets: [
     [
       'classic',
@@ -72,6 +74,7 @@ export default {
             { label: 'GitHub', href: github },
             { label: 'Modern Tweaks: techniques and a package source', href: 'https://mtweak.dev/' },
             { label: 'iDroid, where it comes from', href: 'https://github.com/tiann/iDroid' },
+            { label: 'llms.txt (for AI agents)', href: 'https://carryseed.com/llms.txt' },
           ],
         },
       ],

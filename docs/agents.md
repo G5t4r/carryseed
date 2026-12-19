@@ -150,6 +150,10 @@ carryseed type text="hello"
 carryseed help
 ```
 
+An agent can read these docs as plain Markdown: [carryseed.com/llms.txt](https://carryseed.com/llms.txt)
+lists every page, and [llms-full.txt](https://carryseed.com/llms-full.txt) holds all of them in one
+file. Making tweaks is taught at [mtweak.dev/llms.txt](https://mtweak.dev/llms.txt).
+
 ## What to know
 
 - **Privacy.** What is on the device's screen goes to the agent you run and to the model
