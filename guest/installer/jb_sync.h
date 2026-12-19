@@ -195,6 +195,57 @@ static inline BOOL saveJBOwners(NSString* path, NSDictionary* records) {
   return [out writeToFile:path atomically:YES];
 }
 
+// An app with extensions runs in place another way: the name in the container is a directory
+// of links, one to each thing in the package's app, around the copy's own PlugIns. Extensions
+// then run from the container, where LaunchServices registered them: one started through a
+// link to the whole app is a process of the package's file, for which LaunchServices has no
+// record, and ExtensionFoundation ends it at once ("Invalid bundle record for current
+// process"; a widget never drew). The app itself still runs from the package, through the
+// link that its executable is.
+static inline BOOL jbMixedApp(NSString* live) {
+  struct stat st;
+  return realDirectory(live) &&
+         lstat([live stringByAppendingPathComponent:@"Info.plist"].fileSystemRepresentation, &st) == 0 &&
+         S_ISLNK(st.st_mode);
+}
+
+// Undoes jbMixApp: the extensions go back into the copy, and the directory of links goes.
+// Nothing but links and PlugIns is ever in it; anything else stops this and is left alone.
+static inline void jbUnmixApp(NSString* live, NSString* copy) {
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSString* plugins = [live stringByAppendingPathComponent:@"PlugIns"];
+  NSString* back = [copy stringByAppendingPathComponent:@"PlugIns"];
+  if (realDirectory(plugins)) {
+    if (!absent(back) || !moveAside(plugins, back)) return;
+  }
+  for (NSString* name in [fm contentsOfDirectoryAtPath:live error:nil]) {
+    NSString* entry = [live stringByAppendingPathComponent:name];
+    struct stat st;
+    if (lstat(entry.fileSystemRepresentation, &st) != 0 || !S_ISLNK(st.st_mode)) return;
+    unlink(entry.fileSystemRepresentation);
+  }
+  rmdir(live.fileSystemRepresentation);
+}
+
+static inline BOOL jbMixApp(NSString* live, NSString* copy, NSString* source) {
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSArray<NSString*>* names = [fm contentsOfDirectoryAtPath:source error:nil];
+  if (!names.count || mkdir(live.fileSystemRepresentation, 0755) != 0) return NO;
+  BOOL ok = YES;
+  for (NSString* name in names) {
+    if ([name isEqualToString:@"PlugIns"]) continue;
+    if (symlink([source stringByAppendingPathComponent:name].fileSystemRepresentation,
+                [live stringByAppendingPathComponent:name].fileSystemRepresentation) != 0) {
+      ok = NO;
+      break;
+    }
+  }
+  ok = ok && jbMixedApp(live) &&
+       moveAside([copy stringByAppendingPathComponent:@"PlugIns"], [live stringByAppendingPathComponent:@"PlugIns"]);
+  if (!ok) jbUnmixApp(live, copy);
+  return ok && realDirectory(live);
+}
+
 // The tracked apps' containers go back to holding their copies, for a rebuild or for the
 // transaction below, which both know only directories. A link whose copy is gone is removed:
 // the next synchronization stages the app again.
@@ -209,6 +260,10 @@ static inline void jbMaterializeApps(NSString* trackingPlistPath) {
     NSString* keep = [container stringByAppendingPathComponent:@".jb-inplace"];
     NSString* copy = [keep stringByAppendingPathComponent:app];
     if (jbLinkTo(live, nil)) unlink(live.fileSystemRepresentation);
+    if (jbMixedApp(live)) {
+      if (realDirectory(copy)) jbUnmixApp(live, copy);
+      else [NSFileManager.defaultManager removeItemAtPath:live error:nil];  // as a link whose copy is gone
+    }
     if (absent(live) && realDirectory(copy)) (void)moveAside(copy, live);
     if (realDirectory(keep) && rmdir(keep.fileSystemRepresentation) != 0 && realDirectory(live))
       [NSFileManager.defaultManager removeItemAtPath:keep error:nil];  // a stale second copy
@@ -239,6 +294,11 @@ static inline NSUInteger jbLinkApps(NSString* trackingPlistPath, NSSet<NSString*
     }
     if (mkdir(keep.fileSystemRepresentation, 0755) != 0 && !realDirectory(keep)) continue;
     if (!moveAside(live, copy)) continue;
+    if (realDirectory([copy stringByAppendingPathComponent:@"PlugIns"]) && jbMixApp(live, copy, source)) continue;
+    if (!absent(live)) {  // a mix that could not be undone: the app runs from its copy
+      NSLog(@"JB app %@: its container holds something unexpected; it runs from its copy", ident);
+      continue;
+    }
     if (symlink(source.fileSystemRepresentation, live.fileSystemRepresentation) != 0) {
       NSLog(@"JB app %@: cannot link to %@ (%s); it runs from its copy", ident, source, strerror(errno));
       (void)moveAside(copy, live);

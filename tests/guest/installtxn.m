@@ -411,7 +411,7 @@ static void exerciseJBInPlace(void) {
   RegisterBundle rebuild = ^BOOL(NSString *bid, NSString *path, BOOL required, NSDictionary *info) {
     (void)bid; (void)required; (void)info;
     rebuilds++;
-    if (jbLinkTo(live, nil)) linkSeenByRebuild = YES;  // a rebuild must only ever find copies
+    if (jbLinkTo(live, nil) || jbMixedApp(live)) linkSeenByRebuild = YES;  // a rebuild must only ever find copies
     return !path || realDirectory(path);
   };
   JBIsInstalled present = ^BOOL(NSString *bid, NSString *expected, NSDictionary *info) {
@@ -453,6 +453,31 @@ static void exerciseJBInPlace(void) {
   syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
   assert(rebuilds == 3 && !linkSeenByRebuild && realDirectory(live));
   assert([[NSData dataWithContentsOfFile:at(live, @"Tool")] isEqual:[@"tool-v2" dataUsingEncoding:NSUTF8StringEncoding]]);
+
+  // An app with an extension: in place it is a directory of links around the copy's own
+  // PlugIns, so the extension runs from the container, where it was registered.
+  jbLinkApps(tracking, nil);
+  writeBundle(source, ident, @"Tool", @"3", @"tool-v3");
+  makeDir(at(source, @"PlugIns/W.appex"));
+  assert([[@"w" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:at(source, @"PlugIns/W.appex/W") atomically:YES]);
+  syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
+  assert(rebuilds == 4 && !linkSeenByRebuild && realDirectory(live) && !jbMixedApp(live));
+  jbLinkApps(tracking, nil);
+  assert(jbMixedApp(live) && !jbLinkTo(live, nil) && realDirectory(copy));
+  assert(jbLinkTo(at(live, @"Tool"), at(source, @"Tool")) && realDirectory(at(live, @"PlugIns/W.appex")));
+  assert(absent(at(copy, @"PlugIns")));
+  assert([[NSData dataWithContentsOfFile:at(live, @"Tool")] isEqual:[@"tool-v3" dataUsingEncoding:NSUTF8StringEncoding]]);
+  jbLinkApps(tracking, nil);  // again: nothing to do
+  assert(jbMixedApp(live));
+  jbMaterializeApps(tracking);
+  assert(realDirectory(live) && !jbMixedApp(live) && absent(copy));
+  assert(!jbLinkTo(at(live, @"Tool"), nil) && realDirectory(at(live, @"PlugIns/W.appex")));
+  // Its copy gone while linked: the links go too, and the app is staged again.
+  jbLinkApps(tracking, nil);
+  assert(jbMixedApp(live) && [fm removeItemAtPath:copy.stringByDeletingLastPathComponent error:nil]);
+  syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
+  assert(rebuilds == 5 && !linkSeenByRebuild && realDirectory(live) && !jbMixedApp(live));
+  assert(realDirectory(at(live, @"PlugIns/W.appex")));
 
   // The package removed: with its source gone there is nothing to link to, and the
   // synchronization takes the copy out of the container.

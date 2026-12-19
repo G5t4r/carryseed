@@ -229,8 +229,8 @@ without the Mac's SDK. On a device with Irisin and tweaks set up:
 
 Tried this way on an iPhone Duo with rootless packages: the toolchain installed, the template
 built, and the tweak loaded in SpringBoard. Not tried: Apelin's agent writing the code (it
-needs a model provider you sign in to), a RootHide device, and Swift projects. Apelin's Home
-Screen widget does not run.
+needs a model provider you sign in to), a RootHide device, Swift projects, and Apelin's Home
+Screen widget (its extension runs since 0.10.5).
 
 ## From here: Modern Tweaks
 

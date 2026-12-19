@@ -60,7 +60,8 @@ From OwnGoal Packages these were tried, on rootless and RootHide:
 - **Xrash**, crash reports: opens.
 - **Apelin**, an IDE: see [Developing tweaks](tweak-development.md#on-the-device-apelin).
 
-The Home Screen widgets of these apps do not run.
+Since 0.10.5 the extensions of these apps run (iGhostVT's shows its session beside the
+clock); before, each ended as it started. Their widgets on the Home Screen were not looked at.
 
 ### Devices set up before 0.10 (Sileo)
 
