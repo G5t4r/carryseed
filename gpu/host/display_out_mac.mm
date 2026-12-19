@@ -14,6 +14,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <errno.h>
 #include <poll.h>
@@ -105,6 +106,176 @@ struct DisplayOut::Impl {
   }
 };
 
+namespace {
+
+// reims-vgpu's Metal presenter configures and resizes the host's CAMetalLayer from worker
+// threads with no CFRunLoop (rvg_macos_set_metal_layer on the hello thread and
+// MetalPresenter::draw on reims-vgpu.window, calling setDrawableSize: on every frame).
+// Leaving uncommitted implicit CATransactions on runloop-less threads emits QuartzCore
+// warnings and can stall CAMetalLayer's CAImageQueue drawable return across processes.
+// Configure the layer up front in a flushed CATransaction (with displaySyncEnabled = NO,
+// since guest swaps are already paced and WindowServer composites CALayerHost on vsync),
+// skip redundant no-op setter calls on this layer, and flush real changes immediately.
+std::atomic<const void*> g_display_layer{nullptr};
+
+using SetSizeFn = void (*)(id, SEL, CGSize);
+using SetObjFn = void (*)(id, SEL, id);
+using SetFmtFn = void (*)(id, SEL, MTLPixelFormat);
+using SetBoolFn = void (*)(id, SEL, BOOL);
+using SetCSFn = void (*)(id, SEL, CGColorSpaceRef);
+using SetColorFn = void (*)(id, SEL, CGColorRef);
+
+SetSizeFn g_orig_set_drawable_size = nullptr;
+SetObjFn g_orig_set_device = nullptr;
+SetFmtFn g_orig_set_pixel_format = nullptr;
+SetBoolFn g_orig_set_fb_only = nullptr;
+SetCSFn g_orig_set_colorspace = nullptr;
+SetColorFn g_orig_set_bg_color = nullptr;
+SetBoolFn g_orig_set_opaque = nullptr;
+
+inline bool is_display_layer(id self) {
+  return (__bridge const void*)self == g_display_layer.load(std::memory_order_acquire);
+}
+
+void safe_set_drawable_size(id self, SEL _cmd, CGSize size) {
+  if (!is_display_layer(self)) {
+    g_orig_set_drawable_size(self, _cmd, size);
+    return;
+  }
+  const CGSize cur = ((CAMetalLayer*)self).drawableSize;
+  if (cur.width == size.width && cur.height == size.height) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_orig_set_drawable_size(self, _cmd, size);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+void safe_set_device(id self, SEL _cmd, id device) {
+  if (!is_display_layer(self)) {
+    g_orig_set_device(self, _cmd, device);
+    return;
+  }
+  if (((CAMetalLayer*)self).device == device) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_orig_set_device(self, _cmd, device);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+void safe_set_pixel_format(id self, SEL _cmd, MTLPixelFormat fmt) {
+  if (!is_display_layer(self)) {
+    g_orig_set_pixel_format(self, _cmd, fmt);
+    return;
+  }
+  if (((CAMetalLayer*)self).pixelFormat == fmt) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_orig_set_pixel_format(self, _cmd, fmt);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+void safe_set_fb_only(id self, SEL _cmd, BOOL fb_only) {
+  if (!is_display_layer(self)) {
+    g_orig_set_fb_only(self, _cmd, fb_only);
+    return;
+  }
+  if (((CAMetalLayer*)self).framebufferOnly == fb_only) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_orig_set_fb_only(self, _cmd, fb_only);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+void safe_set_colorspace(id self, SEL _cmd, CGColorSpaceRef cs) {
+  if (!is_display_layer(self)) {
+    g_orig_set_colorspace(self, _cmd, cs);
+    return;
+  }
+  CGColorSpaceRef cur = ((CAMetalLayer*)self).colorspace;
+  if (cur == cs || (cur && cs && CFEqual(cur, cs))) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_orig_set_colorspace(self, _cmd, cs);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+void safe_set_bg_color(id self, SEL _cmd, CGColorRef bg) {
+  if (!is_display_layer(self)) {
+    g_orig_set_bg_color(self, _cmd, bg);
+    return;
+  }
+  CGColorRef cur = ((CALayer*)self).backgroundColor;
+  if (cur == bg || (cur && bg && CGColorEqualToColor(cur, bg))) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_orig_set_bg_color(self, _cmd, bg);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+void safe_set_opaque(id self, SEL _cmd, BOOL opaque) {
+  if (!is_display_layer(self)) {
+    g_orig_set_opaque(self, _cmd, opaque);
+    return;
+  }
+  if (((CALayer*)self).opaque == opaque) return;
+  @autoreleasepool {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_orig_set_opaque(self, _cmd, opaque);
+    [CATransaction commit];
+    [CATransaction flush];
+  }
+}
+
+void install_metal_layer_guards(CAMetalLayer* layer) {
+  g_display_layer.store((__bridge const void*)layer, std::memory_order_release);
+  static std::once_flag once;
+  std::call_once(once, [] {
+    Class cls = [CAMetalLayer class];
+    if (Method m = class_getInstanceMethod(cls, @selector(setDrawableSize:)))
+      g_orig_set_drawable_size = reinterpret_cast<SetSizeFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_drawable_size)));
+    if (Method m = class_getInstanceMethod(cls, @selector(setDevice:)))
+      g_orig_set_device = reinterpret_cast<SetObjFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_device)));
+    if (Method m = class_getInstanceMethod(cls, @selector(setPixelFormat:)))
+      g_orig_set_pixel_format = reinterpret_cast<SetFmtFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_pixel_format)));
+    if (Method m = class_getInstanceMethod(cls, @selector(setFramebufferOnly:)))
+      g_orig_set_fb_only = reinterpret_cast<SetBoolFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_fb_only)));
+    if (Method m = class_getInstanceMethod(cls, @selector(setColorspace:)))
+      g_orig_set_colorspace = reinterpret_cast<SetCSFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_colorspace)));
+    if (Method m = class_getInstanceMethod(cls, @selector(setBackgroundColor:)))
+      g_orig_set_bg_color = reinterpret_cast<SetColorFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_bg_color)));
+    if (Method m = class_getInstanceMethod(cls, @selector(setOpaque:)))
+      g_orig_set_opaque = reinterpret_cast<SetBoolFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_set_opaque)));
+  });
+}
+
+}  // namespace
+
 DisplayOut::DisplayOut(void (*say)(const char* fmt, ...)) : impl_(new Impl) { impl_->say = say; }
 
 DisplayOut::~DisplayOut() = default;
@@ -137,6 +308,7 @@ bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socke
     d.context.layer = d.layer;
     [CATransaction commit];
     [CATransaction flush];
+    install_metal_layer_guards(d.layer);
   }
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
