@@ -977,6 +977,13 @@ bool event_wait(uint64_t name, uint64_t value, uint32_t timeout_ms) {
 
 void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventSignal, {name, value}); }
 
+int event_watch_open() { return g_host.empty() ? -1 : dial(); }
+
+int32_t event_watch_wait(int fd, uint64_t name, uint64_t value, uint32_t timeout_ms, uint64_t* now_out) {
+  if (fd < 0) return kIOReturnNotReady;
+  return plain_call(fd, gpulink::kEventWait, {name, value, timeout_ms}, now_out);
+}
+
 bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns, uint64_t panel) {
   uint64_t out = 0;
   const bool shown = display_call(gpulink::kPresent, {surface, since_ns, period_ns, panel}, &out) == 0;
@@ -1069,6 +1076,8 @@ uint64_t surface_window() {
 }
 
 void surface_lock(uint32_t id, bool read_only) { any_call(gpulink::kSurfaceLock, {id, read_only ? 1u : 0u}); }
+
+void event_signal_any(uint64_t name, uint64_t value) { any_call(gpulink::kEventSignal, {name, value}); }
 
 bool surface_gone(uint32_t id) { return any_call(gpulink::kSurfaceGone, {id}) == 0; }
 
