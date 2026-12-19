@@ -220,6 +220,15 @@ void adopt_persona(Proc& p, const uint32_t* info) {
   if (info[1] & 0x20000) p.cred.rgid = p.cred.egid = p.cred.svgid = info[3];
 }
 
+// posix_spawn's POSIX credentials (_posix_spawn_posix_cred_info: flags, uid, gid, then the
+// groups; posix_spawnattr_set_uid_np and set_gid_np fill it): the process starts with the ids
+// the flags name (POSIX_SPAWN_POSIX_CRED_UID/GID), real, effective and saved alike. The
+// supplementary groups are not kept, as setgroups' are not.
+void adopt_posix_cred(Proc& p, const uint32_t* info) {
+  if (info[0] & 0x10000) p.cred.ruid = p.cred.euid = p.cred.svuid = info[1];
+  if (info[0] & 0x20000) p.cred.rgid = p.cred.egid = p.cred.svgid = info[2];
+}
+
 Proc* by_host_pid(int32_t hp) {
   for (auto& p : g->procs)
     if (p.used && p.host_pid == hp) return &p;
@@ -1017,6 +1026,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   int32_t spawn_pgroup = 0;
   uint32_t persona[4] = {};
   bool have_persona = false;
+  uint32_t posix_cred[3] = {};
+  bool have_posix_cred = false;
   bool spawn_sandbox = false;
   char spawn_container[512] = {};
   if (a[2]) {
@@ -1069,6 +1080,15 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       have_persona = true;
       ILOG(kLoad, "posix_spawn %s: persona id %u flags %#x uid %u gid %u", gpath, persona[0], persona[1],
            persona[2], persona[3]);
+    }
+    if (desc[12] >= 12 && desc[13]) {
+      // _posix_spawn_posix_cred_info: flags, uid, gid, ... Only root starts a program as
+      // someone else, as with setuid.
+      memcpy(posix_cred, reinterpret_cast<void*>(desc[13]), 12);
+      if ((posix_cred[0] & 0x30000) && cred().euid != 0) return trap::Sys::fail(d::EPERM_);
+      have_posix_cred = true;
+      ILOG(kLoad, "posix_spawn %s: posix cred flags %#x uid %u gid %u", gpath, posix_cred[0], posix_cred[1],
+           posix_cred[2]);
     }
     if (attr) {
       // Darwin _posix_spawnattr: psa_flags (+0), psa_sigdefault (+4), psa_sigmask (+8), psa_pgroup (+12).
@@ -1140,6 +1160,10 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       shm::Hold h(g->lock);
       adopt_persona(self(), persona);
     }
+    if (have_posix_cred) {
+      shm::Hold h(g->lock);
+      adopt_posix_cred(self(), posix_cred);
+    }
     if (spawn_sandbox) self().sandboxed = true;
     if (spawn_container[0]) {
       shm::Hold h(g->lock);
@@ -1171,6 +1195,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     if (spawn_container[0]) snprintf(p.container, sizeof p.container, "%s", spawn_container);
     else memcpy(p.container, self().container, sizeof p.container);
     if (have_persona) adopt_persona(p, persona);
+    if (have_posix_cred) adopt_posix_cred(p, posix_cred);
     self().forks++;
     shm::wake_all(&g->events);
     p.task = slot;

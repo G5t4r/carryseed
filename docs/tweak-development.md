@@ -206,6 +206,31 @@ looks at the screen with `screen`, and reads `log` when the hook does not take. 
 costs it ten seconds and nothing else: a crash is undone before it looks again. You watch all
 of it on the device's window and can stop it there.
 
+## On the device: Apelin
+
+[Apelin](https://github.com/owngoal-dev/Apelin) is an IDE that runs on the device itself: it
+downloads Apple's Command Line Tools, compiles with them inside iOS, and packages the result.
+From 0.10.1 it works in a Carryseed device, so a tweak can be written, built and installed
+without the Mac's SDK. On a device with Irisin and tweaks set up:
+
+1. In Irisin, install **Apelin** and **Apelin Tweak Development** (the templates and hooking
+   headers) from OwnGoal's repository.
+2. In Apelin, open Settings > Toolchains, tap **+** > **From Apple…** and pick a version.
+   Command Line Tools 27.3 is a 355 MB download from Apple, with no Apple Account; a matching
+   iOS SDK comes with it. Its seven steps end with self-tests of the compiler.
+3. Tap **+** > **New Project** and choose **Objective-C Tweak**.
+4. From the chat's **…** menu choose **Distribute…**, pick `rootless` or `roothide`, and tap
+   **Build**. The package is written under
+   `/var/mobile/Documents/wiki.qaq.apelin/Builds/`.
+5. Install it like any package: with `dpkg -i` in the device, or pull it to the Mac and run
+   `carryseed tweak install file=…`, which also restarts SpringBoard and says whether the
+   tweak loaded.
+
+Tried this way on an iPhone Duo with rootless packages: the toolchain installed, the template
+built, and the tweak loaded in SpringBoard. Not tried: Apelin's agent writing the code (it
+needs a model provider you sign in to), a RootHide device, and Swift projects. Apelin's Home
+Screen widget does not run.
+
 ## From here: Modern Tweaks
 
 [Modern Tweaks](https://mtweak.dev/) is where this goes next: short notes on how tweaks are
