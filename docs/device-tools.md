@@ -7,6 +7,8 @@ an SSH server. None of them comes with Carryseed. Each is downloaded from its ow
 you install it, and each has its own license.
 
 This page says what each one is, where it comes from, how to install it and what was tried.
+What each is for in tweak work, on a jailbroken device too, is on Modern Tweaks:
+[Tools on the device](https://mtweak.dev/docs/setup/tools/).
 Everything here was tried on an iPhone Duo with rootless packages; where a RootHide device was
 tried too, the line says so.
 
