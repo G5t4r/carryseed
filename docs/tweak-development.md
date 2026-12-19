@@ -8,6 +8,8 @@ and a tweak that crashes SpringBoard is taken out again by itself.
 
 The same commands are tools of `carryseed mcp`, so a coding agent can do the loop for you:
 write the hook, install it, look at the screen, read the log, try again.
+With the `mtweak` skill from Modern Tweaks it starts from a sentence: you open an app's page
+and say what should change there ([A tweak from a sentence](https://mtweak.dev/docs/agent/)).
 
 ![Developing a tweak on a device: write the hook, build it, carryseed tweak install, SpringBoard restarts, look at the screen and the log; the commands for tweaks and for the inside of iOS; install waits for the result, a crash is undone, logs come to the Mac, one device is chosen on purpose, and iPhone Duo comes first](../site/static/diagrams/tweak-loop.svg)
 

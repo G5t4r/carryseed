@@ -79,7 +79,7 @@ const features = [
   },
   {
     title: 'A place to develop tweaks',
-    text: 'New in 0.9: build a tweak on the Mac and one command puts it into iOS, restarts SpringBoard and tells you seven seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and carryseed log reads what SpringBoard and apps print. By hand or by your agent, on an iPhone Duo first.',
+    text: 'New in 0.9: build a tweak on the Mac and one command puts it into iOS, restarts SpringBoard and tells you seven seconds later whether it loaded. A tweak that crashes SpringBoard is taken out again, and carryseed log reads what SpringBoard and apps print. By hand or by your agent: with the mtweak skill from Modern Tweaks (mtweak.dev), you open an app’s page and say what should change.',
   },
 ];
 

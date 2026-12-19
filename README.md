@@ -67,7 +67,9 @@ app's window.
 - Develop tweaks (0.9): build one on the Mac, and `carryseed tweak install` puts it into a device,
   restarts SpringBoard and says whether it loaded; a tweak that crashes SpringBoard is taken out
   again, and `carryseed log` reads what SpringBoard and apps print. Two examples are in
-  [examples/tweaks](examples/tweaks) ([guide](docs/tweak-development.md)).
+  [examples/tweaks](examples/tweaks) ([guide](docs/tweak-development.md)). With the
+  [mtweak](https://mtweak.dev/docs/agent/) skill, a coding agent makes one from a sentence: open
+  an app's page and say what should change.
 
 Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
 media engines. See [KNOWN-ISSUES.md](KNOWN-ISSUES.md) for what does not work yet.
