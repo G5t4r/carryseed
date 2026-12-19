@@ -427,6 +427,23 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
       if (!idroid::trap::copy_out(buf, &p, sizeof p)) return Sys::fail(d::EFAULT_);
       return Sys::ok(sizeof p);
     }
+    case 11: {  // LISTCOALITIONS (XNU sys/proc_info_private.h)
+      // Like LISTPIDS, the selector occupies the pid slot. Even unprivileged
+      // callers can enumerate. Every guest task has the two ids in PIDCOALITIONINFO.
+      if (pid != 1 && pid != 2) return Sys::fail(d::EINVAL_);
+      int type = pid == 1 ? -1 : flavor;  // all or a single type
+      if (type < -1 || type > 1) return Sys::ok();
+      int32_t pids[proc::kMaxProcs];
+      uint32_t tasks = static_cast<uint32_t>(proc::guest_pids(pids));
+      struct CoalInfo { uint64_t id; uint32_t type, tasks; };
+      CoalInfo list[] = {{1, 0, tasks}, {2, 1, tasks}};
+      size_t bytes = type == -1 ? sizeof list : sizeof list[0];
+      if (!buf || !cap) return Sys::ok(bytes);
+      // XNU truncates to bytes, even partway through a procinfo_coalinfo.
+      bytes = std::min<size_t>(bytes, cap);
+      if (!idroid::trap::copy_out(buf, &list[type == 1 ? 1 : 0], bytes)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(bytes);
+    }
     case 2: {  // PIDINFO
       if (pid != self && pid != 0) return Sys::fail(d::ESRCH_);
       proc::Cred cr{};

@@ -1059,6 +1059,16 @@ int apply(int kq, const Kev& c) {
         }
         break;
       }
+      case EVFILT_MEMORYSTATUS:
+        // XNU sys/event_private.h: pressure, low swap, process limits and MSL.
+        // Registration alone is not a transition. Keep the knote for changes and
+        // deletion; there is no source of pressure notifications here.
+        // On this Mac 0x800 is privileged; other unsupported bits give ENOTSUP.
+        if (c.fflags & ~0xf000003fu) {
+          detach_knote(i);
+          return (c.fflags & 0x800) ? d::EPERM_ : d::ENOTSUP_;
+        }
+        break;
       case EVFILT_SIGNAL:
         // Counts posts since registration; always EV_CLEAR (XNU's filt_signalattach).
         if (c.ident < 1 || c.ident > 31) { detach_knote(i); return d::EINVAL_; }
@@ -1090,7 +1100,7 @@ int apply(int kq, const Kev& c) {
     }
     k.kev.udata = c.udata;
     k.kev.flags = static_cast<uint16_t>((k.kev.flags & EV_EOF) | c.flags);
-    if (c.filter == EVFILT_SOCK) k.kev.fflags = c.fflags;
+    if (c.filter == EVFILT_SOCK || c.filter == EVFILT_MEMORYSTATUS) k.kev.fflags = c.fflags;
     if (c.filter == EVFILT_MACHPORT) {
       k.kev.fflags = c.fflags;
       k.kev.ext[0] = c.ext[0];
@@ -1980,7 +1990,7 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
       int err = apply(kq, ch);
       if ((err || (ch.flags & EV_RECEIPT)) && out < nevents) {
         Kev e = ch;
-        e.flags = EV_ERROR;
+        e.flags |= EV_ERROR;  // XNU receipts retain the change flags.
         e.data = err;
         store(a[3] + static_cast<uint64_t>(out) * stride(which), which, e);
         ++out;

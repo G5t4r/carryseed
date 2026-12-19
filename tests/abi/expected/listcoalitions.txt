@@ -1,0 +1,6 @@
+size: positive=1 whole records=1 errno=0
+partial: r=8 errno=0
+resource: r=16 errno=0 type=0
+jetsam: r=16 errno=0 type=1
+bad selector: r=-1 errno=22
+end: reached

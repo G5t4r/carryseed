@@ -1,0 +1,6 @@
+set: r=0 errno=0 mode=0640
+keep: r=0 errno=0 mode=0640
+bad filesec: r=-1 errno=14 mode=0640
+no ACL: r=0 errno=0 mode=0604
+bad fd: r=-1 errno=9
+end: reached

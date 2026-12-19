@@ -573,7 +573,12 @@ Sys do_fcntl(const uint64_t* a) {
     case 7: case 8: case 9:      // F_GETLK, F_SETLK, F_SETLKW
     case 10: case 93:            // F_SETLKWTIMEOUT, F_OFD_SETLKWTIMEOUT
     case 90: case 91: case 92:    // F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
+    case 66:   // F_GETLKPID (SDK sys/fcntl.h)
+    case 94:   // F_OFD_GETLKPID (XNU sys/fcntl_private.h)
       return do_fcntl_lock(fd, cmd, arg);
+    case 84:   // F_RECYCLE (XNU sys/fcntl_private.h): vnode recycling is privileged.
+      if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::err(errno));
+      return Sys::fail(d::EPERM_);
     case 95:   // F_SETCONFINED: the fd stays in this process (no effect here)
       return Sys::ok();
     case 96:   // F_GETCONFINED
@@ -1340,6 +1345,10 @@ Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset
   return transfer(fd, writing, host(r));
 }
 
+// dyld has said it is done with map_with_linking_np (DYLD_VM_END_MWL); a new image starts anew.
+bool g_mwl_done = false;
+void reset_map_with_linking() { g_mwl_done = false; }
+
 Sys bsd(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
@@ -2025,9 +2034,21 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       ILOG(kMissing, "%s(%llu, %llu)", bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1]);
       return Sys::ok();
 
+    case B_map_with_linking_np:
+      // dyld's pager, which maps an image's pages with their chained fixups applied as they
+      // are read in. There is none here: while dyld starts the program it is told the call
+      // does not exist (ENOSYS), and maps and fixes the images up itself; EINVAL instead makes
+      // it fail the image (libmalloc then aborted in every process at boot). Once dyld has
+      // said it is done (DYLD_VM_END_MWL, mach/dyld_pager.h, below) XNU refuses the call
+      // with EINVAL, and so does this (tests/abi/maplink).
+      if (g_mwl_done) return Sys::fail(d::EINVAL_);
+      return Sys::fail(d::ENOSYS_);
     case B_shared_region_check_np:
       // -1 (DYLD_VM_END_MWL): dyld is done with map_with_linking_np.
-      if (a[0] == ~0ull) return Sys::ok();
+      if (a[0] == ~0ull) {
+        g_mwl_done = true;
+        return Sys::ok();
+      }
       if (!vm::range_in_guest(a[0], 8)) return Sys::fail(d::EFAULT_);
       memcpy(gp<uint8_t>(a[0]), &loader::g_cache.base, 8);
       return Sys::ok();

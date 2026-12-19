@@ -755,6 +755,7 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
   th->suspend_count = 0;
   th->stopped = 0;
   trap::reset_aio(false);
+  trap::reset_map_with_linking();
   guest_signals_on_exec(th);
 
   uint64_t lo, hi;

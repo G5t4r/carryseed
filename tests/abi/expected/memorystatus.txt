@@ -1,0 +1,8 @@
+pressure: r=1 errno=0 flags=0x4041 error=0
+delete: r=1 errno=0 flags=0x4042 error=0
+delete again: r=1 errno=0 flags=0x4042 error=2
+private note: r=1 errno=0 flags=0x4041 error=45
+privileged note: r=1 errno=0 flags=0x4041 error=1
+empty: r=1 errno=0 flags=0x4041 error=0
+poll: r=0 errno=0
+end: reached

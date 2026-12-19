@@ -947,8 +947,38 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       *out = r ? Sys::fail(r) : Sys::ok();
       return true;
     }
-    case B_fchmod: {
-      int r = d::set_guest_mode(nullptr, static_cast<int>(a[0]), static_cast<uint32_t>(a[1]));
+    case B_fchmod: case B_fchmod_extended: {
+      int fd = static_cast<int>(a[0]);
+      uint32_t mode = static_cast<uint32_t>(a[1]);
+      if (n == B_fchmod_extended) {
+        // (fd, uid, gid, mode, filesec). SDK sys/kauth.h: KAUTH_FILESEC_NONE
+        // (NULL) leaves the ACL alone. XNU also accepts the sentinel 1.
+        // No ACL or an empty ACL needs no storage here.
+        if (a[4] > 1) {
+          struct { uint32_t magic; uint8_t guids[32]; uint32_t count, flags; } fs;
+          if (!copy_in(&fs, a[4], sizeof fs)) { *out = Sys::fail(d::EFAULT_); return true; }
+          if (fs.magic != 0x012cc16d) { *out = Sys::fail(d::EINVAL_); return true; }
+          if (fs.count && fs.count != UINT32_MAX) { *out = Sys::fail(d::ENOTSUP_); return true; }
+        }
+        struct stat st;
+        if (fstat(fd, &st) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+        uint32_t uid = static_cast<uint32_t>(a[1]), gid = static_cast<uint32_t>(a[2]);
+        if (uid != proc::kAuthIdNone || gid != proc::kAuthIdNone) {
+          d::apply_guest_mode(st, nullptr, fd);
+          if (uid == proc::kAuthIdNone) uid = st.st_uid;
+          if (gid == proc::kAuthIdNone) gid = st.st_gid;
+          const auto& cr = proc::cred();
+          if (cr.euid && (st.st_uid != cr.euid || uid != st.st_uid || (gid != st.st_gid && gid != cr.egid))) {
+            *out = Sys::fail(d::EPERM_);
+            return true;
+          }
+          if ((e = d::set_owner(nullptr, fd, uid, gid))) { *out = Sys::fail(e); return true; }
+        }
+        mode = static_cast<uint32_t>(a[3]);
+        if (mode == UINT32_MAX) { *out = Sys::ok(); return true; }
+      }
+      if (fd < 0) { *out = Sys::fail(d::EBADF_); return true; }
+      int r = d::set_guest_mode(nullptr, fd, mode);
       *out = r ? Sys::fail(r) : Sys::ok();
       return true;
     }

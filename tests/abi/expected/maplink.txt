@@ -1,0 +1,4 @@
+end linking: r=0 errno=0
+after end: r=-1 errno=22
+no regions: r=-1 errno=22
+end: reached

@@ -1,0 +1,12 @@
+unlocked: r=0 errno=0 type=2 same pid=1
+lock: r=0 errno=0
+own lock: r=0 errno=0 type=2 same pid=1
+ofd match: r=0 errno=0 type=3 same pid=1
+ofd mismatch: r=0 errno=0 type=2 same pid=1
+ofd any: r=0 errno=0 type=3 same pid=0
+flock: r=0 errno=0
+flock conflict: r=0 errno=0 type=3 same pid=0
+ofd flock conflict: r=0 errno=0 type=3 same pid=0
+recycle: r=-1 errno=1
+bad fd: r=-1 errno=9
+end: reached

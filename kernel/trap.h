@@ -48,6 +48,8 @@ uint64_t mach(Ctx& c, int num, const uint64_t* a);
 Sys positioned_io(int fd, bool writing, uint64_t buf, size_t len, int64_t offset, bool streams);
 Sys aio_call(Ctx& c, int num, const uint64_t* a);
 void reset_aio(bool fork_child);
+// map_with_linking_np answers ENOSYS again (execve: dyld starts the new image).
+void reset_map_with_linking();
 
 // In a forked child: forget the parent's psynch mutex handoffs.
 void reset_sync_after_fork();
