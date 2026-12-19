@@ -792,7 +792,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 - PR：#14 Vision Pro（backboardd 反复中止）；#9 还有五项。
 
 顺序：
-- [ ] 0.10.13 收尾稳定：CI 的 `loopdgram` 变绿；ssh 会话不退出；RootHide 上 `exec sh=`；RootHide `/var/tmp` 的 sticky 位。
+- [x] 0.10.13（2026-12-19，build 90）收尾稳定。CI 的 `loopdgram`：`write`/`writev` 走 `net_dgram_write`（4d81ed53 起），那里没有 `net_lo_reconnect`，设备上同样会错（在 CI 上加跟踪找到的），CI 全绿。ssh 命令不退出：`pselect` 丢掉了信号掩码，sshd 屏蔽 SIGCHLD 后在 `pselect` 里等它，子进程成了没人收的僵尸；现在照 `sigsuspend` 的做法等待（`guest_pselect_wait`），`sigpending` 也不再总答空集；`tests/abi/pselect` 与这台 Mac 的 XNU 一致。RootHide 的 `exec sh=`（web panel 把 `/var/jb/` 换成 jbroot）和 `var/tmp` 的 sticky 位。用户加的两项：Irisin 旁边手动装 Sileo 可行（RootHide 上 apt 装 2.5.1，开、手动加源、装 Tumble；它的 `sileo://source/` 链接答 "Invalid URL"）；mtweak.dev 源页面加了 Add to Irisin（`irisin://repository/add?url=…`，Irisin 开着和关着都试过）。另见：新 RootHide 设备的 `apt-get update` 说 RootHide 的 Procursus 源未签名（bootstrap 的 keyring 缺 `664421BE84375685`），上游的事。没试：rootless 上手动装 Sileo。
 - [ ] 0.10.14 主动排查：OwnGoal 六个工具和常用 App 都操作一遍，开着 `--log missing`，按次数补最常被调的缺口（含 `PROC_PIDREGIONPATHINFO`），每项对照这台 Mac 的 XNU 写测试；复核 Fila 0.8.9 和 ApelinWidgets。
 - [ ] 0.10.15 locationd 栈溢出、SpringBoard 的 ASTC SIGBUS。0.10 到此结束。
 - [ ] 0.11 Skydive（见下）。
