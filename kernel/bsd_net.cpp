@@ -2041,6 +2041,8 @@ bool net_dgram_write(int fd, const iovec* iov, int count, long* r) {
   msg.msg_iov = const_cast<iovec*>(iov);
   msg.msg_iovlen = static_cast<size_t>(count);
   *r = sendmsg(fd, &msg, MSG_DONTWAIT);
+  // A connected private loopback socket whose server restarted is connected again (as send's).
+  if (*r < 0 && net_lo_reconnect(fd)) *r = sendmsg(fd, &msg, MSG_DONTWAIT);
   if (*r < 0 && errno == EAGAIN) errno = ENOBUFS;
   return true;
 }
