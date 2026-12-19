@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "signals.h"
 #include "iosurface.h"
 
 #include <mutex>
 #include <new>
 
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -15,6 +18,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <utility>
 #include <vector>
 
@@ -34,6 +38,9 @@ constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
 constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
 constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+constexpr int32_t kIOReturnTimeout = static_cast<int32_t>(0xe00002d6);
+constexpr int32_t kIOReturnNotReady = static_cast<int32_t>(0xe00002d8);
+constexpr int32_t kIOReturnAborted = static_cast<int32_t>(0xe00002eb);
 
 constexpr int kMaxSurfaces = 4096;
 constexpr uint64_t kStatePage = vm::kPage;  // the shared state before the pixels
@@ -46,6 +53,139 @@ constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18, kStDi
 // ikernel's own word at the state page's end, which no client reads: nonzero once the GPU was
 // asked to work on the surface in place, so its CPU locks go to the GPU's host.
 constexpr uint64_t kStOnGpu = kStatePage - 8;
+
+// ---- IOSurfaceSharedEvent (selectors 36, 38 and traps 6, 7) ------------------------------------
+constexpr int kMaxSharedEvents = 1024;
+constexpr uint64_t kLocalEventBase = 0x100000000ull;
+
+struct SharedEventSlot {
+  std::atomic<bool> used;
+  uint64_t name;
+  uint64_t options;
+  uint64_t trace_id;
+  std::atomic<int32_t> watcher_pid;
+  alignas(8) std::atomic<uint64_t> value;
+  std::atomic<uint32_t> gen;
+};
+
+struct SharedEventTable {
+  shm::Lock lock;
+  uint64_t next_local_id;
+  SharedEventSlot slots[kMaxSharedEvents];
+};
+
+SharedEventTable* g_events = nullptr;
+
+uint64_t raise_event_value(SharedEventSlot* slot, uint64_t val, bool allow_rollback) {
+  if (allow_rollback) {
+    slot->value.store(val, std::memory_order_release);
+    slot->gen.fetch_add(1, std::memory_order_release);
+    shm::wake_all(&slot->gen);
+    return val;
+  }
+  uint64_t cur = slot->value.load(std::memory_order_acquire);
+  while (val > cur) {
+    if (slot->value.compare_exchange_weak(cur, val, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      slot->gen.fetch_add(1, std::memory_order_release);
+      shm::wake_all(&slot->gen);
+      return val;
+    }
+  }
+  return cur;
+}
+
+SharedEventSlot* find_or_create_event(uint64_t name, uint64_t options, bool create) {
+  if (!g_events || !name) return nullptr;
+  shm::Hold h(g_events->lock);
+  SharedEventSlot* free_slot = nullptr;
+  for (auto& s : g_events->slots) {
+    if (s.used.load(std::memory_order_acquire)) {
+      if (s.name == name) return &s;
+    } else if (!free_slot) {
+      free_slot = &s;
+    }
+  }
+  if (!create || !free_slot) return nullptr;
+  free_slot->name = name;
+  free_slot->options = options;
+  free_slot->trace_id = 0x200000000ull + name;
+  free_slot->watcher_pid.store(0, std::memory_order_relaxed);
+  free_slot->value.store(0, std::memory_order_relaxed);
+  free_slot->gen.store(0, std::memory_order_relaxed);
+  free_slot->used.store(true, std::memory_order_release);
+  return free_slot;
+}
+
+struct EventWatchArg {
+  SharedEventSlot* slot;
+  uint64_t name;
+  int fd;
+};
+
+void* watch_gpu_event(void* raw) {
+  auto* arg = static_cast<EventWatchArg*>(raw);
+  SharedEventSlot* slot = arg->slot;
+  const uint64_t name = arg->name;
+  int fd = arg->fd;
+  delete arg;
+  const int32_t self = getpid();
+  while (slot->used.load(std::memory_order_acquire) && slot->name == name) {
+    const uint64_t cur = slot->value.load(std::memory_order_acquire);
+    uint64_t now = cur;
+    const int32_t r = gpu::event_watch_wait(fd, name, cur + 1, 5000, &now);
+    if (r == kIOReturnAborted || r == kIOReturnNotReady) break;
+    if (now > cur) raise_event_value(slot, now, false);
+  }
+  int32_t expected = self;
+  slot->watcher_pid.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+  // Wake waiters so they can re-arm a watcher if this exit was transient or observe port death.
+  slot->gen.fetch_add(1, std::memory_order_release);
+  shm::wake_all(&slot->gen);
+  if (fd >= 0) close(fd);
+  return nullptr;
+}
+
+void ensure_event_watcher(SharedEventSlot* slot) {
+  if (!slot || slot->name >= kLocalEventBase) return;
+  const int32_t self = getpid();
+  int32_t cur = slot->watcher_pid.load(std::memory_order_acquire);
+  for (;;) {
+    if (cur == self) return;
+    if (cur != 0 && (kill(cur, 0) == 0 || errno != ESRCH)) return;
+    if (slot->watcher_pid.compare_exchange_weak(cur, self, std::memory_order_acq_rel, std::memory_order_acquire))
+      break;
+  }
+  int fd = gpu::event_watch_open();
+  if (fd < 0) {
+    slot->watcher_pid.store(0, std::memory_order_release);
+    return;
+  }
+  // Synchronously import into gpu-host's display context and capture the current value before
+  // returning to the caller so signaledValue is immediately accurate.
+  uint64_t now = 0;
+  const int32_t r = gpu::event_watch_wait(fd, slot->name, 0, 0, &now);
+  if (r == kIOReturnNotReady || r == kIOReturnAborted) {
+    close(fd);
+    slot->watcher_pid.store(0, std::memory_order_release);
+    return;
+  }
+  if (now) raise_event_value(slot, now, false);
+  auto* arg = new EventWatchArg{slot, slot->name, fd};
+  pthread_t thread;
+  if (create_host_thread(&thread, nullptr, watch_gpu_event, arg) == 0) {
+    pthread_detach(thread);
+  } else {
+    delete arg;
+    close(fd);
+    slot->watcher_pid.store(0, std::memory_order_release);
+  }
+}
+
+uint64_t mono_ns() {
+  timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+}
 
 struct Surface {
   bool used;
@@ -504,9 +644,24 @@ bool layout(Props& p) {
 
 void port_gone(uint32_t id) { drop_global(id); }
 
+void event_port_gone(uint64_t name) {
+  if (!g_events || !name) return;
+  shm::Hold h(g_events->lock);
+  for (auto& s : g_events->slots) {
+    if (s.used.load(std::memory_order_acquire) && s.name == name) {
+      s.used.store(false, std::memory_order_release);
+      s.gen.fetch_add(1, std::memory_order_release);
+      shm::wake_all(&s.gen);
+      break;
+    }
+  }
+}
+
 void init() {
   if (!g) g = shm::make<Table>();
   g->next_id = 1;
+  if (!g_events) g_events = shm::make<SharedEventTable>();
+  g_events->next_local_id = kLocalEventBase;
 }
 
 // How many refused creates this process has logged: allocation failures, and the compressed
@@ -668,6 +823,38 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       out[0] = ipc::kobject_port(mig::Kobj::kIoSurface, in[0]);
       return 0;
     }
+    case 36: {  // create IOSurfaceSharedEvent(options) -> (port, &signaledValue)
+      const uint64_t opts = in.empty() ? 0 : in[0];
+      uint64_t name = gpu::event_port_open();
+      if (!name && g_events) {
+        shm::Hold h(g_events->lock);
+        name = g_events->next_local_id++;
+      }
+      SharedEventSlot* slot = find_or_create_event(name, opts, true);
+      if (!slot) return kIOReturnNoMemory;
+      const uint32_t port = ipc::kobject_port(mig::Kobj::kIoConnect, gpu::kEventPortTag | name);
+      if (out.size() < 2) out.resize(2);
+      out[0] = port;
+      out[1] = reinterpret_cast<uint64_t>(&slot->value);
+      return 0;
+    }
+    case 38: {  // attach IOSurfaceSharedEvent from mach port(port) -> (0, &signaledValue, traceID, options)
+      if (in.empty()) return kIOReturnBadArgument;
+      uint64_t data = 0;
+      if (ipc::kobject_of(static_cast<uint32_t>(in[0]), &data) != mig::Kobj::kIoConnect ||
+          !(data & gpu::kEventPortTag))
+        return kIOReturnBadArgument;
+      const uint64_t name = data & ~gpu::kEventPortTag;
+      SharedEventSlot* slot = find_or_create_event(name, 0, true);
+      if (!slot) return kIOReturnNoMemory;
+      ensure_event_watcher(slot);
+      if (out.size() < 4) out.resize(4);
+      out[0] = 0;
+      out[1] = reinterpret_cast<uint64_t>(&slot->value);
+      out[2] = slot->trace_id;
+      out[3] = slot->options;
+      return 0;
+    }
     case 27: {  // set bulk attachments
       // IOSurface.framework's argument (IOSurfaceClientSetBulkAttachments): the attachments, how
       // many of their bytes the caller has at 0x88, which of them changed at 0x90, the surface at
@@ -727,6 +914,57 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
       detach(id);
       drop_global(id);
+      return 0;
+    }
+    case 6: {  // IOSurfaceSharedEvent waitUntilSignaledValue:timeoutMS: (port, value, timeout_ms)
+      uint64_t data = 0;
+      if (ipc::kobject_of(static_cast<uint32_t>(p[0]), &data) != mig::Kobj::kIoConnect ||
+          !(data & gpu::kEventPortTag))
+        return static_cast<uint32_t>(kIOReturnBadArgument);
+      const uint64_t name = data & ~gpu::kEventPortTag;
+      SharedEventSlot* slot = find_or_create_event(name, 0, true);
+      if (!slot) return static_cast<uint32_t>(kIOReturnNotFound);
+      const uint64_t target = p[1];
+      if (slot->value.load(std::memory_order_acquire) >= target) return 0;
+      const uint64_t timeout_ms = p[2];
+      uint64_t deadline = UINT64_MAX;
+      if (timeout_ms != UINT64_MAX) {
+        const uint64_t now = mono_ns();
+        if (timeout_ms <= (UINT64_MAX - now) / 1000000ull) deadline = now + timeout_ms * 1000000ull;
+      }
+      // Re-check watcher liveness periodically on GPU-backed events so a waiter never hangs if the
+      // process holding the watcher exits or a transient watcher failure needs a retry.
+      constexpr int64_t kWatcherCheckNs = 250ll * 1000000ll;
+      while (slot->value.load(std::memory_order_acquire) < target) {
+        if (!slot->used.load(std::memory_order_acquire) || slot->name != name)
+          return static_cast<uint32_t>(kIOReturnAborted);
+        ensure_event_watcher(slot);
+        if (slot->value.load(std::memory_order_acquire) >= target) return 0;
+        const uint32_t g0 = slot->gen.load(std::memory_order_acquire);
+        if (slot->value.load(std::memory_order_acquire) >= target) return 0;
+        int64_t wait_ns = -1;
+        if (deadline != UINT64_MAX) {
+          const uint64_t now = mono_ns();
+          if (now >= deadline) return static_cast<uint32_t>(kIOReturnTimeout);
+          const uint64_t rem = deadline - now;
+          wait_ns = rem > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<int64_t>(rem);
+        }
+        if (name < kLocalEventBase && (wait_ns < 0 || wait_ns > kWatcherCheckNs)) wait_ns = kWatcherCheckNs;
+        shm::wait(&slot->gen, g0, wait_ns);
+      }
+      return 0;
+    }
+    case 7: {  // IOSurfaceSharedEvent setSignaledValue: (port, value)
+      uint64_t data = 0;
+      if (ipc::kobject_of(static_cast<uint32_t>(p[0]), &data) != mig::Kobj::kIoConnect ||
+          !(data & gpu::kEventPortTag))
+        return static_cast<uint32_t>(kIOReturnBadArgument);
+      const uint64_t name = data & ~gpu::kEventPortTag;
+      SharedEventSlot* slot = find_or_create_event(name, 0, true);
+      if (!slot) return static_cast<uint32_t>(kIOReturnNotFound);
+      const uint64_t val = p[1];
+      raise_event_value(slot, val, (slot->options & 1) != 0);
+      if (name < kLocalEventBase) gpu::event_signal_any(name, val);
       return 0;
     }
     case 8:  // remove bridged values
