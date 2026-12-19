@@ -1288,11 +1288,19 @@ class Host {
           memcpy(&h, bytes.data(), sizeof h);
           if (h.type == kPresentCopied) {
             std::lock_guard<std::mutex> hold(present_lock_);
+            consecutive_not_drawn_ = 0;
             auto pending = copies_.find(h.seqno);
             if (pending != copies_.end()) {
               pending->second = CopyState::kDrawn;
               copy_changed_.notify_all();
             }
+#ifdef __APPLE__
+            else if (display_out_ && shown_surface_ && display_out_->showing()) {
+              // Late copy notice after the wait timed out: the Metal layer now holds the guest's
+              // picture, so switch back to live display without staying stuck in fallback.
+              display_out_->set_live(true);
+            }
+#endif
             continue;
           }
           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
@@ -3410,6 +3418,16 @@ class Host {
     }
     std::unique_lock<std::mutex> hold(present_lock_);
     if (surface == refused_surface_) return kIOReturnUnsupported;
+    if (consecutive_not_drawn_ >= kPresentFallbackAfter) {
+      // The window presenter has stalled across consecutive presents: keep posting surfaces (if
+      // the control queue isn't backed up) so a late kPresentCopied can recover live mode, while
+      // immediately letting the guest fall back to the panel link instead of freezing the window.
+      if (presents_.size() < 8) post_present(surface);
+      if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
+        say("the display: window draw stalled; using panel link fallback (%llu so far)",
+            (unsigned long long)presents_not_drawn_.load());
+      return kIOReturnUnsupported;
+    }
     const uint64_t seqno = post_present(surface);
     auto pending = copies_.emplace(seqno, CopyState::kPending).first;
     display_out_->note_presented();
@@ -3417,17 +3435,32 @@ class Host {
                            [&] { return pending->second != CopyState::kPending; });
     const CopyState state = pending->second;
     copies_.erase(pending);
+    if (state == CopyState::kRefused) {
+      consecutive_not_drawn_ = 0;
 #ifdef __APPLE__
-    // The app shows the layer while it has the guest's picture, else the panel's.
-    if (state != CopyState::kPending) display_out_->set_live(state == CopyState::kDrawn);
+      display_out_->set_live(false);
 #endif
-    if (state == CopyState::kRefused) return kIOReturnUnsupported;
+      return kIOReturnUnsupported;
+    }
     const bool drawn = state == CopyState::kDrawn;
-    if (drawn)
+    if (drawn) {
+      consecutive_not_drawn_ = 0;
+#ifdef __APPLE__
+      display_out_->set_live(true);
+#endif
       *copied = 1;
-    else if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
-      say("the display: no copy of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
-          (unsigned long long)presents_not_drawn_.load());
+    } else {
+      ++consecutive_not_drawn_;
+      if (++presents_not_drawn_ <= 10 || presents_not_drawn_ % 256 == 0)
+        say("the display: no copy of surface %u's present after %d ms (%llu so far)", surface, kPresentDrawnMs,
+            (unsigned long long)presents_not_drawn_.load());
+      if (consecutive_not_drawn_ >= kPresentFallbackAfter) {
+#ifdef __APPLE__
+        display_out_->set_live(false);
+#endif
+        return kIOReturnUnsupported;
+      }
+    }
     hold.unlock();
     if (drawn && since_ns && period_ns && g_frame_hint) {
       struct timespec ts;
@@ -3441,6 +3474,7 @@ class Host {
   // The display shows no surface, where it showed one. `why` for the log, null for none.
   bool present_none(const char* why, uint64_t releasing = 0) {
     std::lock_guard<std::mutex> hold(present_lock_);
+    consecutive_not_drawn_ = 0;
     if (!shown_surface_) return false;
     // A release can wait on other GPU work. Clearing an unrelated surface
     // before its window copy would lose the last frame until the next swap.
@@ -3628,7 +3662,9 @@ class Host {
   DisplayOut* display_out_ = nullptr;  // --display: where presented surfaces go
   static constexpr uint32_t kPresentCopied = 0x49444350;  // IDCP, CompleteAnswer::android_copy_notice
   static constexpr int kPresentDrawnMs = 50;  // how long a present waits for its picture
+  static constexpr uint32_t kPresentFallbackAfter = 6;  // consecutive missed copies before falling back
   std::atomic<uint64_t> presents_not_drawn_{0};
+  uint32_t consecutive_not_drawn_ = 0;  // under present_lock_
   FrameHint frame_hint_{say};  // the host's part of each frame, for Android's performance hints
   enum class CopyState : uint8_t { kPending, kDrawn, kRefused };
   std::mutex present_lock_;  // all below; held over a present's post, and under no other lock
