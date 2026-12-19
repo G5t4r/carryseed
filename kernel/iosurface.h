@@ -85,6 +85,11 @@ void unhold(uint32_t id);
 // as whole pages. False for a surface that lies in none, or is not that. The surface's CPU
 // locks go to the GPU's host from here on.
 bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length);
+// Whether this process holds surface `id`.
+bool held(uint32_t id);
+// Marks surface `id` (which this process must hold) as a shared texture token so gpu::surface_gone
+// is called when its last reference across all processes and mach ports is released.
+bool mark_shared_texture(uint32_t id);
 // Before this process reads the pixels of surface `id` without a lock of the client's (the
 // panel link's scan of the front buffer): they hold what the GPU drew.
 void cpu_reads(uint32_t id);

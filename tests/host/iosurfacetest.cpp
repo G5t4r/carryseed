@@ -97,7 +97,8 @@ uint32_t surface_row_alignment() { return g_rows; }
 bool surface_ram(int*, uint64_t*) { return false; }
 uint64_t surface_window() { return 0; }
 uint64_t surface_ram_offset() { return 0; }
-bool surface_gone(uint32_t) { return true; }
+uint32_t g_last_gone = 0;
+bool surface_gone(uint32_t id) { g_last_gone = id; return true; }
 void surface_lock(uint32_t, bool) {}
 uint64_t event_port_open() { return 0; }
 void event_signal_any(uint64_t, uint64_t) {}
@@ -636,8 +637,13 @@ int main() {
         check(iosurface::write_values(id, huge, &seed2) == static_cast<int32_t>(0xe00002d5),
               "write_values rejects > 4064-byte payload with kIOReturnNoSpace");
       }
+      check(iosurface::held(id) && !iosurface::held(id + 1), "held() matches active surface");
+      check(iosurface::mark_shared_texture(id) && !iosurface::mark_shared_texture(id + 1),
+            "mark_shared_texture() requires held surface");
+      gpu::g_last_gone = 0;
       const uint64_t a[6] = {id};
       iosurface::trap(5, a);  // its last reference, and its file
+      check(gpu::g_last_gone == id, "shared texture token notifies gpu::surface_gone on final release");
     }
     rmdir(path::g_shm_dir);
   }

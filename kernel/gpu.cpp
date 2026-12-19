@@ -47,6 +47,7 @@ constexpr int32_t kIOReturnNotOpen = static_cast<int32_t>(0xE00002CD);
 constexpr int32_t kIOReturnExclusiveAccess = static_cast<int32_t>(0xE00002C5);
 constexpr int32_t kIOReturnNotReady = static_cast<int32_t>(0xE00002D8);
 constexpr int32_t kIOReturnAborted = static_cast<int32_t>(0xE00002EB);
+constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xE00002F0);
 
 // ---- the two interfaces, as their clients speak them ---------------------------------------------
 //
@@ -64,6 +65,8 @@ constexpr uint32_t kIOGPUConfigSharedMemory = 0x20;  // u64: the shared memory's
 constexpr uint32_t kRgfxClient = 0x52474658;  // 'RGFX'
 constexpr uint32_t kRgfxSelectorMap = 1;
 constexpr uint32_t kRgfxSelFeatures = 3;
+constexpr uint32_t kRgfxSelSharedTextureExport = 23;
+constexpr uint32_t kRgfxSelSharedTextureImport = 24;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
 constexpr uint32_t kRgfxSelFree = 0x102;
 constexpr uint32_t kRgfxSelWaitCompletions = 0x107;
@@ -540,6 +543,17 @@ int32_t host_method(uint32_t selector, const std::vector<uint64_t>& in, const st
   if (in.size() > gpulink::kScalars || out.size() > gpulink::kScalars ||
       struct_in.size() > gpulink::kStructMax)
     return kIOReturnBadArgument;
+  if (op == gpulink::kMethod && selector == kRgfxSelSharedTextureExport && in.size() == 3) {
+    // Capability check: the exporting process must hold the token IOSurface, and the host must
+    // be told via kSurfaceGone once every process and mach port lets go of it.
+    if (in[2] > UINT32_MAX) return kIOReturnBadArgument;
+    if (!iosurface::mark_shared_texture(static_cast<uint32_t>(in[2]))) return kIOReturnNotFound;
+  }
+  if (op == gpulink::kMethod && selector == kRgfxSelSharedTextureImport && in.size() == 4) {
+    // Capability check: only a process that holds the token IOSurface may open its texture.
+    if (in[3] > UINT32_MAX) return kIOReturnBadArgument;
+    if (!iosurface::held(static_cast<uint32_t>(in[3]))) return kIOReturnNotFound;
+  }
   if (selector == kRgfxSelSurfaceBlock && in.size() == 6 && op == gpulink::kMethod) {
     // A surface's block in place (base, length, size, 1, IOSurfaceID, cacheable): the host
     // hears where the surface's pixels lie in the surface RAM. One that lies in none is copied.
