@@ -455,7 +455,9 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const 
     frame.mc.ns.fpcr = fp->fpcr;
   }
 
-  memcpy(reinterpret_cast<void*>(frame_sp), &frame, sizeof frame);
+  // Through copy_out, which fails where the stack cannot be written (a thread that overflowed
+  // its stack faults on it, and a frame below it would fault here in ikernel).
+  if (!trap::copy_out(frame_sp, &frame, sizeof frame)) return false;
 
   uint32_t new_dmask = saved_dmask | act.mask;
   if (!(act.flags & kDarwinSaNodefer)) new_dmask |= 1u << (dsig - 1);
@@ -1030,6 +1032,71 @@ bool exception_send(ThreadHost* th, ucontext_t* uc, int type, const int64_t* cod
 // Not here: the host's handlers (kept nowhere), the protected behaviors
 // (EXCEPTION_IDENTITY_PROTECTED, EXCEPTION_STATE_IDENTITY_PROTECTED), and exceptions that are
 // not faults (EXC_SOFTWARE, EXC_CRASH, EXC_RESOURCE, EXC_GUARD, EXC_CORPSE_NOTIFY).
+// Whether nothing of the guest's is mapped where a SIGSEGV faulted (XNU's KERN_INVALID_ADDRESS)
+// rather than a mapping refusing the access (KERN_PROTECTION_FAILURE). The guest's address
+// range is reserved with no access as a whole, so Linux says SEGV_ACCERR in its holes too: vm's
+// own record of what is mapped tells. (The fault is in guest code: this thread holds no vm lock.)
+bool fault_unmapped(const siginfo_t* si) {
+  if (si->si_code != SEGV_ACCERR) return true;
+  const uint64_t a = reinterpret_cast<uint64_t>(si->si_addr) & ~(vm::kPage - 1);
+  return vm::range_in_guest(a, vm::kPage) && vm::is_free(a, vm::kPage);
+}
+
+// The signal XNU turns a fault into when no Mach exception handler takes it, with its si_code
+// (tests/abi/faultsignal, recorded on this Mac): a load or store where nothing is mapped is
+// SIGSEGV (2), one the mapping's protection refuses, or past the page a mapped file ends in,
+// SIGBUS (1); an undefined instruction SIGILL (2), a brk SIGTRAP (0). Linux tells the first two
+// apart by SEGV_MAPERR and SEGV_ACCERR (its SIGBUS is a file's page past the end, or alignment).
+int fault_darwin_signal(int sig, const siginfo_t* si, int* code) {
+  switch (sig) {
+    case SIGSEGV:
+      if (!fault_unmapped(si)) return *code = 1, 10;
+      return *code = 2, 11;
+    case SIGBUS: return *code = 1, 10;
+    case SIGILL: return *code = 2, 4;
+    case SIGTRAP: return *code = 0, 5;
+    case SIGFPE: return *code = si->si_code, 8;
+    default: return 0;
+  }
+}
+
+// The program's own handler for the signal a fault became (XNU's ux_exception, after the Mach
+// exception handlers): called on a frame as any signal's, with the fault's address in si_addr;
+// it may go on from there (siglongjmp, or a pc it changes in its context). False where the
+// program has no handler, or has the signal blocked: XNU then takes the fault again and again
+// for ever, ikernel ends the process with a crash report instead (tests/abi/deviations.txt).
+bool fault_signal_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
+  ThreadHost* th = current_thread();
+  if (!th || si->si_code <= 0) return false;
+  int code = 0;
+  const int dsig = fault_darwin_signal(sig, si, &code);
+  if (!dsig) return false;
+  const uint32_t bit = 1u << (dsig - 1);
+  if (th->guest_sigmask & bit) return false;
+  GuestSigAction act = g_guest_actions[dsig];
+  if (act.handler <= 1 || !act.tramp) return false;
+  if ((act.flags & kDarwinSaResethand) && g_sigact_lock.exchange(1, std::memory_order_acquire) == 0) {
+    g_guest_actions[dsig] = {};
+    g_sigact_lock.store(0, std::memory_order_release);
+  }
+  if (!deliver_guest_signal_frame(th, uc, dsig, act, nullptr, 0, th->guest_sigmask, true)) return false;
+  // The frame's siginfo: the code and the address (the frame starts at the new sp).
+  DarwinSigInfo info{};
+  info.signo = dsig;
+  info.code = code;
+  // For an instruction, its own address (the frame left the pc in x30 for the trampoline).
+  info.addr = sig == SIGILL || sig == SIGTRAP ? static_cast<uint64_t>(uc->uc_mcontext.regs[30])
+                                              : reinterpret_cast<uint64_t>(si->si_addr);
+  trap::copy_out(uc->uc_mcontext.sp + offsetof(DarwinSigFrame, si), &info, sizeof info);
+  return true;
+}
+
+// The signal a process ends on when no handler took its fault, as XNU's: a protection fault
+// is SIGBUS there, where Linux says SIGSEGV.
+int fault_end_signal(int sig, const siginfo_t* si) {
+  return sig == SIGSEGV && !fault_unmapped(si) ? SIGBUS : sig;
+}
+
 bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
   ThreadHost* th = current_thread();
   if (!th || si->si_code <= 0 || load(&th->exc_wait)) return false;
@@ -1039,7 +1106,7 @@ bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
   switch (sig) {
     case SIGSEGV:  // EXC_BAD_ACCESS: KERN_INVALID_ADDRESS or KERN_PROTECTION_FAILURE, the address
       type = 1;
-      code[0] = si->si_code == SEGV_ACCERR ? 2 : 1;
+      code[0] = fault_unmapped(si) ? 1 : 2;
       code[1] = static_cast<int64_t>(addr);
       break;
     case SIGBUS:  // EXC_BAD_ACCESS: EXC_ARM_DA_ALIGN, or KERN_MEMORY_ERROR (a page that cannot be read in)
@@ -1845,20 +1912,23 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       if (si->si_code == ILL_ILLOPC && isa_compat::emulate(uc)) return;
       if (emulate_sysreg(uc)) return;
       if (exception_deliver(sig, si, uc)) return;
+      if (fault_signal_deliver(sig, si, uc)) return;
       crash_report(sig, si, uc, "illegal instruction");
       break;
     case SIGTRAP:
       if (probe_hit(uc)) return;
       if (exception_deliver(sig, si, uc)) return;
+      if (fault_signal_deliver(sig, si, uc)) return;
       crash_report(sig, si, uc, "breakpoint (brk)");
       break;
     default:
       if (exception_deliver(sig, si, uc)) return;
+      if (fault_signal_deliver(sig, si, uc)) return;
       crash_report(sig, si, uc, "fault");
       break;
   }
   crashreport::write_fault(sig, si, uc);
-  trap::guest_crashed(sig);
+  trap::guest_crashed(fault_end_signal(sig, si));
 }
 
 void probe_add(uint64_t addr, int hits, int reg, int64_t off, int64_t off2) {

@@ -1,0 +1,18 @@
+load, unmapped: signal 11 code 2 address same
+store, unmapped: signal 11 code 2 address same
+load, no access: signal 10 code 1 address same
+store, read-only: signal 10 code 1 address same
+load, file past its last page: signal 10 code 1 address same
+load, address 0: signal 11 code 2 address same
+undefined instruction: signal 4 code 2
+breakpoint: signal 5 code 0
+register changed, went on: signal 10 code 1 address same moved 1 stored 1
+on the alternate stack: signal 11 code 2 address same
+alternate stack: used
+without SA_ONSTACK: signal 11 code 2 address same
+without SA_ONSTACK, stack: own
+plain handler: signal 11
+plain handler, again: signal 11
+no handler: ended by signal 11
+ignored: ended by signal 14
+end: reached
