@@ -743,6 +743,14 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
    - [ ] PR #12（设备列表右键菜单）：审，可以就合并。
    - [ ] PR #14（Apple Vision Pro）：审，可以就合并。2026-12-19：作者按评审把通用部分拆成 #15–#19（每次启动的 bootsessionuuid、IOSurfaceSharedEvent、IOSurface 的 values 字典、面板链路跨进程、跨进程共享纹理），互相有两处冲突，合在一起经 #20 进了 main（作者的提交原样保留；先在 Test Duo 和 Test 14 上启动、Safari 载网页、地图、相机、微信、respring、折叠都试过；iPad、手表、GPU 测试、帧率没试；还没进任何发布版）。#14 本身（只剩 vision 开关后面的部分）没合：在这台 M6 上固件能下载、launchd 能起，但 backboardd 每十秒 abort 一次（FusedDepth "Failed creating archive"，gpu-host 拒绝两条 …ProgrammableBlending 管线），窗口没有画面；手机不受影响。已在 PR 上回复，等作者。
    - [ ] PR #9（性能优化的大 PR，等对方拆分）：不再只等。自己评估里面哪些确实有用，逐项自己做，每项单独验证、单独发版；用到对方代码的地方在提交里写明来源并保留署名。原则不变：必须真正有用，不为了合并而合并。
+     - 2026-12-19 评估（只读了 diff，head 4ff82a93，+12846/−1737，与 main 有 8 个文件冲突；PR 里的数字都是整个 PR 在一台 M4 Pro 上的合计，没有逐项的）。值得自己做的，按顺序，每项单独量、单独发版：
+       1. 每个进程的定时线程空闲时不再每秒醒一次（`kernel/kevent.cpp` 的 `timer_main`：`wl_watchdog` 每秒、`necp_route_tick` 每 3 秒）。约 50 行。注意 watchdog 本身是抓丢失唤醒的，改成"有活动的 workloop 才开"要先证明不会漏；量法：空闲 10 秒的上下文切换数。
+       2. 被禁用的周期 `EVFILT_TIMER` 不再重装，`EV_ENABLE` 时把漏掉的周期补上（约 20 行）；要先加一个 `tests/abi` 用例对着 XNU 的计数。
+       3. `host_region` 用 `PROCMAP_QUERY` 代替每次解析 `/proc/self/maps`（`kernel/memobj.cpp`，约 60 行，只做每次调用的简单版）。
+       4. 音频引擎有声才启动、静音约 2 秒后暂停（`tools/mac-panel/main.swift` 的 `AudioLink`，约 30 行；风险是第一声的延迟）。
+       5. 默认 vCPU 数取性能核数（6 行；4P+4E 的机器会从 6 降到 4，没量过，先在 M1/M2 上量）。
+       6. `/data` 挂 `noatime`、干净时跳过 `e2fsck`（约 25 行，收益可能只有毫秒）。
+     - 不取：SHM GPU RPC v3（新传输层）、reims-vgpu 0044–0052（约 3500 行）、`displaySyncEnabled = NO`（main 明确不要）、libkrun 0004–0007、`entry.S` 快路径和各种缓存（跟了四个修复提交，且是在骁龙上验证的）、放松磁盘同步和 `mitigations=off`（耐久与安全的代价）、全局 `-O3 -march`、fwprep 多禁约 30 个守护进程（改了固件行为）。
    - [ ] issue #1（微信启动即崩溃，`brk` 在同一个地址）：已回复近期会尝试。先查这个 `brk` 是缺了哪个内核行为；微信的风控很严，能启动不等于能登录，登录和风控不在范围内（不做绕过检测）。
    - [ ] issue #6（M1 Max 黑屏）：等对方确认；PR #13 合并后请对方再试。
 4. **0.10 设备上的开发工具**（2026-12-19 用户定：原来排在 0.9.13 之后的这一段改成 0.10）：
