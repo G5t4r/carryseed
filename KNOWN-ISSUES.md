@@ -177,8 +177,11 @@ Also known:
   a program that another one ends with a signal leaves none, nor (since 0.10.15, as on a
   phone, whose crash reporter has stopped by then) one that dies while iOS shuts down. Since
   0.10.7 a task's own Mach exception handler (`task_set_exception_ports`) is sent its faults
-  and can let the thread go on, and since 0.10.9 a thread's own handlers too; a program's own
-  signal handler for a fault (`SIGSEGV`, `SIGBUS`) is not called yet. Before 0.9.11 there was no report,
+  and can let the thread go on, and since 0.10.9 a thread's own handlers too. Since 0.10.16 a
+  fault no Mach handler takes becomes a signal (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP`) for the
+  program's own handler, as on a phone (crash-reporting SDKs and some runtimes rely on it); a
+  fault whose signal is blocked or ignored ends the program with a report, where a phone would
+  take the fault again for ever. Before 0.9.11 there was no report,
   and a crash's reason came only from what SpringBoard printed. `tweak install` watches SpringBoard
   only; a tweak that crashes an app is yours to remove. Before 0.9.4, after a tweak that
   crashed SpringBoard was taken out, the device could stay in safe mode (the request to

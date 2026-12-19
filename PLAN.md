@@ -785,7 +785,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 为什么总有新问题：ikernel 里没实现的调用记一笔、回个空答案（代码里这样的地方还有 92 处）。系统 App 早已跑通；OwnGoal 的工具专用内核里平时没人碰的角落，每接一个就踩到一个。今后不等用户撞上再修，主动把缺口扫出来（0.10.14）；几个修复攒成一版再发，不再一项一版。
 
 已知问题（不含"不做"的那些）：
-- 内核兼容：ssh 会话输出完不退出、`scp` 卡过一次；RootHide 上 `carryseed exec sh=` 找 `/var/jb` 的 shell；RootHide 的 `/var/tmp` 没有 sticky 位；CI 的 `loopdgram`；locationd 栈溢出反复崩（0.10.15：只在关机时，不再留报告）；Duo 上 SpringBoard 一次 SIGBUS（ASTC，0.10.15 修了文件末页）；故障信号不交给程序自己的处理函数；`PROC_PIDREGIONPATHINFO` 没实现（0.10.14 补上）；Mach 异常缺主机一级、PROTECTED、非出错类和尸体；崩溃报告无符号；经链接启动的进程路径记链接本身（XNU 记目标）；ApelinWidgets 在 0.10.5 之后没复核（0.10.14 看过，能显示）。
+- 内核兼容：ssh 会话输出完不退出、`scp` 卡过一次；RootHide 上 `carryseed exec sh=` 找 `/var/jb` 的 shell；RootHide 的 `/var/tmp` 没有 sticky 位；CI 的 `loopdgram`；locationd 栈溢出反复崩（0.10.15：只在关机时，不再留报告）；Duo 上 SpringBoard 一次 SIGBUS（ASTC，0.10.15 修了文件末页）；故障信号不交给程序自己的处理函数（0.10.16 修了）；`PROC_PIDREGIONPATHINFO` 没实现（0.10.14 补上）；Mach 异常缺主机一级、PROTECTED、非出错类和尸体；崩溃报告无符号；经链接启动的进程路径记链接本身（XNU 记目标）；ApelinWidgets 在 0.10.5 之后没复核（0.10.14 看过，能显示）。
 - Irisin：`irisin-cli` 找不到 App 目录；装 App 后误报 "Unable to add"；刚装好几秒内打开的 App 从副本运行。
 - 硬件和机型：Duo 展开瞬间黑屏、合上时偶有横着的帧、不能横屏、展开后相机预览黑、原始加速度计和陀螺仪无数据；旋转不转 CoreMotion 的重力；定位弹窗小地图黑、卫星图暗（HEVC）；iPad Air 的包、18 Pro 上的 tweak、M5 Mac 没验证（Fila 0.8.9 在 0.10.14 验过）。
 - Mac 端：剪贴板单向；端口转发无界面、无 UDP、重启不恢复。
@@ -794,11 +794,16 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 顺序：
 - [x] 0.10.13（2026-12-19，build 90）收尾稳定。CI 的 `loopdgram`：`write`/`writev` 走 `net_dgram_write`（4d81ed53 起），那里没有 `net_lo_reconnect`，设备上同样会错（在 CI 上加跟踪找到的），CI 全绿。ssh 命令不退出：`pselect` 丢掉了信号掩码，sshd 屏蔽 SIGCHLD 后在 `pselect` 里等它，子进程成了没人收的僵尸；现在照 `sigsuspend` 的做法等待（`guest_pselect_wait`），`sigpending` 也不再总答空集；`tests/abi/pselect` 与这台 Mac 的 XNU 一致。RootHide 的 `exec sh=`（web panel 把 `/var/jb/` 换成 jbroot）和 `var/tmp` 的 sticky 位。用户加的两项：Irisin 旁边手动装 Sileo 可行（RootHide 上 apt 装 2.5.1，开、手动加源、装 Tumble；它的 `sileo://source/` 链接答 "Invalid URL"）；mtweak.dev 源页面加了 Add to Irisin（`irisin://repository/add?url=…`，Irisin 开着和关着都试过）。另见：新 RootHide 设备的 `apt-get update` 说 RootHide 的 Procursus 源未签名（bootstrap 的 keyring 缺 `664421BE84375685`），上游的事。没试：rootless 上手动装 Sileo。
 - [x] 0.10.14（2026-12-19，build 91）主动排查。RootHide 的 Test 14 上装 OwnGoal 六个工具（Irisin、Fila 0.8.9、iGhostVT、Inspector、Xrash、Apelin），连同 22 个常用 App 都操作一遍，开着 `--log missing` 计数。按次数补上：`thread_info`（basic、identifier、extended，线程名）、`kern.clockrate`、`proc_info` 的打开文件列表、工作目录、`PROC_PIDREGIONPATHINFO`、线程列表和线程信息、`proc_pidfdinfo`（文件和套接字）、`task_info` 的 basic、VM、power、`__disable_threadsignal`、`F_PREALLOCATE`、`F_SINGLE_WRITER`、`FIODTYPE`、`quotactl`（ENOTSUP，同 APFS）、`EVFILT_VNODE`（用 inotify）；sysctl 缓冲区不够时字符串也回 ENOMEM。12 个新 ABI 测试在这台 Mac 的 XNU 上录，设备上一致；唯一列入 deviations 的是 vnodenote 里 ftruncate 加长文件（inotify 当写）。效果：Inspector 的 Threads 和 Open Files 能用了（别的进程的线程名只有 15 个字符，Linux 的限制）。复核：Fila 0.8.9 能浏览；ApelinWidgets 在主屏上显示（Chats）；Wallet 打不开是 Carryseed 不让 agent 碰它（设计如此）。还剩的缺口（下次）：IOKit 显示和 IOSurface 的近似、`MEMORYSTATUS`（-14）、`fcntl 94`、`map_with_linking_np`、`fchmod_extended`、`LISTCOALITIONS`。
-- [x] 0.10.15（2026-12-19，build 92）locationd 栈溢出、SpringBoard 的 ASTC SIGBUS。0.10 到此结束。
+- [x] 0.10.15（2026-12-19，build 92）locationd 栈溢出、SpringBoard 的 ASTC SIGBUS。
    - locationd：只在关机时崩。launchd 关机先停掉 systemstatusd，locationd 收到 SIGTERM 后在清理里由 SystemStatus 的发布端重发状态记录（"Re-sending change record"），同步发送立刻失败、错误处理又重发，直到 8 MiB 栈用完；真机上这时 ReportCrash 已停，不留报告。现在 ikernel 记下 launchd 关机时写的 `kern.willshutdown`（照 XNU 可读回，只有 root 能写），之后不再写崩溃报告；递归本身是固件的，没改。`tests/abi/willshutdown` 与这台 Mac 的 XNU 一致。
    - SpringBoard 的 SIGBUS：iOS 的页是 16 KiB，VM 里 Linux 的页是 4 KiB。映射一个文件，文件结尾所在那一页剩下的部分在 XNU 读到 0，在这里结尾之后整个的 4 KiB 页读了就 SIGBUS（25864 字节的 ASTC 文件，28672 到 32767）。`mmap` 现在给那几页放上零页；`tests/abi/mmapeof`（私有、可写、共享三种）与 XNU 一致。Duo 上那次没能重现，原因按崩溃记录和这个差异判断。
    - 顺带：`--only` 可以重复给（Mac 应用按逗号拆内核参数）。
    - 查到没修的：程序自己为 SIGSEGV/SIGBUS 装的信号处理函数不会被调用（故障只走 Mach 异常端口，否则写崩溃报告）。
+- [x] 0.10.16（2026-12-19，build 93）两项合成一版（照"几个修复攒成一版"）。0.10 到此结束。
+   - 故障信号：没有 Mach 异常处理端口接的故障，照 XNU 变成信号交给程序自己的处理函数（`fault_signal_deliver`）。这台 Mac 上录到的规则：没映射的地址 SIGSEGV（code 2），映射拒绝访问（PROT_NONE、只读、文件末页之后）SIGBUS（code 1），`udf` SIGILL（2），`brk` SIGTRAP（0）。guest 的地址范围整体预留成不可访问，Linux 在空洞里也报 SEGV_ACCERR，所以按 vm 自己的映射记录区分；Mach 异常码和没人接时进程结束的信号也照此改。信号栈帧改用 `copy_out` 写，栈写不了时不再让 ikernel 自己出错。屏蔽或忽略了的故障信号，XNU 会无限重试同一个故障，这里写崩溃报告结束（列入 deviations）。`tests/abi/faultsignal` 与 XNU 一致。
+   - 剩下的缺口（codex 起草，审过并在设备上验证）：`map_with_linking_np` 在 dyld 宣布结束（DYLD_VM_END_MWL）前答 ENOSYS（dyld 自己做修正；答 EINVAL 会让每个进程启动时在 libmalloc 中止），之后答 EINVAL 同 XNU；`EVFILT_MEMORYSTATUS` 照 XNU 接受注册、不会自己触发，kevent 回执保留原来的 flags；`fcntl` 的 `F_GETLKPID`（66）、`F_OFD_GETLKPID`（94）、`F_RECYCLE`（84，EPERM），`F_GETLK` 没有冲突时只改 `l_type`；`fchmod_extended`；`proc_info` 的 `LISTCOALITIONS`。测试 maplink、memorystatus、fcntlpid、fchmodext、listcoalitions。Test 14 上 41 个 ABI 测试都与 XNU 一致，十个 App 走一遍没有故障，日志里不再有这几个缺口。
+- [x] （原定 0.10.16 的内容）故障信号交给程序自己的处理函数（2026-12-19 用户定：放进 0.10 最后的补丁）：Mach 异常没人接时，照 XNU 转成 BSD 信号（SIGSEGV、SIGBUS、SIGILL、SIGTRAP、SIGFPE），程序装了处理函数就调用它，能 `siglongjmp` 回去或改上下文继续；没装或是默认动作才写崩溃报告结束。崩溃收集 SDK（Sentry、Crashlytics）、Mono 一类运行时靠它。对照这台 Mac 的 XNU 写 ABI 测试。
+- [x] （原定 0.10.17，并入 0.10.16）0.10.14 扫描剩下的缺口：`map_with_linking_np`、`EVFILT_MEMORYSTATUS`（-14）、`fcntl` 94（还有 66、84）、`fchmod_extended`、`LISTCOALITIONS`，每个一个 XNU 对照测试。
 - [ ] 0.11 Skydive，走 B（2026-12-19 用户定）：不在 App 里接模型，先让用户自己的 agent（Claude Code、Codex 等，经 MCP 和 `carryseed` skill）用得更好，语音只做一层薄前端。见下面"0.11 Skydive（B）"。
 - [ ] 0.12（候选）Vision Pro（#14），#9 里真正有用的性能项。
 - [ ] 1.0 数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
@@ -853,10 +858,6 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 0.11 Skydive（B）（2026-12-19 用户定；取代原来的"0.11 内置助手"：App 里接模型、填 key、快慢两个模型）：
 
 为什么是 B：0.7、0.8 已经让外部 agent 能操作设备，Carryseed 的用户多是开发者和做 tweak 的，自己有 agent；App 里再接一套模型和 key 是重复的，还要另说一遍画面发给第三方。B 真正新增的只有语音和"更好用"。
-
-先做（同一版里，先于下面各项）：
-- [ ] 故障信号交给程序自己的处理函数：Mach 异常没人接时，照 XNU 转成 BSD 信号（SIGSEGV、SIGBUS、SIGILL、SIGTRAP、SIGFPE），程序装了处理函数就调用它，能 `siglongjmp` 回去或改上下文继续；没装或是默认动作才写崩溃报告结束。崩溃收集 SDK（Sentry、Crashlytics）、Mono 一类运行时靠它。对照这台 Mac 的 XNU 写 ABI 测试（各信号、`sigaltstack`、`SA_SIGINFO` 的地址和代码、处理函数里改 pc 继续）。
-- [ ] 0.10.14 扫描剩下的缺口：`MEMORYSTATUS`（-14）、`fcntl 94`、`map_with_linking_np`、`fchmod_extended`、`LISTCOALITIONS`，每个一个 XNU 对照测试。
 
 外部 agent 更好用（验收用 `tests/agent`：先在 0.10.15 上跑出基线，每项改动后再跑，看成功率和用时）：
 - [ ] 读屏：`carryseed screen` 的文字和坐标更准更快（中文、小字、低对比度、列表滚动后的位置），给出可点元素而不只是文字。

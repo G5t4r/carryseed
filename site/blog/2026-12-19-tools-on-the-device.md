@@ -65,9 +65,13 @@ The last release, 0.10.15, closed two crashes the sweep had left:
 0.11 is about the AI agent you already use, not a new one inside Carryseed. Claude Code, Codex
 and others can already work a device through the `carryseed` command and its MCP server. Next
 they should see the screen more accurately, leave a record of every step, and hear you: hold a
-key, speak, and the Mac's own speech recognition hands your words to your agent. Before that,
-one more kernel gap closes: a program's own handler for a crash signal will be called, as on a
-phone, which crash-reporting SDKs and some runtimes depend on.
+key, speak, and the Mac's own speech recognition hands your words to your agent.
 
-Carryseed 0.10.15 is on the [releases page](https://github.com/everettjf/carryseed/releases/latest),
+**Update (0.10.16).** 0.10 ends one release later than this post first said. In 0.10.16 a
+program's own handler for a crash signal is called, as on a phone: a fault no Mach exception
+handler takes becomes SIGSEGV, SIGBUS, SIGILL or SIGTRAP, chosen by the same rules this Mac's XNU
+follows. Crash-reporting SDKs and some runtimes depend on this. The last calls the sweep had
+found are answered too, each checked against XNU.
+
+Carryseed 0.10.16 is on the [releases page](https://github.com/everettjf/carryseed/releases/latest),
 or `brew upgrade --cask everettjf/tap/carryseed`.
