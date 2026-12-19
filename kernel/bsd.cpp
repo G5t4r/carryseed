@@ -30,6 +30,7 @@
 #include "bsd_lock.h"
 #include "bsd_fd.h"
 #include "commpage.h"
+#include "crashreport.h"
 #include "fileport.h"
 #include "hostlink.h"
 #include "identity.h"
@@ -1926,6 +1927,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return Sys::ok();
     case B_kill: return proc::kill(c, a);
     case B___pthread_kill:
+      // __pthread_kill(thread_port, sig). A thread that sends itself a signal whose default
+      // action ends the process with a core image, and that the guest neither catches, ignores
+      // nor blocks (abort() does so with SIGABRT): the process ends on it, as on XNU, with a
+      // crash report. Anything else is not delivered yet.
+      if (c.th && static_cast<uint32_t>(a[0]) == c.th->thread_port)
+        crashreport::signal_to_self(static_cast<int>(a[1]), c.th->guest_sigmask, c.uc);
       ILOG(kMissing, "%s(%llu, %llu)", bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1]);
       return Sys::ok();
 
@@ -2188,6 +2195,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], str ? gstr(str) : "");
       log_guest_frames(c.x()[29]);
       log_crash_messages();
+      crashreport::write_reason(a[n == B_abort_with_payload ? 0 : 1], a[n == B_abort_with_payload ? 1 : 2],
+                                a[n == B_abort_with_payload ? 5 : 6], str, c.uc);
       proc::on_exit(6);
       _exit(134);
     }

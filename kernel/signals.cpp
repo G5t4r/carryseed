@@ -28,6 +28,7 @@
 #include <linux/futex.h>
 
 #include "commpage.h"
+#include "crashreport.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "isa_compat.h"
@@ -1123,6 +1124,76 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
 
 }  // namespace
 
+// For the crash report of a process that is about to end (crashreport.cpp): the other threads
+// are stopped the way thread_suspend_port stops one, and never resumed. A thread in a system
+// call answers at once with the call's registers; one in guest code stops in kSuspendSignal's
+// handler; one that is on its way into or out of a call is asked again until the time is up,
+// and is left out if it has not stopped by then. Their register blocks are read as memory that
+// may be gone (a thread may end meanwhile).
+uint32_t stop_threads_for_report(ReportThread* out, uint32_t max, int budget_ms, uint64_t* self_id) {
+  static ThreadHost* asked[kMaxLive];  // (one report a process: crashreport.cpp sees to that)
+  const int self_tid = static_cast<int>(gettid());
+  *self_id = g_tls_th && g_tls_th->guest_tid ? g_tls_th->guest_tid : static_cast<uint64_t>(self_tid);
+  const pid_t pid = static_cast<pid_t>(syscall(SYS_getpid));
+  for (int i = 0; i < kMaxLive; ++i) {
+    ThreadHost* th = g_live[i].load(std::memory_order_acquire);
+    asked[i] = nullptr;
+    if (!th || th == g_tls_th || th->host_tid == self_tid) continue;
+    __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+    asked[i] = th;
+  }
+  uint32_t n = 0;
+  for (int waited = 0;; waited += 2) {
+    bool waiting = false;
+    for (int i = 0; i < kMaxLive && n < max; ++i) {
+      ThreadHost* th = asked[i];
+      if (!th) continue;
+      if (g_live[i].load(std::memory_order_acquire) != th) {  // it ended
+        asked[i] = nullptr;
+        continue;
+      }
+      ucontext_t* uc = nullptr;
+      int32_t in = 1;
+      if (load(&th->stopped)) {
+        uc = th->stopped_uc;
+      } else if (__atomic_compare_exchange_n(&th->call_state, &in, 2, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ||
+                 in == 2) {
+        uc = __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
+      } else {
+        if (syscall(SYS_tgkill, pid, th->host_tid, kSuspendSignal) != 0 && errno == ESRCH) asked[i] = nullptr;
+        else waiting = true;
+        continue;
+      }
+      asked[i] = nullptr;
+      // regs[31], sp, pc: 33 words from mcontext_t's regs.
+      uint64_t r[33];
+      if (!uc || !read_guest(reinterpret_cast<uint64_t>(&uc->uc_mcontext.regs[0]), r, sizeof r)) continue;
+      ReportThread& t = out[n++];
+      t.id = th->guest_tid ? th->guest_tid : static_cast<uint64_t>(th->host_tid);
+      t.fp = r[29];
+      t.lr = r[30];
+      t.sp = r[31];
+      t.pc = r[32];
+    }
+    if (!waiting || waited >= budget_ms || n >= max) break;
+    struct timespec ts = {0, 2 * 1000 * 1000};
+    nanosleep(&ts, nullptr);
+  }
+  return n;
+}
+
+bool guest_signal_is_default(int dsig) {
+  if (dsig < 1 || dsig > 31) return false;
+  if (g_guest_actions[dsig].handler != 0) return false;
+  // A signal the process was started ignoring is ignored on the host with no record here.
+  if (is_deliverable_darwin_sig(dsig)) {
+    int lsig = proc::darwin_signal_to_linux(dsig);
+    struct sigaction cur{};
+    if (lsig > 0 && sigaction(lsig, nullptr, &cur) == 0 && cur.sa_handler == SIG_IGN) return false;
+  }
+  return true;
+}
+
 extern "C" ThreadHost* idroid_thread_host_for_enter() {
   // Always prefer host TLS (set in thread_prepare): calling current_thread() from a
   // regular bionic pthread stack could probe its guard page at (sp & ~(256KiB - 1)).
@@ -1266,6 +1337,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
       crash_report(sig, si, uc, "fault");
       break;
   }
+  crashreport::write_fault(sig, si, uc);
   trap::guest_crashed(sig);
 }
 

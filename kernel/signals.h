@@ -111,6 +111,15 @@ int thread_resume_port(uint32_t port);
 // ARM_THREAD_STATE64 (flavor 6, 68 words) or ARM_THREAD_STATE (1, unified: 70 words) into
 // `out` (room for `*count` words); `*count` becomes the words written.
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);
+// Where another thread of the process stands in guest code, for a crash report.
+struct ReportThread {
+  uint64_t id, pc, lr, fp, sp;
+};
+// Only for a process that is about to end: stops its other threads for good (as
+// thread_suspend_port does, waiting no longer than budget_ms in all) and gives the guest
+// registers of those that stopped, at most `max`. Returns how many; *self_id is the calling
+// thread's id, as the others' are given.
+uint32_t stop_threads_for_report(ReportThread* out, uint32_t max, int budget_ms, uint64_t* self_id);
 // Where a system call returns to guest code: stops there while the thread is suspended.
 void stop_if_suspended(ThreadHost* th, ucontext_t* uc);
 
@@ -121,6 +130,8 @@ int guest_sigsuspend(ThreadHost* th, uint32_t dmask);
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr);
 bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out);
 bool guest_signal_is_caught(int dsig);
+// Whether the guest left the signal at its default action (neither caught nor ignored).
+bool guest_signal_is_default(int dsig);
 bool guest_signal_is_counted(int dsig);  // ignored, but a signal knote watches it
 bool guest_signal_has_pending(ThreadHost* th);
 bool guest_sigchld_autoreap();

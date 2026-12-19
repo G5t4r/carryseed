@@ -689,7 +689,7 @@ final class ControlService: @unchecked Sendable {
             let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
             log(op, request, answer)
             return answer
-        case "push", "pull", "exec", "kill", "tweak", "log":
+        case "push", "pull", "exec", "kill", "tweak", "log", "crash":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
             }
@@ -974,6 +974,26 @@ final class ControlService: @unchecked Sendable {
             answer = try ask("log", body)
             if answer["started"] as? Bool == false {
                 answer["note"] = "Nothing kept for this bundle: it has not started since the device did, or is not an app."
+            }
+        case "crash":
+            // iOS's crash reports (/var/mobile/Library/Logs/CrashReporter, where ikernel writes
+            // one when a process dies of a fault or an abort): `list`, or `show` one.
+            let action = request["action"] as? String ?? "list"
+            var body: [String: Any] = [:]
+            if let name = request["name"] as? String, !name.isEmpty { body["name"] = name }
+            switch action {
+            case "list":
+                if let limit = request["limit"] as? Double { body["limit"] = Int(limit) }
+                answer = try ask("crashes", body)
+            case "show":
+                if let report = request["report"] as? String, !report.isEmpty { body["file"] = report }
+                if let frames = request["frames"] as? Double { body["frames"] = Int(frames) }
+                answer = try ask("crash", body)
+                // The short reading alone, unless the whole report is asked for (full=true; the
+                // command's out=FILE saves it).
+                if request["full"] as? Bool != true, answer["summary"] != nil { answer["text"] = nil }
+            default:
+                throw ControlError(message: "`crash` takes list or show.")
             }
         default:  // tweak
             let action = request["action"] as? String ?? (request["file"] != nil ? "install" : "list")

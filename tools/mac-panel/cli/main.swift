@@ -194,6 +194,13 @@ let tools: [[String: Any]] = [
           "match": ["type": "string", "description": "Only lines containing this text."] as [String: Any],
           "previous": ["type": "boolean", "description": "The run before the current one."] as [String: Any]],
          readOnly: true),
+    tool("crash", "Read iOS's crash reports", "The crash reports of a running device: one is written when a process dies of a fault or an abort (a bad pointer in a tweak, an uncaught exception, a failed assertion), into iOS's own /var/mobile/Library/Logs/CrashReporter, where iOS's tools read them too. action=list lists them, the newest first (`name` keeps one process's: its name, or an app's bundle identifier). action=show reads one: the newest (of `name`, if given) or the one `report` names; `summary` holds why it ended, the frames of the thread that crashed as image + offset, and the images loaded that are not the system's (a tweak in the frames is the likely cause); full=true adds the report's own text (JSON, large).",
+         ["action": ["type": "string", "enum": ["list", "show"], "description": "list (default) or show."] as [String: Any],
+          "name": ["type": "string", "description": "A process's name (SpringBoard) or an app's bundle identifier."] as [String: Any],
+          "report": ["type": "string", "description": "For show: a report's file name from list. Leave out for the newest."] as [String: Any],
+          "frames": ["type": "integer", "description": "For show: how many frames of the crashed thread (default 40)."] as [String: Any],
+          "full": ["type": "boolean", "description": "For show: also the whole report."] as [String: Any]],
+         readOnly: true),
     tool("kill", "End an app", "End a running app's processes by its bundle identifier, so that `open` starts it afresh (with a tweak installed since).",
          ["bundle": ["type": "string", "description": "The app's bundle identifier."] as [String: Any]], required: ["bundle"]),
 ]
@@ -410,6 +417,10 @@ func usage() -> Never {
       log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true]
                                                 what SpringBoard (or an app) printed: NSLog,
                                                 stderr, stdout; previous: the run before
+      crash list [name=PROCESS]                 iOS's crash reports, the newest first
+      crash show [name=PROCESS] [report=FILE.ips] [out=FILE]
+                                                one report (the newest): why, and the crashed
+                                                thread's frames; out saves the whole report
       exec [user=mobile] [timeout=SECONDS] -- /path/of/program [ARGUMENT...]
       exec sh="a shell line"                    with the packages' shell
       push file=FILE path=/path/in/ios [owner=mobile] [mode=755]
@@ -442,22 +453,22 @@ if command == "fold" || command == "unfold" {
 }
 var out: String?
 // Values that are text whatever they look like.
-let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match"]
+let textual: Set<String> = ["text", "device", "bundle", "name", "to", "file", "risk", "path", "filter", "sh", "user", "owner", "mode", "cwd", "action", "match", "report"]
 var rest = Array(arguments.dropFirst())
 // `exec ... -- PROGRAM ARGUMENTS`: what follows -- is the program, word for word.
 if let dashes = rest.firstIndex(of: "--") {
     request["argv"] = Array(rest[(dashes + 1)...])
     rest = Array(rest[..<dashes])
 }
-// `tweak install|list|remove|setup`: the first word is what to do.
-if command == "tweak", let action = rest.first, !action.contains("=") {
+// `tweak install|list|remove|setup`, `crash list|show`: the first word is what to do.
+if command == "tweak" || command == "crash", let action = rest.first, !action.contains("=") {
     request["action"] = action
     rest.removeFirst()
 }
 for argument in rest {
     guard let equals = argument.firstIndex(of: "=") else { usage() }
     let key = String(argument[..<equals]), value = String(argument[argument.index(after: equals)...])
-    if key == "out" { out = value; continue }
+    if key == "out" { out = value; if command == "crash" { request["full"] = true }; continue }
     if textual.contains(key) { request[key] = value }
     else if value == "true" || value == "false" { request[key] = value == "true" }
     else if let number = Double(value) { request[key] = number }
@@ -472,6 +483,12 @@ do {
         } else {
             answer["image"] = "(\(image.count * 3 / 4) bytes; out=FILE saves it)"
         }
+    }
+    // `crash show out=FILE`: the report itself goes to the file, as iOS wrote it.
+    if command == "crash", let out, let text = answer["text"] as? String {
+        try Data(text.utf8).write(to: URL(fileURLWithPath: (out as NSString).expandingTildeInPath))
+        answer["text"] = nil
+        answer["out"] = out
     }
     let data = try JSONSerialization.data(withJSONObject: answer, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     print(String(data: data, encoding: .utf8) ?? "")

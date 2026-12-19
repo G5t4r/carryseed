@@ -21,6 +21,7 @@ add_executable(ikernel
   kernel/bundle_id.cpp
   kernel/identity.cpp
   kernel/signals.cpp
+  kernel/crashreport.cpp
   kernel/isa_compat.cpp
   kernel/entry.S
   kernel/trap.cpp

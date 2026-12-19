@@ -1265,6 +1265,7 @@ def tweaks_loaded(names, folder_name="/TweakInject/", proc="/proc"):
 
 LOG_LIMIT = 8 * 1024 * 1024   # a log longer than this is cut to its last LOG_KEEP bytes
 LOG_KEEP = 1024 * 1024
+CRASH_REPORT_LIMIT = 4 * 1024 * 1024  # of one crash report: more is not read
 
 
 def log_folder(root=None):
@@ -1292,6 +1293,115 @@ def read_log(bundle, lines=200, match=None, previous=False, root=None):
     if match:
         kept = [line for line in kept if match in line]
     return {"bundle": bundle, "lines": kept[-lines:], "started": True, "size": size}
+
+
+def crash_folder(root=None):
+    return Path(root or DATA / "root") / "private/var/mobile/Library/Logs/CrashReporter"
+
+
+def _crash_parts(text):
+    """A crash report (.ips) is two JSON values: a header on its first line, then the body."""
+    first, _, rest = text.partition("\n")
+    try:
+        header = json.loads(first)
+    except ValueError:
+        return None, None
+    try:
+        body = json.loads(rest) if rest.strip() else None
+    except ValueError:
+        body = None
+    return (header if isinstance(header, dict) else None), (body if isinstance(body, dict) else None)
+
+
+def list_crashes(root=None, name=None, limit=50):
+    """The crash reports iOS holds (ikernel writes one when a process dies of a fault or an
+    abort, kernel/crashreport.cpp), the newest first: file, process, when, and why."""
+    found = []
+    try:
+        files = [f for f in crash_folder(root).iterdir() if f.suffix == ".ips" and f.is_file()]
+    except OSError:
+        files = []
+    files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+    for file in files:
+        try:
+            with open(file, "rb") as f:
+                text = f.read(CRASH_REPORT_LIMIT).decode("utf-8", "replace")
+        except OSError:
+            continue
+        header, body = _crash_parts(text)
+        header = header or {}
+        process = header.get("name") or header.get("app_name") or file.stem
+        if name and name not in (process, header.get("bundleID")):
+            continue
+        entry = {"file": file.name, "process": process, "time": header.get("timestamp", ""), "size": file.stat().st_size}
+        if header.get("bundleID"):
+            entry["bundle"] = header["bundleID"]
+        exception = (body or {}).get("exception") or {}
+        if exception.get("type"):
+            entry["exception"] = " ".join(x for x in (exception.get("type"), exception.get("signal") and f"({exception['signal']})") if x)
+        found.append(entry)
+        if len(found) >= max(1, min(int(limit), 500)):
+            break
+    return {"reports": found}
+
+
+def _crash_frames(body, thread, limit):
+    images = body.get("usedImages") or []
+    lines = []
+    for n, frame in enumerate((thread.get("frames") or [])[:limit]):
+        index = frame.get("imageIndex", -1)
+        image = images[index] if isinstance(index, int) and 0 <= index < len(images) else {}
+        offset = frame.get("imageOffset", 0)
+        address = (image.get("base") or 0) + offset
+        symbol = frame.get("symbol")
+        where = f"{symbol} + {frame.get('symbolLocation', 0)}" if symbol else f"{image.get('base') or 0:#x} + {offset}"
+        lines.append(f"{n:<3} {image.get('name') or '???':<30} {address:#018x} {where}")
+    return lines
+
+
+def read_crash(file=None, root=None, name=None, frames=40):
+    """One report: the newest (of a process, if `name` is given) or the one `file` names. Its
+    text whole, and a short reading of it: why it ended, the thread that crashed with its
+    frames as image + offset, and the images that are not the system's (tweaks, an app's own)."""
+    folder = crash_folder(root)
+    if file is None:
+        reports = list_crashes(root, name, 1)["reports"]
+        if not reports:
+            raise ValueError("no crash report" + (f" of {name}" if name else ""))
+        file = reports[0]["file"]
+    if not isinstance(file, str) or "/" in file or file.startswith(".") or not file.endswith(".ips"):
+        raise ValueError("a report is named by its file name, as `crash list` gives it")
+    target = folder / file
+    if target.is_symlink() or not target.is_file():
+        raise ValueError("no such crash report")
+    with open(target, "rb") as f:
+        text = f.read(CRASH_REPORT_LIMIT).decode("utf-8", "replace")
+    answer = {"file": file, "text": text}
+    header, body = _crash_parts(text)
+    if not body:
+        return answer
+    summary = []
+    summary.append(f"Process: {body.get('procName') or (header or {}).get('name', '?')} [{body.get('pid', '?')}]  {body.get('procPath', '')}")
+    exception = body.get("exception") or {}
+    summary.append("Exception: " + " ".join(str(x) for x in (exception.get("type", "?"), exception.get("signal") and f"({exception['signal']})", exception.get("subtype")) if x))
+    if exception.get("codes"):
+        summary.append(f"Codes: {exception['codes']}")
+    for library, words in (body.get("asi") or {}).items():
+        for word in words if isinstance(words, list) else [words]:
+            summary.append(f"{library}: {word}")
+    threads = body.get("threads") or []
+    crashed = body.get("faultingThread", 0)
+    if isinstance(crashed, int) and 0 <= crashed < len(threads):
+        thread = threads[crashed]
+        summary.append(f"Thread {crashed} crashed" + (f" ({thread['name']})" if thread.get("name") else thread.get("queue") and f" ({thread['queue']})" or "") + ":")
+        summary += _crash_frames(body, thread, max(1, min(int(frames), 512)))
+    others = [image for image in body.get("usedImages") or []
+              if isinstance(image.get("path"), str) and image["path"] and not image["path"].startswith(("/System/", "/usr/lib/", "/private/preboot/Cryptexes/"))]
+    if others:
+        summary.append("Images that are not the system's:")
+        summary += [f"  {image.get('base', 0):#x} {image.get('path')}" for image in others[:40]]
+    answer["summary"] = summary
+    return answer
 
 
 def trim_logs(root=None, limit=LOG_LIMIT, keep=LOG_KEEP):
@@ -1886,6 +1996,10 @@ def make_handler(bridge: PanelBridge, battery: Battery, location: "Location" = N
                 return install_tweak(data.get("name"), blob("dylib"), blob("plist"))
             if what == "tweaks":
                 return {"tweaks": list_tweaks(), "packages": packages_state()}
+            if what == "crashes":
+                return list_crashes(name=data.get("name"), limit=data.get("limit", 50))
+            if what == "crash":
+                return read_crash(data.get("file"), name=data.get("name"), frames=data.get("frames", 40))
             if what == "log":
                 return read_log(data.get("bundle", SPRINGBOARD), data.get("lines", 200), data.get("match"), bool(data.get("previous")))
             raise ValueError("no such development request")

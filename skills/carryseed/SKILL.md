@@ -146,6 +146,8 @@ carryseed tweak remove name=Tweak                    # a package's tweak: remove
 carryseed log match=Tweak                            # what SpringBoard printed (NSLog, stderr; not os_log alone)
 carryseed log bundle=com.apple.Preferences lines=50  # what an app printed
 carryseed log previous=true                          # the run before: a crash's last words
+carryseed crash list                                 # iOS's crash reports, the newest first (name=SpringBoard: one program's)
+carryseed crash show name=SpringBoard                # the newest: why it ended, the crashed thread's frames, the tweaks loaded
 carryseed exec sh="ls /var/jb/usr/lib/TweakInject"   # a shell line in iOS, as root
 carryseed exec user=mobile -- /var/jb/usr/bin/id     # a program by its full path
 carryseed push file=/path/on/mac path=/var/mobile/x  # a file into iOS

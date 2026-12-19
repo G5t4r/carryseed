@@ -142,8 +142,11 @@ Also known:
 - Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo, an
   iPhone 14 and (since 0.9.3) an iPad mini with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
   with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install
-  packages in Sileo there). There is no debugger and no crash report with symbols yet: a
-  crash's reason comes from what SpringBoard printed. `tweak install` watches SpringBoard
+  packages in Sileo there). There is no debugger. Since 0.9.11 a program that dies of a fault or an abort leaves a crash
+  report in iOS's own folder and format (`carryseed crash show`), written by Carryseed's kernel
+  stand-in and not by iOS's crash reporter: it has no symbol names, thread names or queues, and
+  a program that another one ends with a signal leaves none. Before 0.9.11 there was no report,
+  and a crash's reason came only from what SpringBoard printed. `tweak install` watches SpringBoard
   only; a tweak that crashes an app is yours to remove. Before 0.9.4, after a tweak that
   crashed SpringBoard was taken out, the device could stay in safe mode (the request to
   restart was sent while SpringBoard was still starting), and the next tweak installed was

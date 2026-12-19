@@ -134,6 +134,31 @@ carryseed log previous=true lines=60            # the run before: a crash's last
 The log is of the current run of that program and the one before it, and of the current
 start of the device. A log that grows past 8 MB is cut to its last megabyte.
 
+## Reading a crash report
+
+When a program in iOS dies of a fault or an abort (a bad pointer in a tweak, an uncaught
+exception, a failed assertion), Carryseed writes a crash report where iOS keeps its own:
+`/var/mobile/Library/Logs/CrashReporter/NAME-DATE.ips`, in iOS's format. Tools in iOS that
+read that folder find it there, and so does the command:
+
+```sh
+carryseed crash list                            # the reports, the newest first
+carryseed crash list name=SpringBoard           # one program's (or an app's bundle identifier)
+carryseed crash show                            # the newest: why, and the crashed thread's frames
+carryseed crash show name=SpringBoard out=/tmp/sb.ips   # and the whole report into a file
+```
+
+`crash show` prints why the program ended, the frames of the thread that crashed as image +
+offset, and the images loaded that are not the system's: a tweak among the frames is the
+likely cause. The frames carry no symbol names; a tool that symbolicates `.ips` reports (Xcode
+does, for your own tweak with its dSYM) reads the file `out` saves.
+
+The reports are Carryseed's, not iOS's own: iOS's crash reporter depends on parts of its
+kernel that Carryseed does not have, so the kernel stand-in writes the report itself. They
+hold less than a real one (no thread names or queues, no bundle identifier), and a program
+that another one ends with a signal leaves none. A program that crashes over and over leaves
+at most five reports a minute.
+
 ## With Theos
 
 A [Theos](https://theos.dev/) project needs nothing changed. Build its package for rootless

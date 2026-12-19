@@ -30,6 +30,7 @@
 #include <string_view>
 
 #include "commpage.h"
+#include "crashreport.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "kevent.h"
@@ -1877,6 +1878,8 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
   }
   if (gpid == self().pid && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT &&
       !guest_signal_is_caught(static_cast<int>(a[1])) && !guest_signal_is_counted(static_cast<int>(a[1]))) {
+    // One whose default action ends the process with a core image, left at that: it ends on it.
+    crashreport::signal_to_self(static_cast<int>(a[1]), c.th ? c.th->guest_sigmask : 0, c.uc);
     ILOG(kMissing, "kill(self, %d): guest signal has no handler", static_cast<int>(a[1]));
     return trap::Sys::ok();
   }
