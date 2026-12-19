@@ -56,6 +56,7 @@ It returns once the screen stands still. With `"ok": false`, read `error`: it sa
 ```sh
 carryseed tap text=General            # the center of that text on the screen
 carryseed tap x=362 y=1100 frame=12   # a point; refused if the screen there changed since frame 12
+carryseed tap x=362 y=1100 count=2    # a double tap
 carryseed press x=362 y=800           # touch and hold (duration=SECONDS)
 carryseed swipe x=362 y=1100 x1=362 y1=400    # a finger moved up: the page scrolls down
 carryseed drag x=100 y=300 x1=400 y1=300      # pick up, carry, drop

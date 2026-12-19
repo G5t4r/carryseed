@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.9.7"
+let serverVersion = "0.9.8"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -123,7 +123,7 @@ let tools: [[String: Any]] = [
          ["image": ["type": "boolean", "description": "Include the picture (default true). false: only the text, which is smaller."] as [String: Any],
           "text": ["type": "boolean", "description": "Include the text (default true)."] as [String: Any]],
          readOnly: true),
-    tool("tap", "Tap", "Tap a point of the screen, or a piece of text on it. Answers once the screen stands still, with the new frame number and whether anything changed. To start an app, `open` is surer than tapping its icon.", point),
+    tool("tap", "Tap", "Tap a point of the screen, or a piece of text on it. Answers once the screen stands still, with the new frame number and whether anything changed. To start an app, `open` is surer than tapping its icon.", point.merging(["count": ["type": "integer", "description": "2 for a double tap, 3 for a triple one (default 1)."] as [String: Any]]) { a, _ in a }),
     tool("press", "Touch and hold", "Touch and hold a point (a long press), for context menus and for making Home Screen icons jiggle.",
          point.merging(["duration": ["type": "number", "description": "Seconds, 0.3 to 10 (default 0.8)."] as [String: Any]]) { a, _ in a }),
     tool("swipe", "Swipe", "A finger moved from (x, y) to (x1, y1): scrolls (swipe up to move down a page), turns pages, pulls down sheets. From the very bottom edge upward goes to the Home Screen on devices without a Home button; from the top right corner downward opens Control Center.",
@@ -384,7 +384,7 @@ func usage() -> Never {
       apps
       wait text=TEXT [gone=true] [timeout=SECONDS]
     Acting (needs "Let agents control devices" too):
-      tap x=X y=Y | text=TEXT [index=N] [frame=N]
+      tap x=X y=Y | text=TEXT [index=N] [frame=N] [count=2]     count 2: a double tap
       press x=X y=Y [duration=SECONDS]
       swipe x=X y=Y x1=X y1=Y [duration=SECONDS]
       drag x=X y=Y x1=X y1=Y

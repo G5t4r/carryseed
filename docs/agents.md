@@ -83,7 +83,7 @@ earlier) and without it (2026-07-28).
 | `start`, `stop` | Start a stopped device and wait until iOS is up; shut one down |
 | `install` | Install an .ipa file of this Mac on a running iPhone or iPad |
 | `screen` | A picture of the screen, a frame number, which app is in front, and the text on it with where each piece is |
-| `tap`, `press` | Tap, or touch and hold, a point or a piece of text |
+| `tap`, `press` | Tap (`count=2`: a double tap), or touch and hold, a point or a piece of text |
 | `swipe`, `drag` | Move a finger across the screen; a drag picks something up first |
 | `type` | Types into the field with the cursor: any text, in any language |
 | `key` | Home, lock, volume, and keys such as Return and Delete |

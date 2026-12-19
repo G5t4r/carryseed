@@ -1373,7 +1373,13 @@ final class ControlService: @unchecked Sendable {
             try permit(device, verb + (name.map { quoted($0) } ?? " the screen"), request, label: name)
             show(device, ControlMark(text: (op == "tap" ? "Tap" : "Touch and hold") + quoted(name), from: shown, to: nil))
             watching = link.watch()
-            try tap(p, held: op == "tap" ? 0.07 : min(10, max(0.3, number(request, "duration") ?? 0.8)))
+            // count: a double tap (2) or a triple one, the taps as close as a finger makes them.
+            let count = op == "tap" ? Int(number(request, "count") ?? 1) : 1
+            guard (1...3).contains(count) else { throw ControlError(message: "`tap` takes count 1, 2 (a double tap) or 3.") }
+            for i in 0..<count {
+                if i > 0 { Thread.sleep(forTimeInterval: 0.09) }
+                try tap(p, held: op == "tap" ? 0.07 : min(10, max(0.3, number(request, "duration") ?? 0.8)))
+            }
         case "swipe", "drag":
             let (shown, from) = try target()
             guard let x1 = number(request, "x1"), let y1 = number(request, "y1") else {
