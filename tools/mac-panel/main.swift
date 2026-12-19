@@ -5103,8 +5103,28 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     }
 }
 
+/// An app opened from the Finder may hold 256 files, and a device's VM (krun-vm, which takes
+/// the app's limit) holds a socket for each iOS process that draws with the GPU and a pipe pair
+/// beside them: about 260 on an iPhone Duo at its Home Screen. At the limit the next process
+/// got no link to the GPU ("no host there") and the device stopped while starting, or lived on
+/// with processes that could not draw. From a shell, whose limit is high, it never showed.
+private func raiseFileLimit() {
+    var limit = rlimit()
+    guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return }
+    var most: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    // (macOS refuses a soft limit over kern.maxfilesperproc, also where the hard one is unlimited.)
+    guard sysctlbyname("kern.maxfilesperproc", &most, &size, nil, 0) == 0, most > 0 else { return }
+    let wanted = min(limit.rlim_max, rlim_t(min(most, 65536)))
+    if wanted > limit.rlim_cur {
+        limit.rlim_cur = wanted
+        setrlimit(RLIMIT_NOFILE, &limit)
+    }
+}
+
 @MainActor
 private func runApplication() {
+    raiseFileLimit()
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let delegate = AppDelegate()

@@ -163,6 +163,10 @@
 
 - **地图小组件黑屏**：MapKit 的截图服务用 GPU 把地图画进 IOSurface 再交给请求方，请求方不加锁直接读；这里 GPU 在主机侧画，只在加锁时把像素同步回来，于是读到全零。现在别的进程查找（lookup）一块 GPU 在用的 surface 时就同步一次（`kernel/iosurface.cpp`）。用两个小程序定位：`MKMapSnapshotter` 走服务是全黑、进程内画正常；一个进程用 Metal 画 IOSurface、另一个进程不加锁读是全零。
 
+## 0.9.6 做完的（2026-12-18）
+
+- **从访达打开的应用里设备启动即停**：访达启动的进程软上限是 256 个文件，krun-vm 继承它；每个用 GPU 画图的 iOS 进程在 krun-vm 里占一个套接字加一对管道，Duo 主屏幕时约 260 个。到上限后新进程连不上 GPU 主机（"no host there"），设备启动中停止。应用启动时把上限提到硬上限（至多 65536）。测试一直从终端启动（上限很高）所以没暴露；用 `ulimit -S -n 256` 复现和验证。
+
 ## 风险
 
 - **18 Pro、Duo 上 ElleKit 能否工作**没验证过。缓存被改写过（函数开头的 `pacibsp` 可能是 NOP），ElleKit 跨 128 MB 的 hook 靠 `brk` 加 Mach 异常端口，而我们现在不投递异常。iPhone 14 上 0.4 验收时是好的；新机型可能需要给 ikernel 补 `EXC_BREAKPOINT` 投递，或限定只用近跳转。0.9.4 才碰，结果可能是"0.9 只支持 iPhone 14"。
