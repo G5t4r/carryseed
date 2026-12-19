@@ -741,7 +741,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 3. **社区的 PR 和 issue**：
    - [ ] PR #13（gpu-host：macOS 上 CAMetalLayer 画面冻结，卡顿回退）：审，可以就合并；可能和 issue #6 有关。
    - [ ] PR #12（设备列表右键菜单）：审，可以就合并。
-   - [ ] PR #14（Apple Vision Pro）：审，可以就合并。
+   - [ ] PR #14（Apple Vision Pro）：审，可以就合并。2026-12-19：作者按评审把通用部分拆成 #15–#19（每次启动的 bootsessionuuid、IOSurfaceSharedEvent、IOSurface 的 values 字典、面板链路跨进程、跨进程共享纹理），互相有两处冲突，合在一起经 #20 进了 main（作者的提交原样保留；先在 Test Duo 和 Test 14 上启动、Safari 载网页、地图、相机、微信、respring、折叠都试过；iPad、手表、GPU 测试、帧率没试；还没进任何发布版）。#14 本身（只剩 vision 开关后面的部分）没合：在这台 M6 上固件能下载、launchd 能起，但 backboardd 每十秒 abort 一次（FusedDepth "Failed creating archive"，gpu-host 拒绝两条 …ProgrammableBlending 管线），窗口没有画面；手机不受影响。已在 PR 上回复，等作者。
    - [ ] PR #9（性能优化的大 PR，等对方拆分）：不再只等。自己评估里面哪些确实有用，逐项自己做，每项单独验证、单独发版；用到对方代码的地方在提交里写明来源并保留署名。原则不变：必须真正有用，不为了合并而合并。
    - [ ] issue #1（微信启动即崩溃，`brk` 在同一个地址）：已回复近期会尝试。先查这个 `brk` 是缺了哪个内核行为；微信的风控很严，能启动不等于能登录，登录和风控不在范围内（不做绕过检测）。
    - [ ] issue #6（M1 Max 黑屏）：等对方确认；PR #13 合并后请对方再试。
