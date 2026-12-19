@@ -114,8 +114,22 @@ Also known:
   over the outer one. Fixed in 0.8.2 by telling iOS the phone is closed, and since 0.8.5 by
   the hinge itself.
 - An iPad is an iPad mini (6th generation, since 0.6.7) or an iPad Air 11-inch (M4, since 0.6.11),
-  Wi-Fi only. They take Sileo, its packages and tweaks since 0.9.3 (tried on the iPad mini; not
+  Wi-Fi only. They take packages and tweaks since 0.9.3 (tried on the iPad mini; not
   yet on the iPad Air).
+- Packages (since 0.4, [guide](docs/packages.md)): since 0.10.0 a first setup installs Irisin as the
+  package manager; a device set up before keeps Sileo. Since 0.10.0 too, on every device with
+  packages: their LaunchDaemons are loaded at each start of iOS (not jobs marked Disabled, nor
+  the bootstrap's `shshd`), their `launchctl` is the real one except for restarts (before, it did
+  nothing), and their apps run in place from the packages' `Applications`. `irisin-cli`, Irisin's
+  command, does not find the app's catalogue: apps from packages have a data container of their
+  own here, and the command looks in `/var/mobile/Documents`; use the app, or `apt` and `dpkg`
+  through `carryseed exec`. A package's app opened within a few seconds of being installed still
+  runs from a copy, and Irisin in that state says "You can browse, but not install": close it and
+  open it again. After it installs an app, Irisin warns that it was "Unable to add" the app to
+  the Home Screen and that the Home Screen "was not updated"; the app is there all the same
+  (Carryseed's installer registered it first). Irisin updating itself was not tried. Of the other
+  OwnGoal apps, Xrash, Fila and Inspector were tried (they install and open, rootless and
+  RootHide); iGhostVT installs and opens but stays at "Connecting…".
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such
   text could not be typed), and on Apple Watch only plain English text can be typed. Carryseed
@@ -142,7 +156,7 @@ Also known:
 - Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo, an
   iPhone 14 and (since 0.9.3) an iPad mini with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
   with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install
-  packages in Sileo there). There is no debugger. Since 0.9.11 a program that dies of a fault or an abort leaves a crash
+  packages in the package manager there). There is no debugger. Since 0.9.11 a program that dies of a fault or an abort leaves a crash
   report in iOS's own folder and format (`carryseed crash show`), written by Carryseed's kernel
   stand-in and not by iOS's crash reporter: it has no symbol names, thread names or queues, and
   a program that another one ends with a signal leaves none. Before 0.9.11 there was no report,
@@ -199,7 +213,7 @@ Also known:
   "illegal instruction" in the device's log. On an M5 the system's cryptography library is
   slower than on an M6: it checks its own code, so its instructions are done one at a time. Their cameras work since 0.8.6 (this generation's iOS has
   Apple's capture plug-in inside its shared cache, which was loaded in place of Carryseed's;
-  one set up before gets the camera the next time it starts). They have no Sileo: Sileo opens on the iPhone
+  one set up before gets the camera the next time it starts). They have no packages: Sileo opened on the iPhone
   18 Pro, but loading a tweak there is not verified. On these models the search service crashes
   repeatedly during the first start (not on later ones), which does not get in the way.
 - Since 0.8.12 New Device has a Location for the device's disk, and since 0.8.13 **Move…**

@@ -2588,7 +2588,7 @@ private final class Settings: NSObject {
         packagesKind.autoenablesItems = false
         packagesKind.target = self
         packagesKind.action = #selector(changeKind)
-        packagesKind.toolTip = "Sileo and its packages: rootless's in /var/jb, or RootHide's in a hidden folder with tweaks only in the apps you choose"
+        packagesKind.toolTip = "A package manager and its packages: rootless's in /var/jb, or RootHide's in a hidden folder with tweaks only in the apps you choose"
         tweaks.target = self
         tweaks.action = #selector(changeTweaks)
         tweaks.toolTip = "Load the installed tweaks into SpringBoard and apps"
@@ -2598,7 +2598,7 @@ private final class Settings: NSObject {
         restartForPackages.action = #selector(restartPackages)
         removePackages.target = self
         removePackages.action = #selector(changeRemoval)
-        removePackages.toolTip = "Delete the installed packages: every package, tweak and Sileo, and the apps they brought"
+        removePackages.toolTip = "Delete the installed packages: every package and tweak, the package manager, and the apps they brought"
         let notes = [
             "Tweaks are other people's code. If SpringBoard keeps crashing with them, iOS starts without them until the next restart.",
             "Rootless and RootHide cannot share one iOS: to change, choose Off and remove the packages first. Turning packages off keeps them. Changes apply when iOS restarts.",
@@ -2780,9 +2780,9 @@ private final class Settings: NSObject {
         chooseApps.isEnabled = vm.webPanelURL != nil
         chooseApps.toolTip = chooseApps.isEnabled ? "The apps tweaks go into" : "Start iOS to choose the apps"
         packagesNote.stringValue = [
-            "Sileo installs packages from Procursus and other repositories. The first start with packages on downloads a bootstrap and Sileo (about 24 MB) from their projects.",
-            "Rootless: Sileo and the Procursus packages in /var/jb, with tweaks, if on, in SpringBoard and every app.",
-            "RootHide: Sileo and RootHide's packages in a hidden folder with a random name, with tweaks only in the apps you choose; the others run as if no packages were there.",
+            "Irisin, a package manager, installs packages from repositories you add. The first start with packages on downloads a bootstrap and Irisin (about 26 MB) from their projects. A device set up before 0.10 keeps Sileo.",
+            "Rootless: Irisin and the Procursus packages in /var/jb, with tweaks, if on, in SpringBoard and every app.",
+            "RootHide: Irisin and RootHide's packages in a hidden folder with a random name, with tweaks only in the apps you choose; the others run as if no packages were there.",
         ][kind]
         restartForPackages.isHidden = true
         let removing = kind == 0 && defaults.bool(forKey: GuestVM.removeKey)
@@ -2820,7 +2820,7 @@ private final class Settings: NSObject {
             }
             if let error = state.error {
                 packagesStatus.textColor = .systemRed
-                packagesStatus.stringValue = "Sileo could not be set up: \(error)"
+                packagesStatus.stringValue = "The packages could not be set up: \(error)"
             } else if state.safeMode != nil {
                 packagesStatus.textColor = .systemOrange
                 packagesStatus.stringValue = "Safe mode: SpringBoard is running without tweaks."
@@ -2830,7 +2830,7 @@ private final class Settings: NSObject {
             } else if state.roothide == true {
                 packagesStatus.stringValue = "RootHide is on; tweaks go into the apps you choose."
             } else if state.sileo {
-                packagesStatus.stringValue = state.tweaks ? "Sileo is on, with tweaks." : "Sileo is on."
+                packagesStatus.stringValue = state.tweaks ? "Packages are on, with tweaks." : "Packages are on."
             }
         }
     }
@@ -2842,9 +2842,9 @@ private final class Settings: NSObject {
             let alert = NSAlert()
             alert.messageText = kind == 1 ? "Turn on rootless packages?" : "Turn on RootHide packages?"
             alert.informativeText = (kind == 1
-                ? "The next start of iOS downloads the Procursus bootstrap and Sileo from their projects and installs them in /var/jb."
-                : "The next start of iOS downloads RootHide's Procursus bootstrap and Sileo from RootHide's project and installs them in a hidden folder. Tweaks go only into the apps you choose here.")
-                + " Packages from Sileo's repositories are not Carryseed's and run with the rights their installers give them.\n\nTo change to the other kind later, the packages have to be removed first."
+                ? "The next start of iOS downloads the Procursus bootstrap and Irisin from their projects and installs them in /var/jb."
+                : "The next start of iOS downloads RootHide's Procursus bootstrap and Irisin from their projects and installs them in a hidden folder. Tweaks go only into the apps you choose here.")
+                + " Packages from the repositories you add are not Carryseed's and run with the rights their installers give them.\n\nTo change to the other kind later, the packages have to be removed first."
             alert.addButton(withTitle: "Turn On")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { packagesKind.selectItem(at: chosenKind); return }
@@ -2937,7 +2937,7 @@ private final class Settings: NSObject {
             alert.alertStyle = .warning
             let roothide = defaults.string(forKey: GuestVM.installedKey) == "roothide"
             alert.messageText = roothide ? "Remove the RootHide packages?" : "Remove the packages?"
-            alert.informativeText = "The next start of iOS deletes " + (roothide ? "RootHide's folder" : "/var/jb") + ": every package and tweak, Sileo and its sources, and the downloaded bootstrap. The apps they brought (Sileo, a terminal) leave the Home Screen with their data.\n\nYour own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's preferences stay too; without the tweaks they do nothing.\n\nThis cannot be undone. Turning packages on again, of either kind, starts from a fresh download."
+            alert.informativeText = "The next start of iOS deletes " + (roothide ? "RootHide's folder" : "/var/jb") + ": every package and tweak, the package manager and its sources, and the downloaded bootstrap. The apps they brought (the package manager, a terminal) leave the Home Screen with their data.\n\nYour own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's preferences stay too; without the tweaks they do nothing.\n\nThis cannot be undone. Turning packages on again, of either kind, starts from a fresh download."
             alert.addButton(withTitle: "Remove")
             alert.addButton(withTitle: "Cancel")
             alert.buttons[0].hasDestructiveAction = true
@@ -3665,7 +3665,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         if let culprit {
             text += fields["exact"] == "1" ? " The crash was in \(culprit)." : " The likeliest cause is \(culprit)."
         }
-        text += " Remove or update the tweak in Sileo, then restart iOS to load tweaks again."
+        text += " Remove or update the tweak in the package manager, then restart iOS to load tweaks again."
         alert.informativeText = text
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Restart iOS")

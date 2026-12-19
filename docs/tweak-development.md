@@ -171,7 +171,8 @@ carryseed tweak install file=packages/com.example.mytweak_0.0.1_iphoneos-arm64.d
 
 Carryseed installs it with `dpkg`, restarts what its tweaks go into, and waits for SpringBoard
 as above; a package that crashes SpringBoard is removed again. Remove one yourself as any
-package: `carryseed exec sh="dpkg -r com.example.mytweak"`, or in Sileo.
+package: `carryseed exec sh="dpkg -r com.example.mytweak"`, or in the package manager (Irisin, or Sileo on a
+device set up before 0.10).
 
 ## The commands
 
@@ -209,7 +210,7 @@ of it on the device's window and can stop it there.
 
 [Modern Tweaks](https://mtweak.dev/) is where this goes next: short notes on how tweaks are
 made for current iOS, a package source built in the open (add `https://mtweak.dev/repo/` in
-Sileo), and a directory of open-source tweaks. Its first tweak,
+Irisin or Sileo), and a directory of open-source tweaks. Its first tweak,
 [Tumble](https://mtweak.dev/tweaks/tumble/), grew out of Crease and was made with the commands
 on this page: five effects that move the Home Screen's icons with the device's tilt
 (`carryseed tilt`) and, on an iPhone Duo, with the hinge. Carryseed is where a tweak is
@@ -225,7 +226,7 @@ Carryseed devices and for jailbroken iPhones and iPads.
 - A hook placed farther than 128 MB from its target relies on an exception ElleKit catches;
   hooks of system functions and Objective-C methods, the usual ones, do not.
 - RootHide: `tweak setup` and loose tweaks are for rootless. With RootHide, install packages
-  in Sileo.
+  in the package manager.
 - Apple Watch has no packages and no development commands.
 - On a device you develop on, SpringBoard's and apps' stderr and stdout go to files in the
   device instead of nowhere. Turn **Develop on this device** off for a device you do not

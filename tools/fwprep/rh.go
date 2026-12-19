@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// fwprep jb -roothide: the roothide packages (Sileo and roothide's Procursus bootstrap) in a
+// fwprep jb -roothide: the roothide packages (a package manager and roothide's Procursus bootstrap) in a
 // jbroot, the way roothide's Bootstrap app (MIT) lays one out, without its basebin and
 // bootstrapd: ikernel injects tweaks itself, into the apps the user picks.
 //
@@ -29,17 +29,24 @@ import (
 )
 
 // roothide's Bootstrap at a fixed commit: its Procursus bootstrap for CoreFoundation 1900 (iOS
-// 27 has none of its own; 0.4's rootless bootstrap is the 1900 one too) and its Sileo.
+// 27 has none of its own; 0.4's rootless bootstrap is the 1900 one too).
 const rhBootstrapCommit = "053072440b88c9533c43df8cdcceb693d7a78ba4"
 
 var rhInputs = []struct{ name, url, sha256 string }{
 	{"roothide-bootstrap-1900.tar.zst",
 		"https://raw.githubusercontent.com/roothide/Bootstrap/" + rhBootstrapCommit + "/strapfiles/bootstrap-1900.tar.zst",
 		"420f72d1a62c9f884733cdefc596728469482a48858ec7ceca4d3ab2d3cba56c"},
-	{"roothide-sileo.deb",
-		"https://raw.githubusercontent.com/roothide/Bootstrap/" + rhBootstrapCommit + "/sileo.deb",
-		"e85ab12f8d98da9a5350293647266b898282b0d766df2397526ab253d84eede3"},
+	// Since 0.10 the package manager is Irisin's roothide build (jbInputs says more); before,
+	// it was Bootstrap's sileo.deb.
+	{"wiki.qaq.irisin_5.1.11_iphoneos-arm64e.deb",
+		"https://github.com/Lakr233/Irisin/releases/download/v5.1.11/wiki.qaq.irisin_5.1.11_iphoneos-arm64e.deb",
+		"fc2ab90a57c713dae973bad016fd172b03c3637b37f3f70c309aefad24451740"},
 }
+
+// roothide's Procursus's launchctl, for what jbLaunchctlInput is for in the rootless layout.
+var rhLaunchctlInput = jbInput{"roothide-launchctl_1.2.0_iphoneos-arm64e.deb",
+	"https://roothide.github.io/procursus/pool/main/iphoneos-arm64e/1900/launchctl/launchctl_1:1.2.0_iphoneos-arm64e.deb",
+	"099b801916097498801d5d1981f07d4edbfa8b04273f9f196c19ed202e82d541"}
 
 // The default sources: roothide's Procursus and its own repository, and the two 0.4 has.
 const rhProcursusSources = "Types: deb\nURIs: https://roothide.github.io/procursus\nSuites: iphoneos-arm64e/1900\nComponents: main\n"
@@ -143,7 +150,12 @@ func rhInstallOrRefresh(root, cache string, download bool) error {
 	}
 	if rhInstalled(root) {
 		name := rhFind(root)
-		return rhRefresh(root, filepath.Join(rhBundleDir(root), name), filepath.Join(rhSharedDir(root), name), name)
+		jb := filepath.Join(rhBundleDir(root), name)
+		if err := rhRefresh(root, jb, filepath.Join(rhSharedDir(root), name), name); err != nil {
+			return err
+		}
+		jbLaunchctl(jb, cache, rhLaunchctlInput, download)
+		return nil
 	}
 	fmt.Println("step packages")
 	files := make([]string, len(rhInputs))
@@ -174,6 +186,7 @@ func rhInstallOrRefresh(root, cache string, download bool) error {
 	if err := rhRefresh(root, jb, sec, name); err != nil {
 		return err
 	}
+	jbLaunchctl(jb, cache, rhLaunchctlInput, download)
 	return os.Remove(rhPending(root))
 }
 
@@ -181,8 +194,8 @@ func rhInstallOrRefresh(root, cache string, download bool) error {
 func rhRel(name string) string { return strings.TrimLeft(path.Clean("/"+name), "/") }
 
 // rhUnpack lays the jbroot out as Bootstrap's InstallBootstrap does: the bootstrap, var moved
-// to the second directory (Bootstrap's reason: apps may write there), then Sileo.
-func rhUnpack(jb, sec, name, bootstrap, sileoDeb string) error {
+// to the second directory (Bootstrap's reason: apps may write there), then the package manager.
+func rhUnpack(jb, sec, name, bootstrap, managerDeb string) error {
 	for _, d := range []string{jb, sec} {
 		if err := os.RemoveAll(d); err != nil {
 			return err
@@ -242,12 +255,12 @@ func rhUnpack(jb, sec, name, bootstrap, sileoDeb string) error {
 		return err
 	}
 
-	list, err := jbInstallDeb(jb, sileoDeb, rhRel, "/")
+	list, err := jbInstallDeb(jb, managerDeb, rhRel, "/")
 	if err != nil {
 		return err
 	}
-	if !isDir(filepath.Join(jb, "Applications/Sileo.app")) {
-		return errors.New("jb: Sileo.app is missing after unpacking")
+	if !jbHasApp(jb) {
+		return errors.New("jb: the package manager's app is missing after unpacking")
 	}
 	if err := rhLinkMachO(jb, list); err != nil {
 		return err
@@ -318,10 +331,17 @@ func isMachO(p string) bool {
 
 // The uicache stand-in: it wakes idroid-installd, which registers the jbroot's apps. roothide's
 // shell sees the jbroot as /, so iOS's own files are under /rootfs.
+// It waits until the installer has (idroid-installd.m says why).
 const rhUicache = "#!/bin/sh\n" +
-	"if [ -p /rootfs/private/var/mobile/Media/iDroidInbox/.wake ]; then\n" +
-	"  printf '1' > /rootfs/private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n" +
-	"fi\nexit 0\n"
+	"d=/rootfs/private/var/mobile/Media/iDroidInbox\n" +
+	"[ -p $d/.wake ] || exit 0\n" +
+	"r=$d/.uicache-$$\n" +
+	": > $r 2>/dev/null || r=\n" +
+	"printf '1' > $d/.wake 2>/dev/null || true\n" +
+	"n=0\n" +
+	"while [ -n \"$r\" ] && [ -e $r ] && [ $n -lt 600 ]; do /usr/bin/sleep 0.2; n=$((n+1)); done\n" +
+	"[ -z \"$r\" ] || /usr/bin/rm -f $r\n" +
+	"exit 0\n"
 
 // rhRefresh is what every boot with roothide on does, as jbRefresh is for rootless: apt's and
 // dpkg's directories, the virtual packages, and the helpers Sileo runs, which become

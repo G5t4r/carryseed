@@ -2,6 +2,16 @@
 // Synchronizes rootless /private/var/jb/Applications/*.app bundles into containermanagerd
 // bundle containers and LaunchServices, with atomic staging, code-signing verification, and
 // rollback on registration failure. Included by idroid-installd.m and tests/guest/installtxn.m.
+//
+// In place (what idroid-installd asks for): once registered, a package's app runs from the
+// packages' own Applications, as it does on a device, and not from the copy. A package's root
+// daemon may name its clients by that path (Irisin's irisind admits only executables inside
+// the packages' root, and turns a copy in a bundle container away). This firmware's
+// LaunchServices registers only what a rebuild finds in the bundle containers, and a rebuild
+// skips a link there. So the copy is what gets registered, and between rebuilds it waits in
+// the container's .jb-inplace while a link to the package's app stands in its place
+// (jbLinkApps, a few seconds after a rebuild); before anything rebuilds, the copies go back
+// (jbMaterializeApps).
 #ifndef IDROID_JB_SYNC_H
 #define IDROID_JB_SYNC_H
 
@@ -65,6 +75,14 @@ static inline BOOL installPkgClientBinaryAt(NSString* dstPath, NSString* clientS
     return NO;
   }
   return YES;
+}
+
+// A container's link to an app in the packages' Applications (target nil: to anywhere).
+static inline BOOL jbLinkTo(NSString* path, NSString* target) {
+  struct stat st;
+  if (lstat(path.fileSystemRepresentation, &st) != 0 || !S_ISLNK(st.st_mode)) return NO;
+  NSString* to = [NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:path error:nil];
+  return target ? [to isEqualToString:target] : to.length > 0;
 }
 
 static inline void extractTrackedJBEntry(id raw, NSString* jbAppsDir, NSString** outContainer,
@@ -177,6 +195,59 @@ static inline BOOL saveJBOwners(NSString* path, NSDictionary* records) {
   return [out writeToFile:path atomically:YES];
 }
 
+// The tracked apps' containers go back to holding their copies, for a rebuild or for the
+// transaction below, which both know only directories. A link whose copy is gone is removed:
+// the next synchronization stages the app again.
+static inline void jbMaterializeApps(NSString* trackingPlistPath) {
+  NSDictionary* tracked = installDictionary(trackingPlistPath);
+  if (![tracked isKindOfClass:NSDictionary.class]) return;
+  for (NSString* ident in tracked) {
+    NSString *container = nil, *source = nil, *app = nil;
+    extractTrackedJBEntry(tracked[ident], nil, &container, &source, &app);
+    if (!container.length || !appName(app)) continue;
+    NSString* live = [container stringByAppendingPathComponent:app];
+    NSString* keep = [container stringByAppendingPathComponent:@".jb-inplace"];
+    NSString* copy = [keep stringByAppendingPathComponent:app];
+    if (jbLinkTo(live, nil)) unlink(live.fileSystemRepresentation);
+    if (absent(live) && realDirectory(copy)) (void)moveAside(copy, live);
+    if (realDirectory(keep) && rmdir(keep.fileSystemRepresentation) != 0 && realDirectory(live))
+      [NSFileManager.defaultManager removeItemAtPath:keep error:nil];  // a stale second copy
+  }
+}
+
+// The tracked apps whose packages are there run in place from now on: each copy steps aside
+// into .jb-inplace and a link to the package's app takes its name. LaunchServices keeps the
+// registration it made of the copy, and what it starts through the link is the package's.
+// Only the apps in `ready` (nil: all of them) are linked: the Home Screen has to have taken
+// an app in from its copy first, or it does not show or open it until it restarts. Returns
+// how many apps still wait for that.
+static inline NSUInteger jbLinkApps(NSString* trackingPlistPath, NSSet<NSString*>* ready) {
+  NSDictionary* tracked = installDictionary(trackingPlistPath);
+  if (![tracked isKindOfClass:NSDictionary.class]) return 0;
+  NSUInteger waiting = 0;
+  for (NSString* ident in tracked) {
+    NSString *container = nil, *source = nil, *app = nil;
+    extractTrackedJBEntry(tracked[ident], nil, &container, &source, &app);
+    if (!container.length || !appName(app) || !source.length || !realDirectory(source)) continue;
+    NSString* live = [container stringByAppendingPathComponent:app];
+    NSString* keep = [container stringByAppendingPathComponent:@".jb-inplace"];
+    NSString* copy = [keep stringByAppendingPathComponent:app];
+    if (!realDirectory(live) || !absent(copy)) continue;
+    if (ready && ![ready containsObject:ident]) {
+      waiting++;
+      continue;
+    }
+    if (mkdir(keep.fileSystemRepresentation, 0755) != 0 && !realDirectory(keep)) continue;
+    if (!moveAside(live, copy)) continue;
+    if (symlink(source.fileSystemRepresentation, live.fileSystemRepresentation) != 0) {
+      NSLog(@"JB app %@: cannot link to %@ (%s); it runs from its copy", ident, source, strerror(errno));
+      (void)moveAside(copy, live);
+      (void)rmdir(keep.fileSystemRepresentation);
+    }
+  }
+  return waiting;
+}
+
 // roothide: a copy of an app from the jbroot keeps finding it. Its ".jbroot" links lead back
 // up to the jbroot by relative paths that end elsewhere once copied, so each becomes the
 // jbroot's own path (libroothide finds the jbroot from where its libraries really are).
@@ -201,6 +272,43 @@ static inline void syncJailbreakAppsIn(NSString* jbAppsDir, NSString* trackingPl
                                        NSString* pkgClientSrcPath, JBContainerLookup lookupContainer,
                                        JBSignBinary signFn, RegisterBundle rebuild,
                                        JBIsInstalled isInstalled, NSString* jbroot);
+
+// The same, for apps that run in place (see the top of this file). rebuild must be the bare
+// rebuild: the copies are all in their containers while this runs, and still are when it
+// returns. The caller links them (jbLinkApps) a little later: SpringBoard takes a moment to
+// take in an app a rebuild has just registered, and one whose copy has already become a link
+// by then gets no icon until SpringBoard starts again.
+static inline void syncJailbreakAppsInPlace(NSString* jbAppsDir, NSString* trackingPlistPath,
+                                            NSString* pkgClientSrcPath, JBContainerLookup lookupContainer,
+                                            JBSignBinary signFn, RegisterBundle rebuild,
+                                            JBIsInstalled isInstalled, NSString* jbroot) {
+  jbMaterializeApps(trackingPlistPath);
+  syncJailbreakAppsIn(jbAppsDir, trackingPlistPath, pkgClientSrcPath, lookupContainer, signFn, rebuild,
+                      isInstalled, jbroot);
+  // What runs is now the package's own files: sign there what the copy's signing found
+  // unsigned. (A signed file is left as it is, so the records' digests of the sources hold
+  // from the second pass on; the first re-stages the app once.)
+  NSFileManager* fm = NSFileManager.defaultManager;
+  NSDictionary* tracked = installDictionary(trackingPlistPath);
+  if (signFn && [tracked isKindOfClass:NSDictionary.class]) {
+    for (NSString* ident in tracked) {
+      NSString *container = nil, *source = nil, *app = nil;
+      extractTrackedJBEntry(tracked[ident], jbAppsDir, &container, &source, &app);
+      NSDictionary* info = source.length ? installDictionary([source stringByAppendingPathComponent:@"Info.plist"]) : nil;
+      if (![info isKindOfClass:NSDictionary.class] || !realDirectory(source)) continue;
+      NSMutableDictionary<NSString*, id>* cache = [NSMutableDictionary dictionary];
+      cache[source] = info;
+      for (NSString* rel in [[fm enumeratorAtPath:source] allObjects]) {
+        @autoreleasepool {
+          NSString* full = [source stringByAppendingPathComponent:rel];
+          struct stat st;
+          if (lstat(full.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+          if (signFn(full, cache) == ADHOC_SIGN_ERROR) NSLog(@"JB app %@: cannot sign %@ in place", ident, rel);
+        }
+      }
+    }
+  }
+}
 
 static inline void syncJailbreakApps(NSString* jbAppsDir, NSString* trackingPlistPath,
                                      NSString* pkgClientSrcPath, JBContainerLookup lookupContainer,

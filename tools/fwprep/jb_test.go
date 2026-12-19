@@ -168,7 +168,7 @@ func TestJBInstallAndRefresh(t *testing.T) {
 			t.Fatalf("%s is %q, not the client", p, got)
 		}
 	}
-	if !strings.Contains(read(t, filepath.Join(jb, "usr/bin/uicache")), "iDroidInbox/.wake") {
+	if !strings.Contains(read(t, filepath.Join(jb, "usr/bin/uicache")), "> $d/.wake") {
 		t.Fatal("uicache stand-in missing")
 	}
 	if !strings.Contains(read(t, filepath.Join(jb, "etc/zshenv")), "/var/jb/usr/bin:/var/jb/bin") {
@@ -355,5 +355,46 @@ func TestJBRemoveKeepsOtherShell(t *testing.T) {
 	}
 	if target, err := os.Readlink(filepath.Join(root, "bin/sh")); err != nil || target != "/usr/bin/other-sh" {
 		t.Errorf("/bin/sh changed: %q %v", target, err)
+	}
+}
+
+// The real launchctl: only the program leaves the pinned package, for jbLaunchctlRel; a
+// package that is not the pinned one, or missing with no download, leaves nothing and no error.
+func TestJBLaunchctl(t *testing.T) {
+	jb, cache := filepath.Join(t.TempDir(), "jb"), t.TempDir()
+	if err := os.MkdirAll(jb, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deb := makeDeb(gz(makeTar(t, []tarEntry{{name: "./control", body: "Package: launchctl\n", mode: 0o644}})),
+		gz(makeTar(t, []tarEntry{
+			{name: "./var/jb/usr/share/doc/launchctl/LICENSE", body: "text", mode: 0o644},
+			{name: "./var/jb/usr/bin/launchctl", body: "the program", mode: 0o755},
+		})))
+	in := jbInput{"launchctl.deb", "https://example.invalid/launchctl.deb", sum(deb)}
+	dst := filepath.Join(jb, jbLaunchctlRel)
+
+	jbLaunchctl(jb, cache, in, false)
+	if isFile(dst) {
+		t.Fatal("a program came from nowhere")
+	}
+	if err := os.WriteFile(filepath.Join(cache, in.name), []byte("another file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jbLaunchctl(jb, cache, in, false)
+	if isFile(dst) {
+		t.Fatal("a file that is not the pinned one was unpacked")
+	}
+	if err := os.WriteFile(filepath.Join(cache, in.name), deb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jbLaunchctl(jb, cache, in, false)
+	if got := read(t, dst); got != "the program" {
+		t.Fatalf("launchctl holds %q", got)
+	}
+	if st, err := os.Stat(dst); err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("launchctl's mode: %v %v", st, err)
+	}
+	if isFile(filepath.Join(jb, "usr/share/doc/launchctl/LICENSE")) || isFile(filepath.Join(jb, "usr/bin/launchctl")) {
+		t.Fatal("more than the program was unpacked")
 	}
 }

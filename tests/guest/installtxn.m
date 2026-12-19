@@ -388,6 +388,84 @@ static void exerciseJBSync(void) {
   assert([fm removeItemAtPath:root error:nil]);
 }
 
+// Apps that run in place: the copy a rebuild registered steps aside for a link to the
+// package's app, and comes back before the next rebuild.
+static void exerciseJBInPlace(void) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *root = at(NSTemporaryDirectory(), NSUUID.UUID.UUIDString);
+  NSString *jbApps = at(root, @"jb/Applications"), *containers = at(root, @"containers");
+  NSString *tracking = at(root, @"jb-apps.plist"), *pkgClient = at(root, @"bin/pkgclient");
+  makeDir(jbApps); makeDir(containers); makeDir(pkgClient.stringByDeletingLastPathComponent);
+  assert([[@"client" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:pkgClient atomically:YES]);
+  NSString *ident = @"local.inplace", *source = at(jbApps, @"Tool.app");
+  writeBundle(source, ident, @"Tool", @"1", @"tool-v1");
+  JBContainerLookup lookup = ^NSURL *(NSString *bid, NSError **err) {
+    (void)err;
+    makeDir(at(containers, bid));
+    return [NSURL fileURLWithPath:at(containers, bid)];
+  };
+  __block int rebuilds = 0;
+  __block BOOL linkSeenByRebuild = NO;
+  NSString *container = at(containers, ident), *live = at(container, @"Tool.app");
+  NSString *copy = at(at(container, @".jb-inplace"), @"Tool.app");
+  RegisterBundle rebuild = ^BOOL(NSString *bid, NSString *path, BOOL required, NSDictionary *info) {
+    (void)bid; (void)required; (void)info;
+    rebuilds++;
+    if (jbLinkTo(live, nil)) linkSeenByRebuild = YES;  // a rebuild must only ever find copies
+    return !path || realDirectory(path);
+  };
+  JBIsInstalled present = ^BOOL(NSString *bid, NSString *expected, NSDictionary *info) {
+    (void)bid; (void)info;
+    return rebuilds > 0 && realDirectory(expected);
+  };
+
+  // The first synchronization registers a copy and leaves it: the caller links later.
+  syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
+  assert(rebuilds == 1 && realDirectory(live) && absent(copy) && installDictionary(tracking)[ident]);
+
+  // An app the Home Screen has not taken in yet waits as a copy.
+  assert(jbLinkApps(tracking, [NSSet set]) == 1 && realDirectory(live) && absent(copy));
+  assert(jbLinkApps(tracking, [NSSet setWithObject:ident]) == 0);
+  assert(jbLinkTo(live, source) && realDirectory(copy));
+  assert([[NSData dataWithContentsOfFile:at(live, @"Tool")] isEqual:[@"tool-v1" dataUsingEncoding:NSUTF8StringEncoding]]);
+  jbLinkApps(tracking, nil);  // again: nothing to do
+  assert(jbLinkTo(live, source) && realDirectory(copy));
+
+  // The next synchronization finds the app as it left it: no rebuild, and the copy is back.
+  syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
+  assert(rebuilds == 1 && !linkSeenByRebuild && realDirectory(live) && absent(copy) && absent(copy.stringByDeletingLastPathComponent));
+
+  // A stop between taking the link away and putting the copy back.
+  jbLinkApps(tracking, nil);
+  assert(unlink(live.fileSystemRepresentation) == 0);
+  jbMaterializeApps(tracking);
+  assert(realDirectory(live) && absent(copy));
+
+  // A link whose copy is gone goes too, and the app is staged again.
+  jbLinkApps(tracking, nil);
+  assert([fm removeItemAtPath:copy.stringByDeletingLastPathComponent error:nil]);
+  syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
+  assert(rebuilds == 2 && !linkSeenByRebuild && realDirectory(live));
+
+  // An updated package: the copy is replaced under the same name, then linked again.
+  jbLinkApps(tracking, nil);
+  writeBundle(source, ident, @"Tool", @"2", @"tool-v2");
+  syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
+  assert(rebuilds == 3 && !linkSeenByRebuild && realDirectory(live));
+  assert([[NSData dataWithContentsOfFile:at(live, @"Tool")] isEqual:[@"tool-v2" dataUsingEncoding:NSUTF8StringEncoding]]);
+
+  // The package removed: with its source gone there is nothing to link to, and the
+  // synchronization takes the copy out of the container.
+  jbLinkApps(tracking, nil);
+  assert([fm removeItemAtPath:source error:nil]);
+  jbMaterializeApps(tracking);
+  jbLinkApps(tracking, nil);
+  assert(realDirectory(live) && absent(copy));
+  syncJailbreakAppsInPlace(jbApps, tracking, pkgClient, lookup, nil, rebuild, present, nil);
+  assert(absent(live) && !installDictionary(tracking)[ident]);
+  assert([fm removeItemAtPath:root error:nil]);
+}
+
 int main(void) {
   @autoreleasepool {
     NSString *root = at(NSTemporaryDirectory(),NSUUID.UUID.UUIDString);
@@ -402,7 +480,8 @@ int main(void) {
     for (int i=0;i<=9;i++) { exercise(i,NO); exercise(i,YES); }
     assert(!appName(@"../escape.app") && !appName(@"/foo.app") && !appName(@".app"));
     exerciseJBSync();
-    puts("20 install cases, JB app sync rollback/scan checks, plus isolated inbox state passed");
+    exerciseJBInPlace();
+    puts("20 install cases, JB app sync rollback/scan checks, apps in place, plus isolated inbox state passed");
     puts("done");
   }
   return 0;

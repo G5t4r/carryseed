@@ -163,7 +163,7 @@ func TestRoothideInstallAndRefresh(t *testing.T) {
 	if div := read(t, filepath.Join(jb, "Library/dpkg/diversions")); !strings.Contains(div, "/usr/bin/uicache\n/usr/bin/uicache.distrib\n:\n") {
 		t.Errorf("diversions:\n%s", div)
 	}
-	if u := read(t, filepath.Join(jb, "usr/bin/uicache")); !strings.Contains(u, "/rootfs/private/var/mobile/Media/iDroidInbox/.wake") {
+	if u := read(t, filepath.Join(jb, "usr/bin/uicache")); !strings.Contains(u, "d=/rootfs/private/var/mobile/Media/iDroidInbox\n") || !strings.Contains(u, "> $d/.wake") {
 		t.Errorf("uicache:\n%s", u)
 	}
 	if _, err := os.Lstat(filepath.Join(root, "bin/sh")); err == nil {

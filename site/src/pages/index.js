@@ -71,7 +71,7 @@ const features = [
   },
   {
     title: 'Packages and tweaks',
-    text: 'Off until you turn it on: the Sileo package manager with Procursus packages, rootless or (new in 0.5) RootHide, and tweaks loaded with ElleKit, with RootHide only into the apps you pick.',
+    text: 'Off until you turn it on: the Irisin package manager (Sileo on devices set up before 0.10) with Procursus packages, rootless or (new in 0.5) RootHide, and tweaks loaded with ElleKit, with RootHide only into the apps you pick.',
   },
   {
     title: 'An AI can operate it',
@@ -101,7 +101,7 @@ const roadmap = [
   ['0.7', 'An AI that works your iPhone for you: through a local MCP server, off until you turn it on, an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes, types and opens apps.'],
   ['0.8', 'Visible and safe: the device’s window shows what the AI does and has a Stop button, Carryseed asks you before the AI pays, sends or deletes, you can keep apps from it, and it types in any language.'],
   ['0.9', 'A place to develop tweaks (current), without a jailbroken phone: build one on the Mac, one command puts it into a device and says whether SpringBoard loaded it, a crashing tweak is taken out again, and the logs come to the Mac; on an iPhone Duo first. Next: crashes with symbols, tools to read the system’s code, a debugger.', true],
-  ['0.10', 'Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed, and a way from the Mac to a port in the device.'],
+  ['0.10', 'Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed, and a way from the Mac to a port in the device. 0.10.0: Irisin is the package manager for new setups; packages’ daemons load at start, their launchctl is real, and their apps run in place.'],
   ['0.11', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
   ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];
@@ -171,7 +171,7 @@ export default function Home() {
             width="1200"
             height="760"
             loading="lazy"
-            alt="Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. Their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac’s own Metal and shows the screen in the app’s window. Sileo, Procursus packages and ElleKit tweaks can run in iOS when turned on."
+            alt="Carryseed.app on the Mac starts a Linux VM with libkrun. Inside it, unmodified iOS processes run natively; their system calls are trapped by seccomp and answered by ikernel, which plays XNU. Their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac’s own Metal and shows the screen in the app’s window. Irisin, Procursus packages and ElleKit tweaks can run in iOS when turned on."
           />
           </a>
         </section>

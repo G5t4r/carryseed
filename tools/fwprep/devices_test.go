@@ -74,10 +74,12 @@ func TestModelTable(t *testing.T) {
 		if got := len(firmwares[m.Identifier].members()); got != len(names)+1 {
 			t.Errorf("%s: install reads %d members, the table has %d", m.Identifier, got, len(names)+1)
 		}
-		// Packages: where Sileo was run, which is the plain arm64e iPhones so far (the iPhone
-		// 14 Plus's cache is laid out as the iPhone 14's).
-		if c := m.Capabilities; c.Packages && (m.Family != "phone" || m.Generation != "arm64e") {
-			t.Errorf("%s: packages are the arm64e iPhones' until tested elsewhere", m.Identifier)
+		// Packages: where a package manager was run. The plain arm64e iPhones (the iPhone 14
+		// Plus's cache is laid out as the iPhone 14's), and since 0.9.3 the iPhone Duo and the
+		// two iPads.
+		tested := map[string]bool{"iPhone19,4": true, "iPad14,1": true, "iPad16,8": true}
+		if c := m.Capabilities; c.Packages && !tested[m.Identifier] && (m.Family != "phone" || m.Generation != "arm64e") {
+			t.Errorf("%s: packages are for the models they were tested on", m.Identifier)
 		}
 	}
 	// Models that share an IPSW differ by the tree alone.

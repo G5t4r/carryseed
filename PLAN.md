@@ -746,7 +746,13 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
    - [ ] issue #1（微信启动即崩溃，`brk` 在同一个地址）：已回复近期会尝试。先查这个 `brk` 是缺了哪个内核行为；微信的风控很严，能启动不等于能登录，登录和风控不在范围内（不做绕过检测）。
    - [ ] issue #6（M1 Max 黑屏）：等对方确认；PR #13 合并后请对方再试。
 4. **0.10 设备上的开发工具**（2026-12-19 用户定：原来排在 0.9.13 之后的这一段改成 0.10）：
-   - [ ] 0.10.0 Irisin（包管理器）：装上、加源、装一个包。Apelin 依赖它。
+   - [x] 0.10.0 Irisin（包管理器）：新开包的设备装 Irisin 5.1.11，不再装 Sileo（2026-12-19 用户定：Irisin 测试没问题就默认，能完全替代就只留 Irisin；已有设备的 Sileo 不动）。rootless（iPhone Duo）和 RootHide（iPhone 14）都走通：加源、安装、卸载、升级、重载主屏幕。为它改了三处底层，对 Sileo 的老设备同样生效：
+     - 包的 LaunchDaemons 每次开机加载（`idroid-installd` 的 `loadJBDaemons`，跳过 Disabled 和引导包自带的 shshd）。Irisin 的安装全靠它的 root 守护进程 irisind。
+     - 包里的 `launchctl` 除了重启类命令以外都转给真的 launchctl（Procursus 1.2.0，`fwprep jb` 按固定 SHA-256 下载，只取程序本身，放在 `usr/libexec/idroid/launchctl`）。以前是什么都不做的替身，包的安装脚本加载不了自己的守护进程。
+     - 包的 App 原地运行（`/var/jb/Applications` 或 jbroot 的 Applications）。irisind 只认包根目录里的可执行文件，从容器副本启动的 App 会被拒绝（"You can browse, but not install"）。试过的路：iOS 27 的 `registerApplicationDictionary:` 已经废掉（日志原话 "You cannot use ... anymore"）；容器里放链接、或者只把主程序换成链接，LaunchServices 重建时都不认。最后的做法：重建时登记副本，等 SpringBoard 认到这个 App（`FBSSystemService canOpenApplication:`，6 秒后开始每 3 秒问一次，最多 5 分钟）再把副本挪到容器里的 `.jb-inplace`，原名换成指向包里 App 的链接；任何重建之前先换回来（`jb_sync.h` 的 `jbMaterializeApps` / `jbLinkApps`）。立刻换的话 SpringBoard 要重启才认新 App。
+     - `uicache` 替身改成等安装器登记完才返回（root 调用时在收件目录留一个请求文件，安装器扫完删掉；最多等两分钟）。原因：Irisin 在 uicache 返回后马上自己去调 LaunchServices（icli 的 `registerApplicationDictionary`），这时我们的登记还在半路，结果第一个 App（按路径排序，批量装时是 Fila）SpringBoard 一直不认，重启 SpringBoard 才出现。改成等之后，Irisin 发现 App 已登记就不再动它，只留下两条警告（"Unable to add … to the home screen: … is already installed at …" 和 "the home screen was not updated"），App 实际能用。要去掉警告得改 icli（让它认 Carryseed 登记的副本），可以给 owngoal-dev/icli 提 PR，还没做。
+     - 调试时踩的坑：在设备里热替换 `idroid-installd` 再 `launchctl kickstart -k`，旧进程不一定退，两个进程抢同一个 `.wake` 管道，表现为 uicache 随机卡满两分钟。验证这类改动要用重建的镜像整机重启。
+     - 没做、记在已知问题里：`irisin-cli` 找不到 App 的目录数据（这里包的 App 有自己的数据容器，真机上是 /var/mobile；要彻底对齐得把包的 App 登记成系统 App，没有现成的路）；Irisin 自己升级自己没试。
    - [ ] 0.10.1 Apelin（设备上的 IDE，agent 在设备里写、编、装 tweak）：在设备里建一个 tweak 工程，编译、安装、加载。要在 iOS 里跑编译器，最重。
    - [ ] 0.10.2 Mac 到设备的端口转发：Fila 的共享、iGhostVT 的远程访问、以后的 Frida 都要它。
    - [ ] 0.10.3 起 iGhostVT（终端）、Inspector（进程查看）、Fila（文件管理）：逐个验证，坏一项修一项。

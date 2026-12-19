@@ -8,7 +8,7 @@ published at [carryseed.com/docs](https://carryseed.com/docs/).
 
 - [User guide](user-guide.md): installing, the controls, installing apps, packages and tweaks, and
   what to do when something goes wrong.
-- [Packages and tweaks](packages.md): Sileo, Procursus and ElleKit tweaks (0.4).
+- [Packages and tweaks](packages.md): Irisin (Sileo before 0.10), Procursus and ElleKit tweaks (0.4).
 - [How it works](how-it-works.md): the ideas, from trapped system calls to the Mac's GPU.
 - [Architecture on the Mac](mac-architecture.md): the pieces on the Mac and in the VM.
 - [Build Carryseed for Apple silicon](vm.md): building Carryseed.app yourself.

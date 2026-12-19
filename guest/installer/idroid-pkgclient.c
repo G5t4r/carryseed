@@ -8,6 +8,12 @@
 // to root idroid-installd (which independently verifies peer + parent via LOCAL_PEERPID).
 // When one of the reboot helpers is invoked by a root process (e.g. a dpkg postinst
 // running under idroid-installd), it performs the userspace restart directly.
+//
+// As launchctl it keeps only the restarts ("reboot", and "kickstart"/"stop" of SpringBoard):
+// nothing here can start those processes again after launchd's own restart of them. Every
+// other command (bootstrap, bootout, load, print, ...) goes to the real launchctl that
+// fwprep put beside the packages (usr/libexec/idroid/launchctl), for whoever asks: launchd
+// decides what the caller may do. Without that program the command does nothing.
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -91,6 +97,35 @@ static int is_direct_reboot_helper(const char *self_real) {
   const char *rel = self_real + root;
   return strcmp(rel, "/usr/bin/sbreload") == 0 || strcmp(rel, "/usr/bin/ldrestart") == 0 ||
          strcmp(rel, "/usr/bin/launchctl") == 0 || strcmp(rel, "/sbin/reboot") == 0;
+}
+
+// launchctl commands that restart the user interface, which this helper answers itself.
+static int launchctl_is_restart(int argc, char **argv) {
+  if (argc >= 2 && strcmp(argv[1], "reboot") == 0) return 1;
+  if (argc >= 3 && (strcmp(argv[1], "kickstart") == 0 || strcmp(argv[1], "stop") == 0)) {
+    for (int i = 2; i < argc; ++i)
+      if (strcasestr(argv[i], "SpringBoard") != NULL) return 1;
+  }
+  return 0;
+}
+
+// Runs the real launchctl with this command when self is the packages' usr/bin/launchctl and
+// the command is not a restart. Returns only when it did not (not launchctl, a restart, or
+// no real program: have_real tells which).
+static void exec_real_launchctl(int argc, char **argv, int *have_real) {
+  *have_real = 0;
+  char self_raw[PATH_MAX], self_real[PATH_MAX];
+  uint32_t sz = (uint32_t)sizeof self_raw;
+  if (_NSGetExecutablePath(self_raw, &sz) != 0 || !realpath(self_raw, self_real)) return;
+  size_t root = packages_root_len(self_real);
+  if (!root || strcmp(self_real + root, "/usr/bin/launchctl") != 0) return;
+  if (launchctl_is_restart(argc, argv)) return;
+  char real[PATH_MAX];
+  if (snprintf(real, sizeof real, "%.*s/usr/libexec/idroid/launchctl", (int)root, self_real) >= (int)sizeof real)
+    return;
+  if (access(real, X_OK) != 0) return;
+  *have_real = 1;
+  execv(real, argv);
 }
 
 static void kill_userspace_as_root(void) {
@@ -186,6 +221,12 @@ static int verify_caller(char *self_real, size_t self_cap, int *out_direct_helpe
 }
 
 int main(int argc, char **argv) {
+  int have_real = 0;
+  exec_real_launchctl(argc, argv, &have_real);
+  if (have_real) {
+    perror("launchctl");
+    return 1;
+  }
   char self_real[PATH_MAX];
   int direct_helper = 0;
   int auth = verify_caller(self_real, sizeof self_real, &direct_helper);

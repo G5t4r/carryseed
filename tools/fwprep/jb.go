@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// fwprep jb: the rootless packages (Sileo and the Procursus bootstrap) under the root's
+// fwprep jb: the rootless packages (a package manager and the Procursus bootstrap) under the root's
 // /private/var/jb, which the Mac app's Settings turns on (docker/entrypoint.sh runs this at
 // every boot where it is on). The first time, it downloads the two upstream archives, checked
 // against fixed SHA-256 sums, and unpacks them; after that it only refreshes what Carryseed
@@ -41,14 +41,93 @@ import (
 	"github.com/ulikunitz/xz"
 )
 
-// The upstream inputs, as iDroid#2113 pins them.
+// The upstream inputs: the bootstrap as iDroid#2113 pins it, and the package manager. Since
+// 0.10 that is Irisin (github.com/Lakr233/Irisin, MIT), from its own release; iDroid#2113's
+// was Sileo 2.5.1, which a device set up before 0.10 keeps (what Sileo needs stays below).
 var jbInputs = []struct{ name, url, sha256 string }{
 	{"bootstrap-iphoneos-arm64.tar.zst",
 		"https://apt.procurs.us/bootstraps/1900/bootstrap-iphoneos-arm64.tar.zst",
 		"8354c3aa1ecdad8ebc47d9a76dfca6f830a2b757278068bd33b98bf1d638a9cb"},
-	{"org.coolstar.sileo_2.5.1_iphoneos-arm64.deb",
-		"https://github.com/Sileo/Sileo/releases/download/2.5.1/org.coolstar.sileo_2.5.1_iphoneos-arm64.deb",
-		"8e3c90e5a7d32f4ca207a0ac30d3cfa8a13dca86a2b4e11cb3f9e5c68d7bc97a"},
+	{"wiki.qaq.irisin_5.1.11_iphoneos-arm64.deb",
+		"https://github.com/Lakr233/Irisin/releases/download/v5.1.11/wiki.qaq.irisin_5.1.11_iphoneos-arm64.deb",
+		"46d8bc6d341799fbb62946481801cf091483d35e7ac4451c40f8d960e64308db"},
+}
+
+// jbHasApp tells whether the package manager's package left an app in jb's Applications.
+func jbHasApp(jb string) bool {
+	apps, _ := filepath.Glob(filepath.Join(jb, "Applications", "*.app"))
+	return len(apps) > 0
+}
+
+// Procursus's launchctl, which the packages' own usr/bin/launchctl (ours, idroid-pkgclient)
+// hands every command but the restarts to, and which idroid-installd loads the packages'
+// LaunchDaemons with. Only the program is taken from the package, to jbLaunchctlRel.
+type jbInput struct{ name, url, sha256 string }
+
+var jbLaunchctlInput = jbInput{"launchctl_1.2.0_iphoneos-arm64.deb",
+	"https://apt.procurs.us/pool/main/iphoneos-arm64-rootless/1900/launchctl/launchctl_1:1.2.0_iphoneos-arm64.deb",
+	"b8f715bc0cbccae2adac1d208707c760130568fbc3387054f4c981564bdd8bda"}
+
+const jbLaunchctlRel = "usr/libexec/idroid/launchctl"
+
+// jbLaunchctl puts the pinned package's launchctl at jbLaunchctlRel when it is not there. A
+// failure (no network on the boot that would fetch it) is only told: without the program the
+// packages' launchctl does nothing, as it did before 0.10, and the next boot tries again.
+func jbLaunchctl(jb, cache string, in jbInput, download bool) {
+	if !isDir(jb) || isFile(filepath.Join(jb, jbLaunchctlRel)) {
+		return
+	}
+	if err := jbPutLaunchctl(jb, cache, in, download); err != nil {
+		fmt.Fprintln(os.Stderr, "jb: launchctl not set up:", err)
+	}
+}
+
+func jbPutLaunchctl(jb, cache string, in jbInput, download bool) error {
+	deb := filepath.Join(cache, in.name)
+	if err := jbFetch(deb, in.url, in.sha256, download); err != nil {
+		return err
+	}
+	_, data, err := jbDebMembers(deb)
+	if err != nil {
+		return err
+	}
+	var r io.Reader
+	if strings.HasSuffix(data.name, ".zst") {
+		tmp := deb + ".data.tar.zst"
+		if err := os.WriteFile(tmp, data.body, 0o644); err != nil {
+			return err
+		}
+		defer os.Remove(tmp)
+		zr, wait, err := jbZstd(tmp)
+		if err != nil {
+			return err
+		}
+		defer wait()
+		defer zr.Close()
+		r = zr
+	} else if r, err = jbDecompress(data.name, bytes.NewReader(data.body)); err != nil {
+		return err
+	}
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			return fmt.Errorf("jb: %s has no usr/bin/launchctl: %w", in.name, err)
+		}
+		if h.Typeflag != tar.TypeReg || !strings.HasSuffix(path.Clean("/"+h.Name), "/usr/bin/launchctl") {
+			continue
+		}
+		dst := filepath.Join(jb, jbLaunchctlRel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		// Whole or not there: a cut-short copy must not pass for the program.
+		if err := jbWriteFrom(dst+".new", tr, 0o755); err != nil {
+			os.Remove(dst + ".new")
+			return err
+		}
+		return os.Rename(dst+".new", dst)
+	}
 }
 
 func jbCmd(args []string) error {
@@ -168,9 +247,14 @@ func jbInstallOrRefresh(root, cache string, download bool) error {
 		if err := jbRefresh(root, jb); err != nil {
 			return err
 		}
+		jbLaunchctl(jb, cache, jbLaunchctlInput, download)
 		return os.Remove(jbPending(root))
 	}
-	return jbRefresh(root, jb)
+	if err := jbRefresh(root, jb); err != nil {
+		return err
+	}
+	jbLaunchctl(jb, cache, jbLaunchctlInput, download)
+	return nil
 }
 
 // jbFetch makes sure path holds the file with that SHA-256, downloading it when allowed.
@@ -246,9 +330,11 @@ func jbSum(p string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// jbUnpack puts the bootstrap and Sileo's package into jb, records Sileo in dpkg's database,
-// and adds what iDroid#2113's build-sileo.sh added: the default sources and the helpers' stand-ins.
-func jbUnpack(jb, bootstrap, sileoDeb string) error {
+// jbUnpack puts the bootstrap and the package manager's package into jb, records the manager
+// in dpkg's database, and adds what iDroid#2113's build-sileo.sh added: the default sources
+// and the helpers' stand-ins. The package's maintainer script is not run: what Irisin's does
+// (loading its daemon, registering its app) idroid-installd does at every start.
+func jbUnpack(jb, bootstrap, managerDeb string) error {
 	if err := os.MkdirAll(jb, 0o755); err != nil {
 		return err
 	}
@@ -266,11 +352,11 @@ func jbUnpack(jb, bootstrap, sileoDeb string) error {
 		return fmt.Errorf("jb: bootstrap: zstd: %w", err)
 	}
 
-	if _, err := jbInstallDeb(jb, sileoDeb, jbRel, "/var/jb/"); err != nil {
+	if _, err := jbInstallDeb(jb, managerDeb, jbRel, "/var/jb/"); err != nil {
 		return err
 	}
-	if !isDir(filepath.Join(jb, "Applications/Sileo.app")) {
-		return errors.New("jb: Sileo.app is missing after unpacking")
+	if !jbHasApp(jb) {
+		return errors.New("jb: the package manager's app is missing after unpacking")
 	}
 
 	sources := filepath.Join(jb, "etc/apt/sources.list.d")
@@ -651,10 +737,17 @@ func jbRefresh(root, jb string) error {
 			return err
 		}
 	}
+	// It waits until the installer has registered the apps (idroid-installd.m says why).
 	uicache := "#!/var/jb/bin/sh\n" +
-		"if [ -p /private/var/mobile/Media/iDroidInbox/.wake ]; then\n" +
-		"  printf '1' > /private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n" +
-		"fi\nexit 0\n"
+		"d=/private/var/mobile/Media/iDroidInbox\n" +
+		"[ -p $d/.wake ] || exit 0\n" +
+		"r=$d/.uicache-$$\n" +
+		": > $r 2>/dev/null || r=\n" +
+		"printf '1' > $d/.wake 2>/dev/null || true\n" +
+		"n=0\n" +
+		"while [ -n \"$r\" ] && [ -e $r ] && [ $n -lt 600 ]; do /var/jb/usr/bin/sleep 0.2; n=$((n+1)); done\n" +
+		"[ -z \"$r\" ] || /var/jb/usr/bin/rm -f $r\n" +
+		"exit 0\n"
 	wrappers := map[string][]byte{filepath.Join(usrBin, "uicache"): []byte(uicache)}
 	if client, err := os.ReadFile(filepath.Join(root, "usr/libexec/idroid-pkgclient")); err == nil {
 		targets := []string{filepath.Join(usrBin, "sbreload"), filepath.Join(usrBin, "ldrestart"),

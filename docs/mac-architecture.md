@@ -4,7 +4,7 @@
 This page shows the pieces of Carryseed 0.4 on the Mac and how they connect. For the ideas behind
 them, read [How it works](how-it-works.md) first.
 
-![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's own Metal; Sileo, Procursus packages and ElleKit tweaks can run in iOS when turned on](../site/static/diagrams/architecture.svg)
+![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's own Metal; Irisin, Procursus packages and ElleKit tweaks can run in iOS when turned on](../site/static/diagrams/architecture.svg)
 
 ## On the Mac
 
@@ -25,11 +25,11 @@ system (Debian 12). Nothing else is installed.
 | --- | --- | --- |
 | **init** | Checks and mounts the data disk, starts the network and the vsock relays, starts the service, and shuts iOS down cleanly when the app quits | `vm/init` |
 | **Carryseed service** | Prepares the firmware on first run (`fwprep`), sets up packages when they are on (`fwprep jb`), and starts `ikernel` with the right options | `docker/entrypoint.sh` |
-| **fwprep** | Unpacks the firmware, prepares the shared cache, the IOKit registry and the Data volume; downloads and unpacks the Procursus bootstrap and Sileo | `tools/fwprep/` (Go) |
+| **fwprep** | Unpacks the firmware, prepares the shared cache, the IOKit registry and the Data volume; downloads and unpacks the Procursus bootstrap and Irisin | `tools/fwprep/` (Go) |
 | **ikernel** | Stands in for XNU: traps and answers every system call of every iOS process | `kernel/` (C++20) |
 | **iOS** | The unmodified firmware's user space, from `launchd` to SpringBoard and the apps | downloaded from Apple |
 | **Carryseed's helpers in iOS** | The installer daemon (`.ipa` install, uninstall, packages, shutdown), the DNS helper, sound and haptics, the camera | `guest/` |
-| **Packages and tweaks** (optional) | Sileo, Procursus in `/var/jb` and ElleKit tweaks, when turned on ([Packages and tweaks](packages.md)) | downloaded from their projects |
+| **Packages and tweaks** (optional) | Irisin (Sileo on a device set up before 0.10), Procursus in `/var/jb` and ElleKit tweaks, when turned on ([Packages and tweaks](packages.md)) | downloaded from their projects |
 
 ## The links between them
 
@@ -51,7 +51,7 @@ through gvproxy (virtio-net).
 1. **Start iOS** in the app starts `krun-vm`, which boots the VM's Linux kernel.
 2. `init` checks and mounts `data.img`, brings up the network and starts the service.
 3. On the first run, the service downloads the firmware from Apple and `fwprep` prepares it.
-   With Sileo on, `fwprep jb` sets up `/var/jb` (first time only).
+   With packages on, `fwprep jb` sets up `/var/jb` (first time only).
 4. The service starts `ikernel`, which starts iOS's `launchd`. From there iOS boots as on a phone:
    daemons, backboardd (the display server), SpringBoard.
 5. iOS's frames go to `gpu-host` and into the window. Touch, keys and sound go over vsock.

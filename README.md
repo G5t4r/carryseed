@@ -61,7 +61,8 @@ app's window.
   Mac's speakers, and a settings window for the battery level and charging.
 - Install your own unencrypted `.ipa` apps by dropping them on the window.
 - All 49 built-in apps open, and the Home Screen has its wallpaper.
-- Packages and tweaks (0.4): the [Sileo](https://getsileo.app/) package manager with rootless
+- Packages and tweaks (0.4): the [Irisin](https://github.com/Lakr233/Irisin) package manager
+  (since 0.10; a device set up before keeps Sileo) with rootless
   Procursus packages, and tweaks loaded into SpringBoard and apps with ElleKit. Both are off until
   you turn them on in Settings > Packages ([guide](docs/packages.md)).
 - Develop tweaks (0.9): build one on the Mac, and `carryseed tweak install` puts it into a device,
@@ -141,7 +142,7 @@ it helps others find the project.
 | 0.7 | An AI that works your iPhone for you, part one: a local MCP server (off until you turn it on) lets an agent such as Claude Code see a device's screen, read its text, and tap, swipe, type and open apps ([docs/agents.md](docs/agents.md)). 0.7.1: `carryseed skill install` gives your agent the [skill](skills/carryseed/SKILL.md), and the command also starts and stops devices and installs apps |
 | 0.8 | Part two, visible and safe: the device's window shows what the AI does and has a Stop button; Carryseed asks you before the AI pays, sends or deletes; you can keep apps from it; it types in any language |
 | **0.9** | **A place to develop tweaks** (current), on an iPhone Duo first: build one on the Mac, `carryseed tweak install` puts it into a device and says whether SpringBoard loaded it, a tweak that crashes SpringBoard is taken out again, and `carryseed log` reads what SpringBoard and apps print ([docs/tweak-development.md](docs/tweak-development.md)). Next: crashes with symbols, tools to read the system's code, a debugger |
-| 0.10 | Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed and what they need of the kernel filled in; a way from the Mac to a port in the device |
+| 0.10 | Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed and what they need of the kernel filled in; a way from the Mac to a port in the device. 0.10.0: Irisin is the package manager for new setups; packages' daemons load at start, their launchctl is real, and their apps run in place |
 | 0.11 | Talk to it (the Mac's own speech recognition), and a built-in assistant with your own API key |
 | 1.0 | Stable: updates itself, snapshots of the iOS data you can go back to, and the known issues that can be fixed, fixed |
 
@@ -151,7 +152,7 @@ Details are in section 8 of [PLAN.md](PLAN.md).
 
 iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel is replaced:
 
-![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's own Metal and shows the screen in the app's window; Sileo, Procursus packages and ElleKit tweaks can run in iOS when turned on](site/static/diagrams/architecture.svg)
+![How Carryseed works: Carryseed.app starts a Linux VM with libkrun where unmodified iOS processes run natively and ikernel answers their system calls; their Metal calls go over vsock to gpu-host on the Mac, which runs them on the Mac's own Metal and shows the screen in the app's window; Irisin, Procursus packages and ElleKit tweaks can run in iOS when turned on](site/static/diagrams/architecture.svg)
 
 - **`ikernel` plays XNU.** Every system call iOS makes is intercepted via Linux `seccomp` and
   answered by `ikernel` (BSD calls, Mach IPC, IOKit, and more).
@@ -164,8 +165,8 @@ iPhones and Apple Silicon Macs share the arm64 architecture, so only the kernel 
 - **Hardware described, not emulated.** The display, touch, keys, speaker and battery are
   exposed to iOS as its own devices and connected to the Mac over local links.
 - **Packages and tweaks, rootless (0.4).** When you turn them on, Carryseed downloads the
-  Procursus bootstrap and Sileo from their projects and unpacks them into `/var/jb` on the data
-  disk; Sileo installs packages with apt, and ElleKit loads tweaks into SpringBoard and the apps.
+  Procursus bootstrap and Irisin (since 0.10; Sileo before) from their projects and unpacks them
+  into `/var/jb` on the data disk; Irisin installs packages, and ElleKit loads tweaks into SpringBoard and the apps.
   `ikernel` gives dpkg what it needs (`#!` scripts, the package paths); no jailbreak is involved.
 - **One small VM.** The app's `krun-vm` boots the Linux VM with libkrun on Apple's Hypervisor
   framework; its RAM is shared memory that `gpu-host` maps too, and its network goes through
@@ -184,7 +185,7 @@ built from these files.
 | Document | Contents |
 | --- | --- |
 | [docs/user-guide.md](docs/user-guide.md) | Setting up and using Carryseed |
-| [docs/packages.md](docs/packages.md) | Packages and tweaks: Sileo, Procursus and ElleKit (0.4) |
+| [docs/packages.md](docs/packages.md) | Packages and tweaks: Irisin (Sileo before 0.10), Procursus and ElleKit (0.4) |
 | [docs/tweak-development.md](docs/tweak-development.md) | Developing tweaks on a device: install, logs, examples (0.9) |
 | [docs/how-it-works.md](docs/how-it-works.md) | How Carryseed runs iOS, in ideas |
 | [docs/mac-architecture.md](docs/mac-architecture.md) | The pieces on the Mac and in the VM, and how they connect |

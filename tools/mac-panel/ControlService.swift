@@ -1043,7 +1043,7 @@ final class ControlService: @unchecked Sendable {
             throw ControlError(message: "Turn on Packages and Tweaks for \(device.name) in Carryseed's Settings > Packages, restart it, and run `tweak setup` again.")
         }
         guard state["scheme"] as? String == "rootless" else {
-            throw ControlError(message: "With RootHide, install ElleKit in Sileo (it is in the RootHide source).")
+            throw ControlError(message: "With RootHide, install ElleKit in the package manager (it is in RootHide's source, https://roothide.github.io/).")
         }
         // Trusted: the source's signing key is not among apt's here; Sileo does not check it either.
         let script = """

@@ -1,14 +1,17 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Packages and tweaks (Sileo)
+# Packages and tweaks (Irisin)
 
-Since 0.4, Carryseed can run the [Sileo](https://getsileo.app/) package manager with rootless
+Since 0.4, Carryseed can run a package manager with rootless
 [Procursus](https://github.com/ProcursusTeam/Procursus) packages, and load tweaks into SpringBoard
-and apps with [ElleKit](https://ellekit.space/). It is what a jailbroken iPhone offers, without a
+and apps with [ElleKit](https://ellekit.space/). Since 0.10 the package manager is
+[Irisin](https://github.com/Lakr233/Irisin) (MIT, by OwnGoal Studio); a device whose packages were
+set up before 0.10 keeps [Sileo](https://getsileo.app/) (see
+[Devices set up before 0.10](#devices-set-up-before-010-sileo)). It is what a jailbroken iPhone offers, without a
 jailbreak: Carryseed's kernel is its own, so there is nothing to break. Since 0.5 there are two
 kinds to choose from, rootless and [RootHide](https://github.com/roothide/Bootstrap), and both are
 off until you turn one on.
 
-![Packages and tweaks: turn on Sileo, Carryseed downloads the Procursus bootstrap and Sileo and checks them, unpacks them into /var/jb, and with Tweaks on ElleKit loads tweaks into SpringBoard and the apps](../site/static/diagrams/packages.svg)
+![Packages and tweaks: turn on packages, Carryseed downloads the Procursus bootstrap and Irisin and checks them, unpacks them into /var/jb, and with Tweaks on ElleKit loads tweaks into SpringBoard and the apps](../site/static/diagrams/packages.svg)
 
 ## Choose a kind
 
@@ -17,8 +20,8 @@ three choices, **Off** by default:
 
 | Choice | What it does |
 | --- | --- |
-| **Rootless** | Installs Sileo and the Procursus packages in `/var/jb` (apt, dpkg, a shell and the usual tools). **Tweaks** loads the tweaks you install into SpringBoard and every app. |
-| **RootHide** | Installs RootHide's Sileo and Procursus packages in a hidden folder with a random name. Tweaks load only into the apps you pick with **Choose Apps…**; the others run as if no packages were there. |
+| **Rootless** | Installs Irisin and the Procursus packages in `/var/jb` (apt, dpkg, a shell and the usual tools). **Tweaks** loads the tweaks you install into SpringBoard and every app. |
+| **RootHide** | Installs Irisin and RootHide's Procursus packages in a hidden folder with a random name. Tweaks load only into the apps you pick with **Choose Apps…**; the others run as if no packages were there. |
 
 Each asks before it turns on. A change applies when iOS restarts: the tab offers **Restart iOS**.
 
@@ -26,40 +29,64 @@ The two kinds cannot share one iOS: their package databases are separate, and a 
 one does not work in the other. Once one is installed, the other is greyed out until you remove the
 packages (choose **Off**, then **Remove Packages…**, below).
 
-## Set up Sileo
+## Set up Irisin
 
 1. In **Settings > Packages**, choose **Rootless** or **RootHide** and confirm, then choose
    **Restart iOS**.
-2. On that start, Carryseed downloads the Procursus bootstrap and Sileo (about 24 MB) from their
-   projects (for RootHide, from RootHide's) and checks each file against a fixed SHA-256. Nothing of theirs ships inside the
+2. On that start, Carryseed downloads the bootstrap (Procursus's, or for RootHide RootHide's),
+   Irisin 5.1.11 from its GitHub release and Procursus's `launchctl`, about 26 MB in all, and
+   checks each file against a fixed SHA-256. Nothing of theirs ships inside the
    app. The download happens once; if it is interrupted, the next start goes on with it.
-3. Sileo appears on the Home Screen. It starts with the Procursus, Chariz and Havoc
-   repositories (for RootHide, RootHide's own repository instead of Procursus's); add others in
-   Sileo's **Sources**.
-4. Install, upgrade and remove packages as on a phone. Sileo's **Reboot Device** restarts
-   SpringBoard and the apps, not Linux.
+3. Irisin appears on the Home Screen. Its welcome screens offer two recommended repositories,
+   **OwnGoal Stripe** and **OwnGoal Packages** (`https://apt.owngoal.dev`), with **Add All**.
+4. Add other repositories in Irisin's **Repositories** tab with the add button: type the address,
+   for example `https://mtweak.dev/repo/` for Modern Tweaks, `https://ellekit.space/` for ElleKit
+   on rootless, or `https://roothide.github.io/` for RootHide's.
+5. To install a package, open it and choose **Install**, **Confirm**, **Open Queue**, then
+   **Execute**. To remove one: **Actions > Remove**, **Confirm**, **Open Queue**, **Execute**.
+   Updates show on Irisin's **Dashboard**.
 
-The number next to a source in Sileo is how many of its packages are installed, so 0 is normal for
-a source you have not used yet.
+Irisin keeps its own list of repositories, apart from apt's. `apt` on the command line still has
+Procursus, Chariz and Havoc in its sources files (and RootHide's on RootHide).
 
-To get a shell, install a terminal app such as NewTerm from a source that offers it. Its shell has
+From OwnGoal Packages, Xrash (crash reports), Fila (a file manager) and Inspector (a process
+viewer) were tried: they install and open, on rootless and RootHide. iGhostVT (a terminal)
+installs and opens but stays at "Connecting…".
+
+To get a shell, install a terminal app from a repository that offers one. Its shell has
 the Procursus tools in its `PATH` (`apt`, `dpkg`, `zsh`, the core utilities).
+
+### Devices set up before 0.10 (Sileo)
+
+A device whose packages were set up before 0.10 keeps Sileo, and the rest of this page holds
+there with Sileo in Irisin's place. What differs:
+
+- Sileo starts with the Procursus, Chariz and Havoc repositories (for RootHide, RootHide's own
+  instead of Procursus's); add others in Sileo's **Sources**. The number next to a source is how
+  many of its packages are installed, so 0 is normal for a source you have not used yet.
+- Sileo's **Reboot Device** restarts SpringBoard and the apps, not Linux.
+
+To get Irisin on such a device, add `https://apt.owngoal.dev` in Sileo and install **Irisin**, or
+remove the packages (**Remove Packages…**, below) and turn them on again.
 
 ## Use tweaks
 
 With rootless:
 
 1. Turn on **Tweaks** in **Settings > Packages** and confirm, then restart iOS.
-2. In Sileo, add the ElleKit repository `https://ellekit.space/` and install **ElleKit**.
-3. Install the tweaks you want, and restart SpringBoard: Sileo offers it after installing when
-   a package asks for it; otherwise choose **Device > Restart SpringBoard** in Carryseed (since 0.5.4).
+2. Install ElleKit. The easiest way is `carryseed tweak setup` on the Mac
+   ([Developing tweaks](tweak-development.md)); or add the repository `https://ellekit.space/` in
+   Irisin and install **ElleKit**.
+3. Install the tweaks you want, and restart SpringBoard: Irisin shows **Reload Home Screen**
+   after installing; or choose **Device > Restart SpringBoard** in Carryseed (since 0.5.4).
 
 Tweaks are loaded into SpringBoard and into apps: the built-in apps, the apps you install and those
 under `/var/jb/Applications`. They are not loaded into system daemons.
 
 With RootHide:
 
-1. In Sileo, search for **ElleKit** (from the RootHide repository, already added) and install it.
+1. In Irisin, add RootHide's repository `https://roothide.github.io/`, search for **ElleKit** and
+   install it.
    Install tweaks built for RootHide (`iphoneos-arm64e`); rootless ones do not install.
 2. While iOS runs, click **Choose Apps…** in **Settings > Packages** and tick the apps tweaks may
    go into. **Home Screen** is SpringBoard. An app picks up a change the next time it opens;
@@ -75,7 +102,7 @@ them.
 
 Tweaks are other people's code, and a broken one can crash SpringBoard. If SpringBoard crashes twice
 with tweaks loaded, Carryseed starts it without tweaks until iOS restarts, and shows which tweak it
-suspects. Remove or update that tweak in Sileo, then restart iOS to load tweaks again. ElleKit's own
+suspects. Remove or update that tweak in Irisin, then restart iOS to load tweaks again. ElleKit's own
 safe mode works too.
 
 ## Turn it off
@@ -90,9 +117,9 @@ To delete them for good (since 0.4.1; RootHide's since 0.5), choose **Off**, the
 Packages…** on the same tab and confirm. The next start of iOS:
 
 - deletes `/var/jb` (for RootHide, its hidden folder and the second folder that holds its `/var`):
-  every package and tweak, Sileo and its sources, and the dpkg database, along with the downloaded
-  bootstrap and Sileo;
-- takes the apps the packages brought (Sileo, a terminal) off the Home Screen, with their data.
+  every package and tweak, the package manager and its sources, and the dpkg database, along with
+  the downloaded bootstrap and package manager;
+- takes the apps the packages brought (Irisin, a terminal) off the Home Screen, with their data.
 
 Your own apps, their data and iOS's settings stay. Settings files that tweaks wrote into iOS's
 preferences (`/var/mobile/Library/Preferences`) stay too: they are not in any package's file list,
@@ -108,22 +135,39 @@ To erase all of iOS's data instead, use **Reset iOS…** in Settings.
 
 ![Packages and tweaks: the pieces, from the Mac app to iOS](../site/static/diagrams/packages-stack.svg)
 
-- **Downloads, not bundles.** The first start with Sileo on runs `fwprep jb`: it downloads the
-  Procursus rootless bootstrap and Sileo to the data disk, checks the pinned SHA-256s, and unpacks
-  them once into `/var/jb` (`/private/var/jb` on iOS's data volume). Later starts only refresh the
-  few files Carryseed manages.
+- **Downloads, not bundles.** The first start with packages on runs `fwprep jb`: it downloads the
+  Procursus rootless bootstrap, Irisin and Procursus's `launchctl` to the data disk, checks the
+  pinned SHA-256s, and unpacks them once into `/var/jb` (`/private/var/jb` on iOS's data volume).
+  Later starts only refresh the few files Carryseed manages.
 - **Stand-ins that survive upgrades.** Some tools ask for things only a real iPhone has, such as
-  `uicache`, `sbreload`, `launchctl` and `ldrestart`. Carryseed puts its own versions in their
+  `uicache`, `sbreload` and `ldrestart`. Carryseed puts its own versions in their
   place, which ask the iOS installer daemon (`idroid-installd`) to do the job. They are registered
   as dpkg diversions, so a package upgrade installs the package's copy beside them instead of over
-  them.
+  them. Since 0.10 `uicache` returns only when the installer has registered the apps (run as
+  root; it gives up after two minutes): a package manager that goes on to LaunchServices itself
+  the moment `uicache` returns, as Irisin does, left the Home Screen without the new app until
+  SpringBoard restarted.
+- **A real `launchctl` (0.10).** The packages' `launchctl` is Carryseed's for restarts only,
+  which it still answers itself. Every other command goes to Procursus's launchctl 1.2.0, so a
+  package's install script can load its own daemon. Before 0.10 `launchctl` did nothing.
+- **Packages' daemons (0.10).** At every start of iOS the jobs in `/var/jb/Library/LaunchDaemons`
+  (or the RootHide folder's) are loaded into launchd, except those marked `Disabled` and the
+  bootstrap's `shshd`, which would ask a signing server for firmware blobs of a device that is
+  not one.
+- **Apps run in place (0.10).** A package's app runs from `/var/jb/Applications` (or the RootHide
+  folder's `Applications`), as on a device. LaunchServices here registers only what it finds in
+  an app container, so a copy is registered there, and once the Home Screen has taken the app in,
+  a few seconds later, a link to the package's app takes its place; the copy waits beside it in `.jb-inplace` for the next rebuild.
+- **Why Irisin needs these.** Its root daemon `irisind` does the installing, and admits only
+  programs inside the packages' root. Devices set up before 0.10 get the three changes too, with
+  Sileo.
 - **RootHide's folder.** RootHide keeps everything in
   `/var/containers/Bundle/Application/.jbroot-<random>`, and its programs find their libraries
   through `.jbroot` links in their own folders. `fwprep jb -roothide` unpacks the bootstrap there,
   with its `/var` in `/var/mobile/Containers/Shared/AppGroup/` under the same name as on an
   iPhone. Packages installed later bring no `.jbroot` links of their own, so `ikernel` answers a
-  missing one inside that folder as a link to it. Sileo is registered from a copy in an app
-  container whose `.jbroot` points back to the folder.
+  missing one inside that folder as a link to it. A package's app is registered from a copy in an
+  app container whose `.jbroot` points back to the folder.
 - **Where tweaks find files.** Rootless tweaks ask `libroot` for the bootstrap path. Carryseed
   installs `/var/jb/usr/lib/libroot.dylib`, which answers `/var/jb` (and leaves `/var/mobile`
   alone). There is no jailbreakd to ask, and `/var/jb` is a directory, so the library is
@@ -150,5 +194,15 @@ jailbreak parts.
 
 - Rootless and RootHide packages are supported, one kind at a time. Rootful packages are not.
 - The default sources are open ones. Add any others yourself.
+- `irisin-cli`, Irisin's command, does not find the app's catalogue: apps from packages have a
+  data container of their own here, and the command looks in `/var/mobile/Documents`. Use the
+  app, or `apt` and `dpkg` through `carryseed exec`.
+- After it installs an app, Irisin shows two warnings: "Unable to add … to the home screen: … is
+  already installed at …, an app the App Store or another installer installed", and "Packages
+  were changed, but the home screen was not updated". The app is on the Home Screen all the same:
+  Carryseed's installer had registered it before Irisin tried. **Rebuild Icons** is not needed.
+- A package's app opened within a few seconds of being installed still runs from the copy. Irisin
+  in that state says "You can browse, but not install": close it and open it again.
+- Irisin updating itself was not tried.
 - iOS is not a phone here: tweaks that need hardware Carryseed does not have (cellular, Face ID,
   the Secure Enclave) do not work.

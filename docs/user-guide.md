@@ -59,8 +59,8 @@ models you can add; each says what its first start downloads:
 
 | Model | System | Notes |
 | --- | --- | --- |
-| iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, Sileo and tweaks. |
-| iPhone 18 Pro | iOS 27.2.1 | Needs a Mac with an M5 or later (see below). 1206×2622. Camera. No Sileo. |
+| iPhone 14 | iOS 27.2.1 | Any Apple silicon Mac. Camera, rotation, packages and tweaks. |
+| iPhone 18 Pro | iOS 27.2.1 | Needs a Mac with an M5 or later (see below). 1206×2622. Camera. No packages. |
 | iPhone Duo | iOS 27.2.1 | Needs a Mac with an M5 or later. Folds and unfolds (see below). Camera on the outer screen. |
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
@@ -168,7 +168,7 @@ Device for an iPad with iPadOS 27.2.1. The first start downloads about 10 GB
 (mini) or 11 GB (Air) from Apple and needs about 35 to 40 GB of disk. The
 window (1488×2266 or 1640×2360) turns with **Device > Rotate Left** and
 **Rotate Right**, and iPadOS lays out apps for landscape. Their camera works
-(see Camera below). Sileo, its packages and tweaks work on them since 0.9.3.
+(see Camera below). Packages and tweaks work on them since 0.9.3.
 
 ## Use it
 
@@ -257,10 +257,10 @@ The new icon appears on the Home Screen when installation finishes. The **Apps**
 apps you installed: open one, or uninstall it (the app and its data are removed). `guest/hello` is a minimal
 sample app (`scripts/build-hello.sh` builds `build/hello/CarryseedHello.ipa`).
 
-## Packages and tweaks (Sileo)
+## Packages and tweaks (Irisin)
 
 Settings > Packages chooses the kind of packages, **Off** by default: **Rootless** installs the
-Sileo package manager and the rootless Procursus packages, with **Tweaks** loading the tweaks you
+Irisin package manager (since 0.10; a device set up before keeps Sileo) and the rootless Procursus packages, with **Tweaks** loading the tweaks you
 install into SpringBoard and every app; **RootHide** installs RootHide's, with tweaks only in the
 apps you pick with **Choose Apps…**. One kind at a time: to change, remove the packages first. Each
 asks before it turns on, and a change applies when iOS restarts. How to set them up and use them is in [Packages and tweaks](packages.md).

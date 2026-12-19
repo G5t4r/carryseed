@@ -281,13 +281,72 @@ static void endBundleProcesses(NSString* dir) {
   }
 }
 
-static RegisterBundle const rebuildRegistration = ^BOOL(NSString* ident, NSString* path, BOOL required, NSDictionary* info) {
+// The rebuild itself, for when every container holds its copy (jb_sync.h's transaction).
+static RegisterBundle const rebuildCopies = ^BOOL(NSString* ident, NSString* path, BOOL required, NSDictionary* info) {
   LSApplicationWorkspace* ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
   NSDate* t0 = [NSDate date];
   BOOL rebuilt = [ws _LSPrivateRebuildApplicationDatabasesForSystemApps:YES internal:NO user:NO];
   BOOL present = [ws applicationIsInstalled:ident];
   NSLog(@"%@ LaunchServices rebuilt=%d present=%d in %.1f s", ident, rebuilt, present, -t0.timeIntervalSinceNow);
   return rebuilt && (present ? path && registeredAt(ident, path, info) : !required);
+};
+
+static NSString* jbRoot;
+static BOOL packagesEnabled;
+
+static NSObject* installLock(void);
+
+// The tracked apps the Home Screen can open, which is how it says it has taken an app in.
+// Asked outside the installer's lock: the answer comes from SpringBoard.
+static NSSet<NSString*>* jbAppsOnHomeScreen(void) {
+  NSDictionary* tracked = installDictionary(kJBRegisteredApps);
+  if (![tracked isKindOfClass:NSDictionary.class]) return [NSSet set];
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_LAZY);
+  });
+  Class cls = NSClassFromString(@"FBSSystemService");
+  SEL shared = NSSelectorFromString(@"sharedService"), can = NSSelectorFromString(@"canOpenApplication:reason:");
+  id service = [cls respondsToSelector:shared] ? ((id (*)(id, SEL))objc_msgSend)(cls, shared) : nil;
+  if (![service respondsToSelector:can]) return [NSSet setWithArray:tracked.allKeys];  // no way to ask: do not wait
+  NSMutableSet* known = [NSMutableSet set];
+  for (NSString* ident in tracked) {
+    long reason = 0;
+    if (((BOOL (*)(id, SEL, id, long*))objc_msgSend)(service, can, ident, &reason)) [known addObject:ident];
+  }
+  return known;
+}
+
+// The packages' apps go back to running in place, a few seconds from now (jb_sync.h says why
+// not at once) and each only once the Home Screen has it, unless something asks again in the
+// meantime. An app the Home Screen does not take in within five minutes keeps running from
+// its copy until the next synchronization. Under the installer's lock, as every other change
+// to the containers is.
+static _Atomic int jbLinkAsked;
+static void linkJBAppsAfter(int mine, int tries, double seconds) {
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (mine != jbLinkAsked) return;
+    NSSet* ready = jbAppsOnHomeScreen();
+    NSUInteger waiting;
+    @synchronized(installLock()) {
+      if (mine != jbLinkAsked) return;
+      waiting = jbLinkApps(kJBRegisteredApps, ready);
+    }
+    if (waiting && tries > 1) linkJBAppsAfter(mine, tries - 1, 3);
+  });
+}
+static void linkJBAppsSoon(void) {
+  if (!packagesEnabled || !jbRoot) return;
+  linkJBAppsAfter(++jbLinkAsked, 100, 6);
+}
+
+// A rebuild from anywhere else (an IPA's install, an uninstall): a rebuild skips a link in a
+// container, so the packages' apps that run in place get their copies back for it.
+static RegisterBundle const rebuildRegistration = ^BOOL(NSString* ident, NSString* path, BOOL required, NSDictionary* info) {
+  jbMaterializeApps(kJBRegisteredApps);
+  BOOL ok = rebuildCopies(ident, path, required, info);
+  linkJBAppsSoon();
+  return ok;
 };
 
 static BOOL canRetireInstall(NSString* entry) {
@@ -447,20 +506,35 @@ static void findPackagesRoot(void) {
 
 static NSString* jbPath(NSString* rel) { return [jbRoot stringByAppendingPathComponent:rel]; }
 
-// The uicache stand-in: it wakes this daemon, which registers the packages' apps. (fwprep
-// writes the same, so that the two do not take turns rewriting it.)
+// The uicache stand-in: it wakes this daemon, which registers the packages' apps, and waits
+// until it has (scan takes the request file away), for a minute or two at most. A package
+// manager that goes on to LaunchServices itself once uicache returns (Irisin does) then finds
+// the apps registered and leaves them; while the registration was still under way, its own
+// attempt left the Home Screen without the app until it restarted. Only root can leave a
+// request; anyone else's uicache wakes the daemon and returns. (fwprep writes the same, so
+// that the two do not take turns rewriting it.)
 static NSString* uicacheScript(void) {
   if (jbRoothide)
     return @"#!/bin/sh\n"
-            "if [ -p /rootfs/private/var/mobile/Media/iDroidInbox/.wake ]; then\n"
-            "  printf '1' > /rootfs/private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n"
-            "fi\n"
-            "exit 0\n";
+           "d=/rootfs/private/var/mobile/Media/iDroidInbox\n"
+           "[ -p $d/.wake ] || exit 0\n"
+           "r=$d/.uicache-$$\n"
+           ": > $r 2>/dev/null || r=\n"
+           "printf '1' > $d/.wake 2>/dev/null || true\n"
+           "n=0\n"
+           "while [ -n \"$r\" ] && [ -e $r ] && [ $n -lt 600 ]; do /usr/bin/sleep 0.2; n=$((n+1)); done\n"
+           "[ -z \"$r\" ] || /usr/bin/rm -f $r\n"
+           "exit 0\n";
   return @"#!/var/jb/bin/sh\n"
-          "if [ -p /private/var/mobile/Media/iDroidInbox/.wake ]; then\n"
-          "  printf '1' > /private/var/mobile/Media/iDroidInbox/.wake 2>/dev/null || true\n"
-          "fi\n"
-          "exit 0\n";
+         "d=/private/var/mobile/Media/iDroidInbox\n"
+         "[ -p $d/.wake ] || exit 0\n"
+         "r=$d/.uicache-$$\n"
+         ": > $r 2>/dev/null || r=\n"
+         "printf '1' > $d/.wake 2>/dev/null || true\n"
+         "n=0\n"
+         "while [ -n \"$r\" ] && [ -e $r ] && [ $n -lt 600 ]; do /var/jb/usr/bin/sleep 0.2; n=$((n+1)); done\n"
+         "[ -z \"$r\" ] || /var/jb/usr/bin/rm -f $r\n"
+         "exit 0\n";
 }
 
 // The PATH the packages' tools run with.
@@ -492,6 +566,49 @@ static void ensureManagedHelpers(void) {
   if (realDirectory(sileoSrc))
     (void)installPkgClientBinaryAt([sileoSrc stringByAppendingPathComponent:@"giveMeRoot"],
                                    kPkgClientBinary, signFn, cache);
+}
+
+// Loads the packages' LaunchDaemons into launchd, once at start, as a jailbreak does at its
+// own: this firmware's launchd reads jobs only from its cache, so a package's daemon (Irisin's
+// irisind, which is what installs for it) would otherwise never run. The real launchctl
+// (fwprep puts Procursus's at usr/libexec/idroid/launchctl) bootstraps each job that is not
+// marked Disabled; one already loaded is refused by launchd, which changes nothing. Later a
+// package's own maintainer scripts load and unload its job through the packages' launchctl.
+static void loadJBDaemons(void) {
+  if (!jbRoot) return;
+  NSString* tool = jbPath(@"usr/libexec/idroid/launchctl");
+  NSString* dir = jbPath(@"Library/LaunchDaemons");
+  if (access(tool.fileSystemRepresentation, X_OK) != 0 || !realDirectory(dir)) return;
+  NSArray* names = [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]
+      sortedArrayUsingSelector:@selector(compare:)];
+  for (NSString* name in names) {
+    if (![name.pathExtension isEqualToString:@"plist"]) continue;
+    NSString* job = [dir stringByAppendingPathComponent:name];
+    struct stat st;
+    // A job is root's own file: launchd would run what anyone else wrote there as root.
+    if (lstat(job.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+        (st.st_mode & (S_IWGRP | S_IWOTH)))
+      continue;
+    NSDictionary* plist = installDictionary(job);
+    if (![plist isKindOfClass:NSDictionary.class] || [plist[@"Disabled"] isEqual:@YES]) continue;
+    // The bootstrap's shshd asks a signing server for this device's firmware blobs, every
+    // week. This is no device a blob could ever restore, and the identifiers it would send
+    // are made up: the one job left out.
+    if ([plist[@"Label"] isEqual:@"us.diatr.shshd"]) continue;
+    char* argv[] = {(char*)tool.fileSystemRepresentation, "bootstrap", "system",
+                    (char*)job.fileSystemRepresentation, NULL};
+    char* envp[] = {(char*)packagesPath(), NULL};
+    pid_t pid = 0;
+    int status = 0;
+    int rc = posix_spawn(&pid, argv[0], NULL, NULL, argv, envp);
+    if (rc != 0) {
+      NSLog(@"Package daemon %@ not loaded: %s", name, strerror(rc));
+      continue;
+    }
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    NSLog(@"Package daemon %@: launchctl bootstrap ended with %d", name,
+          WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+  }
 }
 
 // kern.idroid.packages, read once before any worker starts (an older kernel: off).
@@ -530,7 +647,7 @@ static void removeJBApps(void) {
 }
 
 // Registers the apps in the packages' Applications (and unregisters removed ones), under the
-// installer's lock. A roothide app's copy keeps finding its jbroot (syncJailbreakAppsIn).
+// installer's lock. Each then runs in place, from the packages' Applications (jb_sync.h).
 static void registerJBApps(void) {
   if (!packagesEnabled || !jbRoot) {
     removeJBApps();
@@ -538,7 +655,7 @@ static void registerJBApps(void) {
   }
   @synchronized(installLock()) {
     LSApplicationWorkspace* ws = [NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
-    syncJailbreakAppsIn(
+    syncJailbreakAppsInPlace(
         jbPath(@"Applications"), kJBRegisteredApps, kPkgClientBinary,
         ^NSURL*(NSString* bundleID, NSError** err) {
           NSURL* b = container(@"MCMAppContainer", bundleID, err);
@@ -549,12 +666,13 @@ static void registerJBApps(void) {
           // The packages' apps keep the signature they came with (their own entitlements).
           return signBinary(binaryPath, infoCache, NO);
         },
-        rebuildRegistration,
+        rebuildCopies,
         ^BOOL(NSString* bundleID, NSString* expectedPath, NSDictionary* info) {
           return [ws applicationIsInstalled:bundleID] && registeredAt(bundleID, expectedPath, info);
         },
         jbRoothide ? jbRoot : nil);
   }
+  linkJBAppsSoon();
 }
 
 // Preserve the original error across restarts, but never let a receipt skip journal recovery.
@@ -620,7 +738,22 @@ static BOOL emptyDataContainer(NSString* dir) {
 // containermanagerd's (never a system app). Its .app leaves the container, LaunchServices
 // forgets it in the same rebuild that registers apps (the app goes back if it does not),
 // and its data container goes, or is emptied where containermanagerd cannot destroy it.
+static NSString* uninstallAppCopy(NSString* ident);
+
 static NSString* uninstallApp(NSString* ident) {
+  // A package's app that runs in place: its processes are the package's files', and its
+  // container gets the copy back, which is what the uninstall below knows how to remove.
+  NSString *container = nil, *source = nil, *app = nil;
+  extractTrackedJBEntry(installDictionary(kJBRegisteredApps)[ident], nil, &container, &source, &app);
+  char real[PATH_MAX];
+  if (source.length && realpath(source.fileSystemRepresentation, real)) endBundleProcesses(@(real));
+  jbMaterializeApps(kJBRegisteredApps);
+  NSString* why = uninstallAppCopy(ident);
+  linkJBAppsSoon();
+  return why;
+}
+
+static NSString* uninstallAppCopy(NSString* ident) {
   BOOL existed = NO;
   MCMContainer* bundle = [NSClassFromString(@"MCMAppContainer") containerWithIdentifier:ident
                              createIfNecessary:NO existed:&existed error:nil];
@@ -666,6 +799,9 @@ static NSString* uninstallApp(NSString* ident) {
 
 static void scan(void) {
   NSFileManager* fm = NSFileManager.defaultManager;
+  // The uicache stand-ins waiting for this scan, each with a request file of its own.
+  NSArray* asked = [[fm contentsOfDirectoryAtPath:kInbox error:nil]
+      filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF BEGINSWITH '.uicache-'"]];
   if (mkdir(kTransactions.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) return;
   if (!realDirectory(kTransactions)) return;
   NSMutableSet* blocked = [NSMutableSet set];
@@ -701,6 +837,7 @@ static void scan(void) {
     }
   }
   registerJBApps();
+  for (NSString* n in asked) unlink([kInbox stringByAppendingPathComponent:n].fileSystemRepresentation);
 }
 
 // Only fixed actions and Settings pages are accepted.
@@ -2023,8 +2160,12 @@ int main(void) {
     watchControls("/dev/idroid-quick-actions", runAction);
     watchControls("/dev/idroid-open-app", openAppByte);
     watchHome();  // first: SpringBoard may finish while the inbox is scanned
-    if (packagesEnabled) watchPkgService();
-    else unlink(kPkgSock);  // a socket left by an earlier boot
+    if (packagesEnabled) {
+      watchPkgService();
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ loadJBDaemons(); });
+    } else {
+      unlink(kPkgSock);  // a socket left by an earlier boot
+    }
     dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager", RTLD_NOW);
     [NSFileManager.defaultManager createDirectoryAtPath:kInbox withIntermediateDirectories:YES attributes:nil error:nil];
     NSString* wake = [kInbox stringByAppendingPathComponent:@".wake"];
