@@ -320,7 +320,18 @@ final class GuestVM: NSObject {
                 diskLock = nil
                 let callbacks = stopCallbacks
                 stopCallbacks.removeAll()
+                // The system ended by itself when nobody here asked: iOS's own Power Off, which
+                // is a stop, or its own restart (Settings' reset choices, an update of the system
+                // apps, launchd after SpringBoard crashed several times in a minute), after which
+                // a device starts again as a phone does.
+                let ended = reason == nil && callbacks.isEmpty ? iOSEnded() : nil
                 if let reason { report("Failed", reason) }
+                else if ended == .restart, allowRestart() {
+                    report("Starting")
+                    DispatchQueue.main.async { [weak self] in self?.start() }
+                }
+                else if ended == .restart { report("Failed", "iOS restarted itself \(Self.restartLimit) times within \(Int(Self.restartWindow) / 60) minutes. Start it again, or see the Linux console log.") }
+                else if ended == .shutDown { report("Stopped") }
                 else if callbacks.isEmpty { report("Failed", "Linux shut down unexpectedly.") }
                 else { report("Stopped") }
                 callbacks.forEach { $0(true) }
@@ -339,6 +350,40 @@ final class GuestVM: NSObject {
             return
         } catch { diskLock = nil; report("Failed", error.localizedDescription) }
         diskWaits = 0
+    }
+
+    private enum SystemEnd { case restart, shutDown }
+
+    /// How iOS ended, by the last word of ikernel's reboot() in the console log of this start
+    /// (kernel/bsd_misc.cpp: "ikernel: reboot(0x…) from pid 1: restart" or "…: shut down");
+    /// nil when launchd did not end the system (a crash of the VM, a kill).
+    private func iOSEnded() -> SystemEnd? {
+        guard let file = try? FileHandle(forReadingFrom: log) else { return nil }
+        defer { try? file.close() }
+        let size = (try? file.seekToEnd()) ?? 0
+        try? file.seek(toOffset: size > 262_144 ? size - 262_144 : 0)
+        guard let data = try? file.readToEnd() else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        guard let found = text.range(of: "ikernel: reboot(", options: .backwards) else { return nil }
+        // (The console's lines end in CR LF, one Character in Swift: cut at either.)
+        let line = String(String.UnicodeScalarView(text[found.lowerBound...].unicodeScalars.prefix { $0 != "\n" && $0 != "\r" }))
+        guard line.contains("from pid 1:") else { return nil }
+        if line.hasSuffix(": restart") { return .restart }
+        if line.hasSuffix(": shut down") { return .shutDown }
+        return nil
+    }
+
+    // iOS that restarts itself again and again (launchd, when SpringBoard keeps crashing) is
+    // not started for ever: after these many within the window, the device stays stopped.
+    private static let restartLimit = 3
+    private static let restartWindow = 300.0
+    private var selfRestarts: [Date] = []
+    private func allowRestart() -> Bool {
+        let now = Date()
+        selfRestarts = selfRestarts.filter { now.timeIntervalSince($0) < Self.restartWindow }
+        guard selfRestarts.count < Self.restartLimit else { return false }
+        selfRestarts.append(now)
+        return true
     }
 
     func stop(_ completion: @escaping (Bool) -> Void) {

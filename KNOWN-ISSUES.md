@@ -152,8 +152,9 @@ Also known:
   restart was sent while SpringBoard was still starting), and the next tweak installed was
   then called crashed too and taken out. Still so: iOS restarts itself when SpringBoard
   crashes three times in about a minute (seen once with two crashing tweaks in a row; another
-  time SpringBoard only took longer to come back), and a device whose iOS restarts stops;
-  start it again (since 0.9.4 the tweak is not in it any more either way). Before 0.9.3, installing a package
+  time SpringBoard only took longer to come back), and before 0.9.12 a device whose iOS restarted stopped and had to be
+  started again (since 0.9.4 the tweak is not in it any more either way). Since 0.9.12 the device starts again by
+  itself, as a phone does (at most three times in five minutes), and iOS's own Power Off shows it as stopped, not as failed. Before 0.9.3, installing a package
   again whose filter file had the same date and size restarted nothing, and `tweak remove`
   on a package's tweak deleted its files and left the package's record. Turning a device
   (Rotate Left, `carryseed rotate`) does not turn what CoreMotion reports: gravity stays as

@@ -732,7 +732,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
 
 1. **0.9 收尾**（细节和逐个项目的分析在 `PLAN-0.9.md` 的「0.9 剩下的」和「OwnGoal 的六个工具」）。思路（2026-12-19 用户定）：把 OwnGoal Studio 的一套开源工具（Irisin、Xrash、Apelin、iGhostVT、Inspector、Fila，都是 MIT，rootless 和 RootHide 两种包，源是 apt.owngoal.dev）当作装进设备里的工具来做兼容。不捆绑、不搬代码；跑不起来的地方按已知问题修，修一项发一版，标准仍是和 XNU 行为一致。下面的版本号是顺序，每项先在测试设备上摸底，摸底结果可能改变顺序或省掉某一版：
    - [x] 0.9.11 崩溃报告（2026-12-19 发布）：进程崩溃时 ikernel 自己写 `.ips` 到 iOS 的 CrashReporter 目录（有意的替身，ReportCrash 要的尸体和 Mach 异常还没有），`carryseed crash list|show` 读它；验收通过：故意崩溃的 tweak，Xrash 里能看到报告并指出它。**真正的 Mach 异常投递没做**（异常端口还是桩；ElleKit 的远距离 hook、调试器要它），等有人要再做。同版合了 PR #12、#13（各跟一个修正提交），#14 没合（见 PLAN-0.9.md）。
-   - [ ] 0.9.12 iOS 自己重启后设备停掉：SpringBoard 一分钟内崩三次左右，launchd 重启 iOS，设备随后停止而不是再起来。
+   - [x] 0.9.12 iOS 自己重启后设备停掉：SpringBoard 一分钟内崩三次左右，launchd 重启 iOS，设备随后停止而不是再起来。（2026-12-19 发布：设备自己再启动，5 分钟内最多 3 次；iOS 自己关机显示为已停止。）
    - [ ] 靠后：Duo 上原始加速度计和陀螺仪没有数据（设备运动是通的）。
    - Frida 和调试器（gdb-remote）仍然看反馈再定。
    - 0.9 到 0.9.12 为止（2026-12-19 用户定：不要 0.9.13，从 Irisin 起直接是 0.10.0）。
