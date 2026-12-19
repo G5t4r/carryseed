@@ -141,7 +141,8 @@ it helps others find the project.
 | 0.7 | An AI that works your iPhone for you, part one: a local MCP server (off until you turn it on) lets an agent such as Claude Code see a device's screen, read its text, and tap, swipe, type and open apps ([docs/agents.md](docs/agents.md)). 0.7.1: `carryseed skill install` gives your agent the [skill](skills/carryseed/SKILL.md), and the command also starts and stops devices and installs apps |
 | 0.8 | Part two, visible and safe: the device's window shows what the AI does and has a Stop button; Carryseed asks you before the AI pays, sends or deletes; you can keep apps from it; it types in any language |
 | **0.9** | **A place to develop tweaks** (current), on an iPhone Duo first: build one on the Mac, `carryseed tweak install` puts it into a device and says whether SpringBoard loaded it, a tweak that crashes SpringBoard is taken out again, and `carryseed log` reads what SpringBoard and apps print ([docs/tweak-development.md](docs/tweak-development.md)). Next: crashes with symbols, tools to read the system's code, a debugger |
-| 0.10 | Talk to it (the Mac's own speech recognition), and a built-in assistant with your own API key |
+| 0.10 | Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed and what they need of the kernel filled in; a way from the Mac to a port in the device |
+| 0.11 | Talk to it (the Mac's own speech recognition), and a built-in assistant with your own API key |
 | 1.0 | Stable: updates itself, snapshots of the iOS data you can go back to, and the known issues that can be fixed, fixed |
 
 Details are in section 8 of [PLAN.md](PLAN.md).

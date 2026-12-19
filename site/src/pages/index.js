@@ -101,7 +101,8 @@ const roadmap = [
   ['0.7', 'An AI that works your iPhone for you: through a local MCP server, off until you turn it on, an agent such as Claude Code sees a device’s screen, reads its text, and taps, swipes, types and opens apps.'],
   ['0.8', 'Visible and safe: the device’s window shows what the AI does and has a Stop button, Carryseed asks you before the AI pays, sends or deletes, you can keep apps from it, and it types in any language.'],
   ['0.9', 'A place to develop tweaks (current), without a jailbroken phone: build one on the Mac, one command puts it into a device and says whether SpringBoard loaded it, a crashing tweak is taken out again, and the logs come to the Mac; on an iPhone Duo first. Next: crashes with symbols, tools to read the system’s code, a debugger.', true],
-  ['0.10', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
+  ['0.10', 'Developer tools on the device itself: the open-source package manager, on-device IDE, terminal, process and file viewers that tweak developers use, checked in Carryseed, and a way from the Mac to a port in the device.'],
+  ['0.11', 'Talk to it with the Mac’s own speech recognition, and a built-in assistant with your own API key.'],
   ['1.0', 'Stable: updates itself, iOS snapshots to go back to, and the fixable known issues fixed.'],
 ];
 

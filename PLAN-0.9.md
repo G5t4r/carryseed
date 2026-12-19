@@ -224,13 +224,13 @@
 | --- | --- | --- |
 | 0.9.11 | 异常投递和崩溃报告；`carryseed` 取回报告 | 故意崩溃的 tweak，Xrash 里能看到报告并指出它 |
 | 0.9.12 | iOS 自己重启后设备停掉 | SpringBoard 连崩后设备自己起来 |
-| 0.9.13 | Irisin | 装上、加源、装一个包 |
-| 0.9.14 | Apelin | 在设备里建一个 tweak 工程，编译、安装、加载 |
-| 0.9.15 | Mac 到设备的端口转发 | Fila 的共享能从 Mac 打开 |
-| 0.9.16 起 | iGhostVT、Inspector、Fila | 各自能打开并完成基本操作 |
+| 0.10.0 | Irisin | 装上、加源、装一个包 |
+| 0.10.1 | Apelin | 在设备里建一个 tweak 工程，编译、安装、加载 |
+| 0.10.2 | Mac 到设备的端口转发 | Fila 的共享能从 Mac 打开 |
+| 0.10.3 起 | iGhostVT、Inspector、Fila | 各自能打开并完成基本操作 |
 | 靠后 | Duo 的原始加速度计和陀螺仪 | |
 
-未定：想早点开始 0.10 的话，只做到 0.9.14，后面的挪到 0.10 之后穿插做。
+用户定（2026-12-19）：0.9 到 0.9.12 为止，不要 0.9.13；从 Irisin 起是 0.10.0，Skydive 改为 0.11.0。
 
 mtweak 那边（并行）：目录收录这六个并写明试到什么程度；Tumble 的 README 加 "Open in Apelin" 按钮；试 Apelin 的"从 GitHub 取 skill"能不能用 mtweak 的 skill；0.9.11 之后 `mtweak install` 报 `crashed` 时附带符号的崩溃栈；文档加一页「设备上的工具」。
 
