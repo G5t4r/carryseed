@@ -319,6 +319,14 @@ int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
   Local l;
   if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id); return kIOReturnNoMemory; }
   reply(p, id, l, out);
+  // A surface that reaches a process this way was handed to it by another (its port in a
+  // message, its id). On a device the GPU draws into the surface's own memory, so what was
+  // drawn is there by then, and readers exist that take the pixels without a lock: MapKit's
+  // snapshot service draws a map into a surface and sends it, and the process that asked
+  // (the Maps widget's, an app's MKMapSnapshotter) wraps its bytes in an image as they are,
+  // which were zeros here, a black map. Where the GPU's host works on the surface, its pages
+  // are brought up to date now, as a CPU's lock would.
+  if (word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
   return 0;
 }
 

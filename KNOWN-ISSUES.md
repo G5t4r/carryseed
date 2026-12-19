@@ -20,13 +20,14 @@ Weather (no forecasts; see below), iTunes Store.
 **Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
-**The Maps widget's map is black.** On a new iPhone Duo or iPad the Home Screen has a Maps
-widget, and where its map should be it is black, with its buttons (and the blue dot, once it
-may use the location) drawn over it. The Maps app draws its maps. Seen once drawing its map: right
-after "Allow widgets from “Maps” to use your location?" was answered with Allow; after the
-next start of the device it was black again. The cause is not found (the picture comes from
-MapKit's snapshot service, which draws off screen). Until then: hold the widget and choose
-Remove Widget.
+**The Maps widget's map was black** (and every picture of a map that MapKit's snapshot service
+makes: `MKMapSnapshotter` in an app gave a black picture too). Fixed in 0.9.5. The service
+draws the map into a surface with the GPU and hands the surface to the process that asked,
+which reads its bytes without locking it. On a device the GPU draws into the surface's own
+memory; here the GPU's host brought that memory up to date only at a lock, so the reader got
+zeros. A surface another process looks up is now brought up to date then. Seen on an iPhone
+Duo: a snapshot asked through the service, the widget gallery's preview and a Maps widget put
+on the Home Screen draw their maps.
 
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
