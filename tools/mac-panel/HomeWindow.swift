@@ -404,7 +404,14 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let row = table.clickedRow
-        guard store.devices.indices.contains(row) else { return }
+        guard store.devices.indices.contains(row) else {
+            let item = NSMenuItem(title: "New Device…", action: #selector(newDevice), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            item.isEnabled = window.attachedSheet == nil
+            menu.addItem(item)
+            return
+        }
         let device = store.devices[row]
         let state = delegate.state(of: device)
         let stopped = state == "Stopped"
