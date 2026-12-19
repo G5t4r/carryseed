@@ -132,6 +132,7 @@ struct Table {
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
+  char boot_session_uuid[40];              // per-boot kern.bootsessionuuid (uppercase UUID)
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
 };
 
@@ -317,6 +318,21 @@ void init_first(int32_t pid) {
   g = shm::make<Table>();
   g->next_pid = pid + 1;
   g->mem_level = 80;  // until the first pressure look, as this level always answered
+  static constexpr const char kFallbackBootUUID[] = "6F1B2B7C-34A4-4E0C-9B0A-1D4D8E2A9C10";
+  memcpy(g->boot_session_uuid, kFallbackBootUUID, sizeof kFallbackBootUUID);
+  if (int ufd = open("/proc/sys/kernel/random/uuid", O_RDONLY | O_CLOEXEC); ufd >= 0) {
+    char ubuf[40] = {};
+    ssize_t n = read(ufd, ubuf, sizeof(ubuf) - 1);
+    close(ufd);
+    if (n >= 36) {
+      for (int i = 0; i < 36; ++i) {
+        char c = ubuf[i];
+        if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+        g->boot_session_uuid[i] = c;
+      }
+      g->boot_session_uuid[36] = '\0';
+    }
+  }
   shared_slot("personas", 32 * 1024);
   shared_slot("audit", 16 * 1024);
   Proc& p = g->procs[0];
@@ -335,6 +351,10 @@ void init_first(int32_t pid) {
 }
 
 int32_t self_pid() { return self().pid; }
+const char* boot_session_uuid() {
+  return (g && g->boot_session_uuid[0]) ? g->boot_session_uuid
+                                        : "6F1B2B7C-34A4-4E0C-9B0A-1D4D8E2A9C10";
+}
 Transfers& transfers() { return g->transfers; }
 
 std::atomic<uint32_t>* events_word() { return g ? &g->events : nullptr; }
