@@ -15,10 +15,13 @@ TESTS="${*:-foundation installtxn spawn spawncred cloexec fork xpcreply xpcburst
 if [ -z "$*" ] && [ "${IDROID_TARGET:-shell}" != shell ]; then TESTS="$TESTS loopdgram"; fi
 failed=0
 for t in $TESTS; do
-  if scripts/run.sh /usr/local/bin/$t 2>&1 | grep -q '^done$'; then
+  out=$(scripts/run.sh /usr/local/bin/$t 2>&1 || true)
+  if printf '%s\n' "$out" | grep -q '^done$'; then
     echo "ok      $t"
   else
     echo "FAILED  $t"
+    # What it said last, so a failure on CI can be read from the job's log.
+    printf '%s\n' "$out" | tail -n 12 | cut -c1-200 | sed 's/^/          /'
     failed=1
   fi
 done
