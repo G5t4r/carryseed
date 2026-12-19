@@ -136,6 +136,7 @@ struct Table {
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
   char boot_session_uuid[40];              // per-boot kern.bootsessionuuid (uppercase UUID)
+  std::atomic<int32_t> will_shutdown;      // kern.willshutdown, which launchd sets as it shuts down
   Proc procs[kMaxProcs];  // a slot stays taken until the process is reaped
 };
 
@@ -857,6 +858,10 @@ void on_exit(int status) {
 // (including iDroid's own installer and DNS daemons), active camera capture, and the
 // foreground app are never shed.
 int32_t memorystatus_level() { return g ? g->mem_level.load() : 80; }
+int32_t will_shutdown() { return g ? g->will_shutdown.load() : 0; }
+void set_will_shutdown(int32_t v) {
+  if (g) g->will_shutdown = v;
+}
 
 bool set_jetsam_priority(int32_t pid, int32_t priority) {
   shm::Hold h(g->lock);

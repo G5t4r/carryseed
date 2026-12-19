@@ -109,7 +109,7 @@ const Entry kEntries[] = {
        if (strcmp(g_exe_path, "/usr/sbin/bluetoothd") == 0) return i32(1);
        return i32(vt::told_virtual());
      }},
-    {"kern.willshutdown", {0}, [] { return i32(0); }},
+    {"kern.willshutdown", {0}, [] { return i32(proc::will_shutdown()); }},
     {"kern.development", {0}, [] { return i32(0); }},
     {"kern.num_tasks", {0}, [] { return i32(4096); }},
     {"kern.num_threads", {0}, [] { return i32(20480); }},
@@ -502,6 +502,19 @@ Sys kern_procargs2(int32_t pid, uint64_t oldp, uint64_t oldlenp, uint64_t newp) 
   return copy_out(oldlenp, &out_len, sizeof out_len) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
+// A write to a known name. kern.willshutdown keeps what launchd writes there as it begins to shut
+// down (root's alone, as XNU's), and the crash reports go by it (crashreport.cpp); the other
+// names take writes and keep their values.
+Sys write_value(const Entry& e, uint64_t newp, uint64_t newlen) {
+  if (strcmp(e.name, "kern.willshutdown") != 0) return Sys::ok();
+  if (proc::cred().euid != 0) return Sys::fail(d::EPERM_);
+  int32_t v = 0;
+  if (newlen != sizeof v) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&v, newp, sizeof v)) return Sys::fail(d::EFAULT_);
+  proc::set_will_shutdown(v);
+  return Sys::ok();
+}
+
 }  // namespace
 
 // sysctl(int* name, u_int namelen, void* oldp, size_t* oldlenp, void* newp, size_t newlen)
@@ -607,7 +620,7 @@ Sys sysctl(Ctx&, const uint64_t* a) {
     ILOG(kMissing, "sysctl oid %d.%d (%u)", n > 0 ? name[0] : -1, n > 1 ? name[1] : -1, n);
     return Sys::fail(d::ENOENT_);
   }
-  if (a[4]) return Sys::ok();  // writes are accepted and ignored
+  if (a[4]) return write_value(*e, a[4], a[5]);
   return read_value(*e, a[2], a[3]);
 }
 
@@ -644,7 +657,7 @@ Sys sysctlbyname(Ctx&, const uint64_t* a) {
     ILOG(kMissing, "sysctlbyname %.*s", static_cast<int>(a[1]), nm);
     return Sys::fail(d::ENOENT_);
   }
-  if (a[4]) return Sys::ok();
+  if (a[4]) return write_value(*e, a[4], a[5]);
   return read_value(*e, a[2], a[3]);
 }
 

@@ -23,6 +23,11 @@ void* shared_slot(const char* name, size_t size);
 // EVFILT_PROC: a shared word bumped (and futex-woken) on every exec, fork and exit, and a
 // process's counters. False if there is no such process.
 std::atomic<uint32_t>* events_word();
+
+// kern.willshutdown: launchd sets it to 1 when it begins to shut the system down. The same word
+// for every process (the arena).
+int32_t will_shutdown();
+void set_will_shutdown(int32_t v);
 bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, int32_t* status);
 
 // Replaces this process's guest image with `path` and enters it (dyld). The strings are

@@ -417,9 +417,24 @@ Sys do_mmap(const uint64_t* a) {
     if (!(flags & d::MAP_FIXED_)) vm::release(addr, len);
     return Sys::fail(d::err(e));
   }
+  struct stat st;
+  const bool have_st = !anon && fstat(fd, &st) == 0;
+  if (have_st && S_ISREG(st.st_mode) && st.st_size > off) {
+    // The page the file ends in reads as zeros past the end, on a phone: its pages are 16 KiB.
+    // The Linux pages here are 4 KiB, and the ones of that page wholly past the end would raise
+    // SIGBUS (an image decoder reading a little past an ASTC file took SpringBoard down so); they
+    // are given zero pages. Pages past the one the file ends in fault, as on a phone.
+    const uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
+    const uint64_t host_page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
+    const uint64_t from = (in_file + host_page - 1) & ~(host_page - 1);
+    uint64_t to = vm::round_up(in_file);
+    if (to > len) to = len;
+    if (from < to)
+      mmap(reinterpret_cast<void*>(addr + from), to - from, code ? prot | PROT_WRITE : prot,
+           MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  }
   if (code) {
-    struct stat st;
-    if (fstat(fd, &st) == 0 && st.st_size > off) {
+    if (have_st && st.st_size > off) {
       uint64_t in_file = static_cast<uint64_t>(st.st_size - off);
       const uint64_t bytes = (in_file < len ? in_file : len) & ~3ull;
       loader::rewrite_tpidrro(addr, bytes);
