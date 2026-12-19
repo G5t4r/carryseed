@@ -57,7 +57,8 @@ struct Surface {
   // No longer a surface (find passes it by): its part of the surface RAM is not given out
   // again until the GPU's host uses it no more.
   bool dying;
-  bool on_gpu;  // the GPU was asked to work on it in place
+  bool on_gpu;          // the GPU was asked to work on it in place
+  bool shared_texture;  // token IOSurface naming a GPU shared texture
   uint64_t ram_at, ram_len;
 };
 
@@ -213,14 +214,15 @@ void detach(uint32_t id) {
 }
 
 void drop_global(uint32_t id) {
-  bool gone = false, in_ram = false, on_gpu = false;
+  bool gone = false, in_ram = false, on_gpu = false, shared_texture = false;
   uint64_t ram_at = 0, ram_len = 0;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
     if (s && --s->refs <= 0) {
       gone = true;
-      in_ram = s->in_ram, on_gpu = s->on_gpu, ram_at = s->ram_at, ram_len = s->ram_len;
+      in_ram = s->in_ram, on_gpu = s->on_gpu, shared_texture = s->shared_texture;
+      ram_at = s->ram_at, ram_len = s->ram_len;
       if (in_ram) s->dying = true;  // its part of the surface RAM stays its own for now
       else s->used = false;
     }
@@ -230,11 +232,13 @@ void drop_global(uint32_t id) {
     char f[path::kMax + 64];
     file_of(id, f, sizeof f);
     unlink(f);
+    if (shared_texture) gpu::surface_gone(id);
     return;
   }
   // The GPU's host writes its copy of a surface to the pixels as it lets go of them, after the
-  // surface's last holder has: the part is given out again only once it has.
-  if (on_gpu && !gpu::surface_gone(id)) {
+  // surface's last holder has: the part is given out again only once it has. A shared texture
+  // token surface also notifies the host here so its device-wide name is released.
+  if ((on_gpu || shared_texture) && !gpu::surface_gone(id)) {
     logf("ikernel: IOSurface %u is gone and the GPU's host still uses its pixels: their %llu bytes stay unused",
          id, (unsigned long long)ram_len);
     return;
@@ -609,7 +613,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         for (auto& s : g->s)
           if (!s.used) {
             id = g->next_id++;
-            s = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
+            s = {true, id, 1, p, in_ram, false, false, false, ram_at, ram_len};
             break;
           }
       }
@@ -778,6 +782,21 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
   return true;
 }
 
+bool held(uint32_t id) {
+  Local l;
+  return local(id, &l);
+}
+
+bool mark_shared_texture(uint32_t id) {
+  Local l;
+  if (!local(id, &l)) return false;
+  shm::Hold h(g->lock);
+  Surface* s = find(id);
+  if (!s) return false;
+  s->shared_texture = true;
+  return true;
+}
+
 bool ram_block(uint64_t len, uint32_t* id, uint64_t* addr, uint64_t* ram_at) {
   int ram_fd = -1;
   uint64_t ram_size = 0, at = 0;
@@ -792,7 +811,7 @@ bool ram_block(uint64_t len, uint32_t* id, uint64_t* addr, uint64_t* ram_at) {
     for (auto& s : g->s)
       if (!s.used) {
         made = g->next_id++;
-        s = {true, made, 1, p, true, false, false, at, ram_len};
+        s = {true, made, 1, p, true, false, false, false, at, ram_len};
         break;
       }
   }
