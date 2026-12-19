@@ -12,6 +12,8 @@ published at [carryseed.com/docs](https://carryseed.com/docs/).
   the developer tools tried on a device, and reaching a port of the device from the Mac (0.10).
 - [Developing tweaks](tweak-development.md): install, logs, crash reports, examples, and Apelin on
   the device (0.9, 0.10).
+- [Tools on the device](device-tools.md): Irisin, Apelin, iGhostVT, Inspector, Fila, Xrash and
+  OpenSSH: what each is, its project, how to install and use it (0.10).
 - [Agents](agents.md): the `carryseed` command and MCP server an AI operates a device with (0.7).
 - [How it works](how-it-works.md): the ideas, from trapped system calls to the Mac's GPU.
 - [Architecture on the Mac](mac-architecture.md): the pieces on the Mac and in the VM.

@@ -75,7 +75,7 @@ app's window.
 - Developer tools on the device (0.10): the open-source IDE
   [Apelin](https://github.com/owngoal-dev/Apelin) builds a tweak inside iOS, and a terminal
   (iGhostVT), a process viewer (Inspector) and a file manager (Fila) install from Irisin and
-  work ([what was tried](docs/packages.md)). `carryseed forward` joins a port of the Mac to a
+  work ([how to install and use them](docs/device-tools.md)). `carryseed forward` joins a port of the Mac to a
   port in the device, so `ssh`, `scp` and `sftp` reach the OpenSSH package's server on port 22.
 - Crash reports (0.9.11): when a process of iOS dies, `carryseed crash list` and
   `carryseed crash show` say why, with the crashed thread's frames.
@@ -194,6 +194,7 @@ built from these files.
 | [docs/user-guide.md](docs/user-guide.md) | Setting up and using Carryseed |
 | [docs/packages.md](docs/packages.md) | Packages and tweaks: Irisin (Sileo before 0.10), Procursus and ElleKit (0.4) |
 | [docs/tweak-development.md](docs/tweak-development.md) | Developing tweaks on a device: install, logs, examples (0.9) |
+| [docs/device-tools.md](docs/device-tools.md) | Tools on the device: Irisin, Apelin, iGhostVT, Inspector, Fila, Xrash, OpenSSH (0.10) |
 | [docs/how-it-works.md](docs/how-it-works.md) | How Carryseed runs iOS, in ideas |
 | [docs/mac-architecture.md](docs/mac-architecture.md) | The pieces on the Mac and in the VM, and how they connect |
 | [docs/vm.md](docs/vm.md) | Building Carryseed.app yourself |

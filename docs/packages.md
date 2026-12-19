@@ -49,7 +49,8 @@ packages (choose **Off**, then **Remove Packages…**, below).
 Irisin keeps its own list of repositories, apart from apt's. `apt` on the command line still has
 Procursus, Chariz and Havoc in its sources files (and RootHide's on RootHide).
 
-From OwnGoal Packages these were tried, on rootless and RootHide:
+What each of these tools is, its project and how to install and use it is in
+[Tools on the device](device-tools.md). From OwnGoal Packages these were tried, on rootless and RootHide:
 
 - **iGhostVT**, a terminal: since 0.10.3 it opens a shell (`zsh`, as `mobile`) with the
   Procursus tools in its `PATH` (`apt`, `dpkg`, the core utilities). Since 0.10.6 the terminal

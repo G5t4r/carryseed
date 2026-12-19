@@ -69,7 +69,8 @@ Carryseed 只在 Apple Silicon 的 macOS 上运行。应用会启动自带的小
   读崩溃报告（[说明](docs/tweak-development.md)）。配合 [mtweak](https://mtweak.dev/docs/agent/)
   的 skill，大部分工作可以交给 agent（[视频](https://youtu.be/OD_8J5LhfQ4)）。
 - 设备上的开发工具（0.10）：开源 IDE [Apelin](https://github.com/owngoal-dev/Apelin) 能在 iOS 里构建插件，
-  终端（iGhostVT）、进程查看器（Inspector）和文件管理器（Fila）可从 Irisin 安装使用。
+  终端（iGhostVT）、进程查看器（Inspector）和文件管理器（Fila）可从 Irisin 安装使用
+  （[安装和用法](docs/device-tools.md)）。
   `carryseed forward` 把 Mac 的端口接到设备里的端口，`ssh`、`scp`、`sftp` 可以连到 OpenSSH 包在
   22 端口上的服务。
 
@@ -175,6 +176,7 @@ iPhone 和 Apple Silicon Mac 都是 arm64 架构，所以只需要替换内核�
 | [docs/user-guide.md](docs/user-guide.md) | 安装和使用 Carryseed |
 | [docs/packages.md](docs/packages.md) | 软件包和插件：Irisin（0.10 之前是 Sileo）、Procursus 和 ElleKit（0.4） |
 | [docs/tweak-development.md](docs/tweak-development.md) | 在设备上开发插件：安装、日志、崩溃报告、示例（0.9） |
+| [docs/device-tools.md](docs/device-tools.md) | 设备上的工具：Irisin、Apelin、iGhostVT、Inspector、Fila、Xrash、OpenSSH 是什么、项目链接、怎么装怎么用（0.10） |
 | [docs/agents.md](docs/agents.md) | 让 AI 操作设备：`carryseed` 命令和 MCP 服务器（0.7） |
 | [docs/how-it-works.md](docs/how-it-works.md) | Carryseed 运行 iOS 的原理 |
 | [docs/mac-architecture.md](docs/mac-architecture.md) | Mac 上和虚拟机里的各个部件及其连接 |

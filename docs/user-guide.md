@@ -293,6 +293,9 @@ With the `carryseed` command (it comes with **Settings > Agents**, see [Agents](
   a process ended and where, see [Developing tweaks](tweak-development.md#reading-a-crash-report).
 - `carryseed exec`, `push` and `pull` run a program in iOS and copy files in and out.
 
+The IDE, terminal, process viewer, file manager and SSH server that run inside a device, with
+their projects and how to install them, are in [Tools on the device](device-tools.md).
+
 ## Stop, restart, start over
 
 Quit Carryseed to shut down Linux. Open it again to resume using your iOS data.
