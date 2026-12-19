@@ -18,7 +18,7 @@ protocol HomeWindowDelegate: AnyObject {
 }
 
 @MainActor
-final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTableViewDataSource {
+final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate {
     private let store: DeviceStore
     private unowned let delegate: HomeWindowDelegate
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
@@ -136,6 +136,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         table.target = self
         table.doubleAction = #selector(primaryPressed)
         table.setAccessibilityLabel("Devices")
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        table.menu = menu
         list.documentView = table
 
         let add = NSButton(title: "New Device", target: self, action: #selector(newDevice))
@@ -394,6 +398,52 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         cpuText.stringValue = "CPUs: \(device.cpu)"
         memoryText.stringValue = "Memory: \(device.memory / 1024) GiB"
     }
+
+    // MARK: Context Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow
+        guard store.devices.indices.contains(row) else { return }
+        let device = store.devices[row]
+        let state = delegate.state(of: device)
+        let stopped = state == "Stopped"
+        let unavailable = device.model.unavailable
+
+        func add(_ title: String, symbol: String, action: Selector, enabled: Bool = true) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = device
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+
+        let primaryTitle = stopped ? "Start" : state == "Stopping" ? "Stopping…" : "Show Window"
+        let primaryEnabled = state != "Stopping" && ((unavailable == nil && device.connected && !device.moving) || !stopped)
+        add(primaryTitle, symbol: stopped ? "play.fill" : "macwindow", action: #selector(contextPrimary(_:)), enabled: primaryEnabled)
+        if !stopped && state != "Stopping" {
+            add("Stop", symbol: "stop.fill", action: #selector(contextStop(_:)))
+        }
+        menu.addItem(.separator())
+        add("Rename…", symbol: "pencil", action: #selector(contextRename(_:)))
+        add("Duplicate", symbol: "plus.square.on.square", action: #selector(contextDuplicate(_:)),
+            enabled: stopped && device.installed && !device.moving)
+        add("Move…", symbol: "folder", action: #selector(contextMove(_:)),
+            enabled: stopped && device.connected && !device.moving && window.attachedSheet == nil)
+        add("Show in Finder", symbol: "arrow.up.right.square", action: #selector(contextReveal(_:)))
+        menu.addItem(.separator())
+        add("Move to Trash…", symbol: "trash", action: #selector(contextDelete(_:)),
+            enabled: stopped && !device.moving)
+    }
+
+    @objc private func contextPrimary(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performPrimary(d) } }
+    @objc private func contextStop(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performStop(d) } }
+    @objc private func contextRename(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performRename(d) } }
+    @objc private func contextDuplicate(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performDuplicate(d) } }
+    @objc private func contextMove(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performMove(d) } }
+    @objc private func contextReveal(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performReveal(d) } }
+    @objc private func contextDelete(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performDelete(d) } }
 
     // MARK: Actions
 
