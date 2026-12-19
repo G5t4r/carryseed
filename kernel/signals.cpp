@@ -605,27 +605,16 @@ int thread_resume_port(uint32_t port) {
   }
 }
 
-int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {
-  ThreadHost* th = live_find(port);
-  if (!th) return 4;
-  constexpr uint32_t kWords = 68;  // ARM_THREAD_STATE64_COUNT
+namespace {
+
+constexpr uint32_t kStateWords = 68;  // ARM_THREAD_STATE64_COUNT
+
+// A thread's registers as thread state: ARM_THREAD_STATE64 (6), or the unified
+// ARM_THREAD_STATE (1), which says which it is in two words first. False for other flavors.
+bool state_from_uc(const ucontext_t* uc, uint32_t flavor, uint32_t* out, uint32_t* count) {
   uint32_t head = flavor == 1 ? 2 : 0;
-  if ((flavor != 6 && flavor != 1) || *count < head + kWords) {
-    logf("ikernel: thread_get_state: flavor %u count %u", flavor, *count);
-    return 4;
-  }
-  ucontext_t* uc = nullptr;
-  if (th == g_tls_th) {
-    uc = th->in_call;
-  } else {
-    if (load(&th->suspend_count) <= 0) {
-      logf("ikernel: thread_get_state of thread %d, which is not suspended", th->host_tid);
-      return 5;
-    }
-    uc = load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
-  }
-  if (!uc) return 5;
-  auto& m = uc->uc_mcontext;
+  if ((flavor != 6 && flavor != 1) || *count < head + kStateWords) return false;
+  const auto& m = uc->uc_mcontext;
   // arm_thread_state64: x0..x28, fp, lr, sp, pc, cpsr, flags (NO_PTRAUTH: plain pointers)
   uint64_t st[34];
   for (int i = 0; i < 29; ++i) st[i] = m.regs[i];
@@ -637,11 +626,226 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
   memcpy(&st[33], tail, 8);
   if (head) {
     out[0] = 6;  // ARM_THREAD_STATE64
-    out[1] = kWords;
+    out[1] = kStateWords;
   }
   memcpy(out + head, st, sizeof st);
-  *count = head + kWords;
+  *count = head + kStateWords;
+  return true;
+}
+
+// The other way. Of cpsr only the condition flags are the thread's to set. Where the state
+// says its pointers are signed (no NO_PTRAUTH flag) the signature bits are taken off rather
+// than checked, which XNU does: a state signed by another thread's keys is taken here.
+bool state_to_uc(ucontext_t* uc, uint32_t flavor, const uint32_t* in, uint32_t count) {
+  if (flavor == 1) {
+    if (count < 2 + kStateWords || in[0] != 6) return false;
+    in += 2;
+  } else if (flavor != 6 || count < kStateWords) {
+    return false;
+  }
+  uint64_t st[34];
+  memcpy(st, in, sizeof st);
+  uint32_t tail[2];
+  memcpy(tail, &st[33], 8);
+  if (!(tail[1] & 1))
+    for (int i = 29; i <= 32; ++i) st[i] &= 0x0000ffffffffffffull;
+  auto& m = uc->uc_mcontext;
+  for (int i = 0; i <= 30; ++i) m.regs[i] = st[i];
+  m.sp = st[31];
+  m.pc = st[32];
+  m.pstate = (m.pstate & ~0xf0000000ull) | (tail[0] & 0xf0000000u);
+  return true;
+}
+
+// The registers of a thread that stands still: one's own in a call, a suspended thread's,
+// or those of a thread waiting for the answer to its exception message.
+ucontext_t* still_uc(ThreadHost* th, const char* what) {
+  if (th == g_tls_th) return th->in_call;
+  if (load(&th->exc_wait)) return __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
+  if (load(&th->suspend_count) <= 0) {
+    logf("ikernel: %s of thread %d, which is not suspended", what, th->host_tid);
+    return nullptr;
+  }
+  return load(&th->stopped) ? th->stopped_uc : __atomic_load_n(&th->in_call, __ATOMIC_ACQUIRE);
+}
+
+}  // namespace
+
+int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;
+  if ((flavor != 6 && flavor != 1) || *count < (flavor == 1 ? 2 : 0) + kStateWords) {
+    logf("ikernel: thread_get_state: flavor %u count %u", flavor, *count);
+    return 4;
+  }
+  ucontext_t* uc = still_uc(th, "thread_get_state");
+  if (!uc) return 5;
+  return state_from_uc(uc, flavor, out, count) ? 0 : 4;
+}
+
+int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count) {
+  ThreadHost* th = live_find(port);
+  if (!th) return 4;
+  // A thread stopped in a system call is not set: the call's result would be written over
+  // the new registers when it goes on. One waiting in an exception, or stopped outside a
+  // call, is.
+  if (th == g_tls_th || (!load(&th->exc_wait) && !load(&th->stopped))) {
+    logf("ikernel: thread_set_state of thread %d, which does not stand outside a call", th->host_tid);
+    return 5;
+  }
+  ucontext_t* uc = still_uc(th, "thread_set_state");
+  if (!uc) return 5;
+  if (!state_to_uc(uc, flavor, in, count)) {
+    logf("ikernel: thread_set_state: flavor %u count %u", flavor, count);
+    return 4;
+  }
   return 0;
+}
+
+// A fault of a guest thread as a Mach exception: where the task has a handler for it
+// (task_set_exception_ports), the thread sends the exception message XNU would (exc.defs and
+// mach_exc.defs: exception_raise, _state, _state_identity, by the handler's behavior) and
+// waits for the answer. An answer of success lets the thread go on, with the registers the
+// answer carries where the behavior has them. True then; false where there is no handler or
+// it does not take the exception, which is then the signal it was.
+// Not here: a thread's own handlers and the host's (kept nowhere), the protected behaviors
+// (EXCEPTION_IDENTITY_PROTECTED, EXCEPTION_STATE_IDENTITY_PROTECTED), and exceptions that are
+// not faults (EXC_SOFTWARE, EXC_CRASH, EXC_RESOURCE, EXC_GUARD, EXC_CORPSE_NOTIFY).
+bool exception_deliver(int sig, siginfo_t* si, ucontext_t* uc) {
+  ThreadHost* th = current_thread();
+  if (!th || si->si_code <= 0 || load(&th->exc_wait)) return false;
+  const uint64_t addr = reinterpret_cast<uint64_t>(si->si_addr);
+  int type;
+  int64_t code[2];
+  switch (sig) {
+    case SIGSEGV:  // EXC_BAD_ACCESS: KERN_INVALID_ADDRESS or KERN_PROTECTION_FAILURE, the address
+      type = 1;
+      code[0] = si->si_code == SEGV_ACCERR ? 2 : 1;
+      code[1] = static_cast<int64_t>(addr);
+      break;
+    case SIGBUS:  // EXC_BAD_ACCESS: EXC_ARM_DA_ALIGN, or KERN_MEMORY_ERROR (a page that cannot be read in)
+      type = 1;
+      code[0] = si->si_code == BUS_ADRALN ? 0x101 : 10;
+      code[1] = static_cast<int64_t>(addr);
+      break;
+    case SIGILL: {  // EXC_BAD_INSTRUCTION: EXC_ARM_UNDEFINED, the instruction
+      type = 2;
+      uint32_t insn = 0;
+      trap::copy_in(&insn, uc->uc_mcontext.pc, 4);
+      code[0] = 1;
+      code[1] = insn;
+      break;
+    }
+    case SIGTRAP:  // EXC_BREAKPOINT: EXC_ARM_BREAKPOINT, the pc
+      type = 6;
+      code[0] = 1;
+      code[1] = static_cast<int64_t>(uc->uc_mcontext.pc);
+      break;
+    default:
+      return false;
+  }
+  uint32_t port = 0, behavior = 0, flavor = 0;
+  ipc::exception_get(ipc::current_task(), type, &port, &behavior, &flavor);
+  if (!port) return false;
+  const bool wide = behavior & 0x80000000u;  // MACH_EXCEPTION_CODES: 64-bit codes
+  const uint32_t kind = behavior & 0xff;     // EXCEPTION_DEFAULT 1, _STATE 2, _STATE_IDENTITY 3
+  alignas(8) uint8_t buf[1024] = {};
+  uint32_t off = 24;
+  auto put = [&](const void* p, uint32_t n) { memcpy(buf + off, p, n); off += n; };
+  uint32_t state[2 + kStateWords] = {}, nstate = 0;
+  bool ok = kind >= 1 && kind <= 3;
+  if (ok && kind != 1) {
+    nstate = sizeof state / 4;
+    if (flavor == 5) nstate = 0;  // THREAD_STATE_NONE
+    else ok = state_from_uc(uc, flavor, state, &nstate);
+  }
+  if (!ok) {
+    logf("ikernel: exception %d of pid %d: a handler of behavior %#x flavor %u is not sent to", type,
+         getpid(), behavior, flavor);
+    ipc::port_deallocate(port);
+    return false;
+  }
+  if (!th->thread_port || ipc::port_mod_refs(th->thread_port, 0 /*MACH_PORT_RIGHT_SEND*/, 1) != 0)
+    th->thread_port = ipc::kobject_port(mig::Kobj::kThread, 0);
+  const uint32_t thread_name = th->thread_port;
+  if (kind != 2) {
+    // The thread and the task, a send right each for the handler.
+    const uint32_t two = 2;
+    put(&two, 4);
+    for (uint32_t name : {thread_name, static_cast<uint32_t>(ipc::kTaskName)}) {
+      const uint32_t desc[3] = {name, 0, 19u << 16 /*MACH_MSG_TYPE_COPY_SEND, a port descriptor*/};
+      put(desc, 12);
+    }
+  }
+  const uint8_t ndr[8] = {0, 0, 0, 0, 1, 0, 0, 0};
+  put(ndr, 8);
+  const int32_t exception = type, ncode = 2;
+  put(&exception, 4);
+  put(&ncode, 4);
+  if (wide) {
+    put(code, 16);
+  } else {
+    const int32_t narrow[2] = {static_cast<int32_t>(code[0]), static_cast<int32_t>(code[1])};
+    put(narrow, 8);
+  }
+  if (kind != 1) {
+    put(&flavor, 4);
+    put(&nstate, 4);
+    put(state, 4 * nstate);
+  }
+  const uint32_t reply = ipc::port_allocate(1 /*MACH_PORT_RIGHT_RECEIVE*/);
+  ipc::MsgArgs m{};
+  m.options = 1 | 2;  // MACH_SEND_MSG | MACH_RCV_MSG
+  m.bits = 19u | (21u << 8) /*COPY_SEND, MAKE_SEND_ONCE*/ | (kind != 2 ? 0x80000000u : 0);
+  m.send_size = off;
+  m.remote = port;
+  m.local = reply;
+  m.id = (wide ? 2405u : 2401u) + (kind - 1);
+  m.buf = reinterpret_cast<uint64_t>(buf);
+  m.rcv_size = sizeof buf;
+  m.rcv_name = reply;
+  trap::Ctx c{uc, th};
+  call_enter(th, uc);
+  __atomic_store_n(&th->exc_wait, 1, __ATOMIC_SEQ_CST);
+  uint64_t r;
+  do r = ipc::mach_msg(c, m);
+  while (r == 0x10004005 /*MACH_RCV_INTERRUPTED*/ && ((m.options = 2), true));
+  __atomic_store_n(&th->exc_wait, 0, __ATOMIC_SEQ_CST);
+  ipc::port_mod_refs(reply, 1, -1);
+  ipc::port_deallocate(port);
+  ipc::port_deallocate(thread_name);
+  // The answer: header, NDR, RetCode, and for the state behaviors flavor, count, new state.
+  uint32_t rid, rsize, rcount = 0;
+  int32_t ret = -1;
+  memcpy(&rsize, buf + 4, 4);
+  memcpy(&rid, buf + 20, 4);
+  bool taken = r == 0 && rid == m.id + 100 && rsize >= 36;
+  if (taken) memcpy(&ret, buf + 32, 4);
+  taken = taken && ret == 0;
+  if (taken && kind != 1 && nstate) {
+    uint32_t rflavor = 0;
+    if (rsize >= 44) {
+      memcpy(&rflavor, buf + 36, 4);
+      memcpy(&rcount, buf + 40, 4);
+    }
+    if (rsize < 44 || rcount > (rsize - 44) / 4 || rcount > sizeof state / 4) {
+      taken = false;
+    } else {
+      memcpy(state, buf + 44, 4 * rcount);
+      taken = state_to_uc(uc, rflavor, state, rcount);
+    }
+  }
+  if (!taken) {
+    logf("ikernel: exception %d of pid %d was not taken by its handler (send/receive %#llx, answer %d)",
+         type, getpid(), static_cast<unsigned long long>(r), ret);
+    // Out of the call without the pending signals' turn: the fault is reported as it stands.
+    int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
+    if (was == 2 || load(&th->suspend_count) > 0) park(th, uc);
+    th->in_call = nullptr;
+    return false;
+  }
+  call_leave(th, uc);
+  return true;
 }
 
 void thread_retire() {
@@ -1327,13 +1531,16 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
     case SIGILL:
       if (si->si_code == ILL_ILLOPC && isa_compat::emulate(uc)) return;
       if (emulate_sysreg(uc)) return;
+      if (exception_deliver(sig, si, uc)) return;
       crash_report(sig, si, uc, "illegal instruction");
       break;
     case SIGTRAP:
       if (probe_hit(uc)) return;
+      if (exception_deliver(sig, si, uc)) return;
       crash_report(sig, si, uc, "breakpoint (brk)");
       break;
     default:
+      if (exception_deliver(sig, si, uc)) return;
       crash_report(sig, si, uc, "fault");
       break;
   }

@@ -159,6 +159,13 @@ hold less than a real one (no thread names or queues, no bundle identifier), and
 that another one ends with a signal leaves none. A program that crashes over and over leaves
 at most five reports a minute.
 
+Since 0.10.7 a program's own Mach exception handler gets its faults: a port set with
+`task_set_exception_ports` is sent the exception message (bad access, bad instruction,
+breakpoint), and a handler that answers with success lets the thread go on, with the thread
+state it gives. That is what a tweak's hooks that work through breakpoints need, and an app's
+own crash reporter. A thread's own handlers (`thread_set_exception_ports`) are accepted and
+not sent to; there is still no debugger.
+
 ## With Theos
 
 A [Theos](https://theos.dev/) project needs nothing changed. Build its package for rootless

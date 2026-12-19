@@ -47,6 +47,13 @@ int special_port_set(int task, int which, uint32_t name);
 int host_special_get(int which, uint32_t* name);
 int host_special_set(int which, uint32_t name);
 // Registered ports (mach_ports_register/lookup, posix_spawn PSPA_REGISTERED_PORTS).
+// The task's exception ports (task_set_exception_ports): `mask` has a bit per exception type
+// (EXC_MASK_*); a zero name takes the handler away. exception_get gives a new send right in
+// the caller's space for the handler of one type, or no name where there is none.
+inline constexpr int kExcTypes = 14;
+int exception_set(int task, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor);
+int exception_get(int task, int type, uint32_t* name, uint32_t* behavior, uint32_t* flavor,
+                  uint32_t* port_id = nullptr);
 int registered_get(int task, int which, uint32_t* name);
 int registered_set(int task, int which, uint32_t name);
 

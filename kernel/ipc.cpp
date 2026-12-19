@@ -165,6 +165,9 @@ struct Task {
   uint32_t task_port;           // port id of its task port
   uint32_t special[16];         // special ports (port ids, a send right each)
   uint32_t registered[3];       // mach_ports_register / PSPA_REGISTERED_PORTS
+  // task_set_exception_ports: per exception type, the port (its id, a send right), and the
+  // behavior and thread state flavor its messages are to have.
+  struct { uint32_t port, behavior, flavor; } exc[kExcTypes];
   uint32_t name_next;
   uint32_t name_hi;             // one past highest name index ever allocated in this task
   std::atomic<uint32_t> events; // kevent notifications for this task (shared futex)
@@ -1725,7 +1728,14 @@ int task_create_for_spawn(int32_t pid, int parent) {
   IpcHold h;
   int t = new_task(pid);
   if (t < 0) return -1;
-  // Special and registered ports are inherited: each copy holds a send right.
+  // Special, registered and exception ports are inherited: each copy holds a send right.
+  for (int i = 0; i < kExcTypes; ++i) {
+    uint32_t id = g->tasks[parent].exc[i].port;
+    if (id && id != kDead && g->ports[id].alive) {
+      g->tasks[t].exc[i] = g->tasks[parent].exc[i];
+      g->ports[id].srights++;
+    }
+  }
   for (int i = 0; i < 3; ++i) {
     uint32_t id = g->tasks[parent].registered[i];
     if (id && id != kDead && g->ports[id].alive) {
@@ -1802,6 +1812,7 @@ void task_destroy(int t, int32_t pid) {
   }
   for (int i = 0; i < 16; ++i) drop_send(tk.special[i]);
   for (int i = 0; i < 3; ++i) drop_send(tk.registered[i]);
+  for (int i = 0; i < kExcTypes; ++i) drop_send(tk.exc[i].port);
   // Its threads and semaphores go with it (whoever else holds a right has a dead name).
   while (uint32_t id = tk.owned_head) {
     owner_unlink(id);
@@ -1936,6 +1947,40 @@ int registered_set(int t, int which, uint32_t name) {
   }
   drop_send(g->tasks[t].registered[which]);
   g->tasks[t].registered[which] = id;
+  return 0;
+}
+
+int exception_set(int t, uint32_t mask, uint32_t name, uint32_t behavior, uint32_t flavor) {
+  IpcHold h;
+  if (t < 0 || t >= kMaxTasks) return 4;
+  uint32_t id = 0;
+  if (name && name != kDead) {
+    Entry* e = entry(name);
+    if (!e || (!e->send_urefs && !e->recv)) return 17;  // KERN_INVALID_RIGHT
+    id = e->port;
+  }
+  for (int i = 1; i < kExcTypes; ++i) {
+    if (!(mask & (1u << i))) continue;
+    auto& x = g->tasks[t].exc[i];
+    drop_send(x.port);
+    x = {id, behavior, flavor};
+    if (id) g->ports[id].srights++;
+  }
+  return 0;
+}
+
+int exception_get(int t, int type, uint32_t* name, uint32_t* behavior, uint32_t* flavor, uint32_t* port_id) {
+  IpcHold h;
+  *name = 0;
+  if (t < 0 || t >= kMaxTasks || type < 1 || type >= kExcTypes) return 4;
+  const auto& x = g->tasks[t].exc[type];
+  *behavior = x.behavior;
+  *flavor = x.flavor;
+  if (port_id) *port_id = 0;
+  if (!x.port || x.port == kDead || !g->ports[x.port].alive) return 0;
+  if (port_id) *port_id = x.port;
+  g->ports[x.port].srights++;
+  *name = insert(x.port, R_SEND);
   return 0;
 }
 

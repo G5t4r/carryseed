@@ -56,6 +56,9 @@ struct ThreadHost {
   // Stable IPC key of this thread's kThread port, as task_threads last saw it (live_threads):
   // it finds the thread again under another name for that port.
   uint64_t thread_port_key;
+  // The thread waits for the answer to its exception message: its registers (in_call) are
+  // its state, readable and settable as a suspended thread's are.
+  int32_t exc_wait;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -111,6 +114,7 @@ int thread_resume_port(uint32_t port);
 // ARM_THREAD_STATE64 (flavor 6, 68 words) or ARM_THREAD_STATE (1, unified: 70 words) into
 // `out` (room for `*count` words); `*count` becomes the words written.
 int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);
+int thread_set_state_port(uint32_t port, uint32_t flavor, const uint32_t* in, uint32_t count);
 // Where another thread of the process stands in guest code, for a crash report.
 struct ReportThread {
   uint64_t id, pc, lr, fp, sp;
