@@ -41,6 +41,19 @@ void logf(const char* fmt, ...) {
 namespace commpage {
 uint64_t absolute_time() { return 0; }
 }  // namespace commpage
+// The guest's memory (bsd_sysctl.cpp in ikernel): here the test's own, in the guest's range.
+namespace trap {
+bool copy_in(void* dst, uint64_t src, size_t n) {
+  if (!vm::range_in_guest(src, n)) return false;
+  memcpy(dst, reinterpret_cast<const void*>(src), n);
+  return true;
+}
+bool copy_out(uint64_t dst, const void* src, size_t n) {
+  if (!vm::range_in_guest(dst, n)) return false;
+  memcpy(reinterpret_cast<void*>(dst), src, n);
+  return true;
+}
+}  // namespace trap
 }  // namespace idroid
 
 using namespace idroid;
