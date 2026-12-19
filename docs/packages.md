@@ -135,8 +135,8 @@ are not forwarded.
 Since 0.10.10 the OpenSSH package's server answers on port 22 (`carryseed forward port=22`):
 launchd starts it per connection, and before, that start gave it no connection. A login with a
 key works, with a terminal too. The key goes in the packages' home of the user, not iOS's:
-`/var/jb/var/mobile/.ssh/authorized_keys` on a rootless device. `scp` did not finish in the one
-try made.
+`/var/jb/var/mobile/.ssh/authorized_keys` on a rootless device. `scp` and `sftp` copy files
+both ways (the very first `scp` tried hung once and did not again).
 
 ## Turn it off
 
