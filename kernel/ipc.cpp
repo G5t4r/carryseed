@@ -698,8 +698,11 @@ void drop_send(uint32_t id) {
         else GoneHandles::release(handle);
       }
       // A shared event's port of the GPU's: its name goes with it.
-      if (p.kobj == mig::Kobj::kIoConnect && p.alive && (p.kobj_data & gpu::kEventPortTag))
-        gpu::event_port_gone(p.kobj_data & ~gpu::kEventPortTag);
+      if (p.kobj == mig::Kobj::kIoConnect && p.alive && (p.kobj_data & gpu::kEventPortTag)) {
+        const uint64_t ev_name = p.kobj_data & ~gpu::kEventPortTag;
+        iosurface::event_port_gone(ev_name);
+        gpu::event_port_gone(ev_name);
+      }
       if (p.kobj == mig::Kobj::kIoInterest && p.alive) {
         destroy_msg(p.interest_pending);
         const uint32_t wake = port_for_key(p.kobj_data);
