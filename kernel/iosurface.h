@@ -33,7 +33,8 @@ struct Props {
   uint16_t bytes_per_element;
   uint8_t element_width, element_height;
   Plane planes[4];
-  uint64_t offset = 0;  // IOSurfaceOffset: byte offset of visible pixel (0, 0) for single-plane surfaces
+  uint64_t offset = 0;             // IOSurfaceOffset: byte offset of visible pixel (0, 0) for single-plane surfaces
+  uint64_t metal_registry_id = 0;  // kMetalRegistryID from CreationProperties (MTLSharedTextureHandle)
 };
 
 // Derives missing stride/size fields and checks that explicit strides and sizes hold every row's elements.
@@ -53,6 +54,16 @@ void reset();
 // In a fork's child: a lock a thread of the parent's held is not held here.
 void reset_after_fork();
 void port_gone(uint32_t id);
+
+// Reads, writes, or atomically updates the surface's serialized OSSerializeBinary values dictionary
+// in its shared state page under the global surface lock. Returns an IOReturn (0 on success,
+// kIOReturnNotFound if missing, kIOReturnNoSpace if the serialized blob exceeds capacity).
+bool read_values(uint32_t id, uint32_t* seed_out, std::vector<uint8_t>* blob_out);
+int32_t write_values(uint32_t id, const std::vector<uint8_t>& blob, uint32_t* new_seed_out);
+int32_t update_values(uint32_t id,
+                      int32_t (*mutate)(const uint8_t* cur, size_t cur_len,
+                                        std::vector<uint8_t>& next, void* ctx),
+                      void* ctx, uint32_t* new_seed_out);
 
 // A user-client method (io_connect_method on IOSurfaceRoot). props is set for selector 0.
 // Returns an IOReturn; struct_out is resized to the bytes produced.

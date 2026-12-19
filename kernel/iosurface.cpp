@@ -34,6 +34,7 @@ constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
 constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
 constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+constexpr int32_t kIOReturnNoSpace = static_cast<int32_t>(0xe00002d5);
 
 constexpr int kMaxSurfaces = 4096;
 constexpr uint64_t kStatePage = vm::kPage;  // the shared state before the pixels
@@ -41,8 +42,12 @@ constexpr uint64_t kState2 = 0x2000;        // the second shared block (timestam
 
 // State every client reads through the pointer at reply + 8 (offsets from
 // IOSurface.framework's accessors).
-constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18, kStDisplayable = 0x2d,
+constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18,
+                   kStValuesSeed = 0x20, kStValuesSize = 0x28, kStDisplayable = 0x2d,
                    kStBulk = 0x34;  // the bulk attachments: kBulkAttachments bytes
+// Serialized OSSerializeBinary values dictionary stored in the free tail of the 16 KiB state page,
+// protected by g->lock so every process attaching the surface reads/updates the same values.
+constexpr uint64_t kStValuesLen = 0x2ffc, kStValuesBuf = 0x3000, kStValuesCap = 0xfe0;
 // ikernel's own word at the state page's end, which no client reads: nonzero once the GPU was
 // asked to work on the surface in place, so its CPU locks go to the GPU's host.
 constexpr uint64_t kStOnGpu = kStatePage - 8;
@@ -503,6 +508,64 @@ bool layout(Props& p) {
 }
 
 void port_gone(uint32_t id) { drop_global(id); }
+
+bool read_values(uint32_t id, uint32_t* seed_out, std::vector<uint8_t>* blob_out) {
+  Local l;
+  if (!local(id, &l)) return false;
+  shm::Hold h(g->lock);
+  if (!find(id)) return false;
+  const uint32_t seed = word(l, kStValuesSeed)->load(std::memory_order_acquire);
+  const uint32_t len = word(l, kStValuesLen)->load(std::memory_order_acquire);
+  if (seed_out) *seed_out = seed;
+  if (blob_out) {
+    if (len > 0 && len <= kStValuesCap) {
+      const auto* src = reinterpret_cast<const uint8_t*>(l.addr + kStValuesBuf);
+      blob_out->assign(src, src + len);
+    } else {
+      blob_out->clear();
+    }
+  }
+  return true;
+}
+
+int32_t write_values(uint32_t id, const std::vector<uint8_t>& blob, uint32_t* new_seed_out) {
+  if (blob.size() > kStValuesCap) return kIOReturnNoSpace;
+  Local l;
+  if (!local(id, &l)) return kIOReturnNotFound;
+  shm::Hold h(g->lock);
+  if (!find(id)) return kIOReturnNotFound;
+  if (!blob.empty())
+    memcpy(reinterpret_cast<void*>(l.addr + kStValuesBuf), blob.data(), blob.size());
+  word(l, kStValuesLen)->store(static_cast<uint32_t>(blob.size()), std::memory_order_release);
+  const uint32_t seed = word(l, kStValuesSeed)->fetch_add(1, std::memory_order_acq_rel) + 1;
+  word(l, kStValuesSize)->store(blob.empty() ? 0u : 4096u, std::memory_order_release);
+  if (new_seed_out) *new_seed_out = seed;
+  return 0;
+}
+
+int32_t update_values(uint32_t id,
+                      int32_t (*mutate)(const uint8_t* cur, size_t cur_len,
+                                        std::vector<uint8_t>& next, void* ctx),
+                      void* ctx, uint32_t* new_seed_out) {
+  Local l;
+  if (!local(id, &l)) return kIOReturnNotFound;
+  shm::Hold h(g->lock);
+  if (!find(id)) return kIOReturnNotFound;
+  const uint32_t cur_len = word(l, kStValuesLen)->load(std::memory_order_acquire);
+  const auto* cur = (cur_len > 0 && cur_len <= kStValuesCap)
+                        ? reinterpret_cast<const uint8_t*>(l.addr + kStValuesBuf)
+                        : nullptr;
+  std::vector<uint8_t> next;
+  if (int32_t r = mutate(cur, cur ? cur_len : 0, next, ctx); r != 0) return r;
+  if (next.size() > kStValuesCap) return kIOReturnNoSpace;
+  if (!next.empty())
+    memcpy(reinterpret_cast<void*>(l.addr + kStValuesBuf), next.data(), next.size());
+  word(l, kStValuesLen)->store(static_cast<uint32_t>(next.size()), std::memory_order_release);
+  const uint32_t seed = word(l, kStValuesSeed)->fetch_add(1, std::memory_order_acq_rel) + 1;
+  word(l, kStValuesSize)->store(next.empty() ? 0u : 4096u, std::memory_order_release);
+  if (new_seed_out) *new_seed_out = seed;
+  return 0;
+}
 
 void init() {
   if (!g) g = shm::make<Table>();
