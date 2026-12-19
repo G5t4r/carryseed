@@ -69,6 +69,7 @@ and says how it went:
 | `loaded` | SpringBoard is up and the tweak is in it. |
 | `not loaded` | SpringBoard is up without it: check the filter and that the dylib has an `arm64e` slice. |
 | `crashed` | SpringBoard ended twice with it. The tweak was taken out again (`removed`), SpringBoard is back as before, and `log` holds the last lines the crashed one printed, the exception among them. |
+| `not restarted` | No SpringBoard came back in time. After several crashes in about a minute launchd holds SpringBoard back, or restarts iOS, and then the device stops (a second crashing tweak right after the first can do it). Since 0.9.4 the tweak is taken out (`removed`), so it is gone when you start the device again. |
 | `hung` | SpringBoard ran but never came up (0.9.1): a constructor that does not return, a deadlock. The tweak was taken out, the stuck SpringBoard ended, and `log` holds what it printed. |
 
 ```sh

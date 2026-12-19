@@ -169,6 +169,10 @@ The loop:
    - `"crashed"`: the tweak was taken out again and SpringBoard is back. The answer's `log`
      has the crashed SpringBoard's last lines; the exception or the faulting hook is there.
      Fix it and install again.
+   - `"not restarted"`: no SpringBoard came back in time (after several crashes in about a
+     minute iOS holds it back or restarts itself, and then the device stops). The tweak was
+     taken out. Check `devices`: `start` the device if it stopped, else wait and look with
+     `screen`. Leave a minute between tweaks that crash.
    - `"hung"`: SpringBoard ran but never came up, and the tweak was taken out again. Something
      in the tweak's start does not return: do less in the constructor, and what needs the
      system running (CoreMotion, UIKit) after SpringBoard has finished launching.

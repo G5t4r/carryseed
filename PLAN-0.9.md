@@ -151,6 +151,14 @@
 - **iPad 能装包**：`devices.json` 里 iPad mini、iPad Air 的 `packages` 打开。iPad mini 实测 rootless、Sileo、ElleKit 1.2、Tumble（竖屏和横屏）正常；iPad Air 没试。
 - **发现没修的**：转屏不会转 CoreMotion 的重力（写进了 KNOWN-ISSUES）。
 
+## 0.9.4 做完的（2026-12-18）
+
+做 `mtweak` 命令行（npm 上的 `mtweak`，仓库 moderntweaks/mtweak 的 `cli/`）时连续装会崩溃的 tweak 碰到的：
+
+- **崩溃后留在安全模式**：发现崩溃时安全模式的 SpringBoard 刚启动，听不到重启请求，设备留在安全模式，下一个装的 tweak 也被报成 `crashed` 并拿掉。现在等它能应答再请求，ikernel 没取走复位文件就再请求（`recover_springboard`）；`tweak remove` 在安全模式里也走这条路。
+- **`not restarted` 时把 tweak 拿掉**：SpringBoard 一分钟左右崩三次，launchd 会重启 iOS，设备随之停止；以前 tweak 留在里面。
+- **没修的**：iOS 自己重启后设备是停止而不是重新启动（写进了 KNOWN-ISSUES）。
+
 ## 风险
 
 - **18 Pro、Duo 上 ElleKit 能否工作**没验证过。缓存被改写过（函数开头的 `pacibsp` 可能是 NOP），ElleKit 跨 128 MB 的 hook 靠 `brk` 加 Mach 异常端口，而我们现在不投递异常。iPhone 14 上 0.4 验收时是好的；新机型可能需要给 ikernel 补 `EXC_BREAKPOINT` 投递，或限定只用近跳转。0.9.4 才碰，结果可能是"0.9 只支持 iPhone 14"。

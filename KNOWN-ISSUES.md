@@ -20,6 +20,14 @@ Weather (no forecasts; see below), iTunes Store.
 **Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
+**The Maps widget is black until it may use the location.** On a new iPhone Duo or iPad the
+Home Screen has a Maps widget, and it stays a black box with its two buttons until iOS has
+asked its question about it. Open Maps and answer "Allow “Maps” to use your location?", go
+Home, and answer "Allow widgets from “Maps” to use your location?" with Allow: the widget
+draws its map some seconds later (seen on an iPhone Duo, 0.9.4). The position is the one
+Carryseed gives iOS (Settings > Device > Location). Or hold the widget and remove it. Not
+compared with what a real device shows before the question is answered.
+
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),
 which needs the phone's own hardware, and Carryseed does not imitate it. (Before 0.2.2, opening it
@@ -135,7 +143,13 @@ Also known:
   with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install
   packages in Sileo there). There is no debugger and no crash report with symbols yet: a
   crash's reason comes from what SpringBoard printed. `tweak install` watches SpringBoard
-  only; a tweak that crashes an app is yours to remove. Before 0.9.3, installing a package
+  only; a tweak that crashes an app is yours to remove. Before 0.9.4, after a tweak that
+  crashed SpringBoard was taken out, the device could stay in safe mode (the request to
+  restart was sent while SpringBoard was still starting), and the next tweak installed was
+  then called crashed too and taken out. Still so: iOS restarts itself when SpringBoard
+  crashes three times in about a minute (seen once with two crashing tweaks in a row; another
+  time SpringBoard only took longer to come back), and a device whose iOS restarts stops;
+  start it again (since 0.9.4 the tweak is not in it any more either way). Before 0.9.3, installing a package
   again whose filter file had the same date and size restarted nothing, and `tweak remove`
   on a package's tweak deleted its files and left the package's record. Turning a device
   (Rotate Left, `carryseed rotate`) does not turn what CoreMotion reports: gravity stays as

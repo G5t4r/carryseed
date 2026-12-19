@@ -1390,6 +1390,28 @@ def failed_start(how):
     return how in ("crashed", "hung")
 
 
+def recover_springboard(fifo=None, root=None, data=None, hung=False, tries=4, wait=10.0):
+    """After what broke SpringBoard was taken out: ends safe mode and says whether a SpringBoard
+    with tweaks came up. The one in safe mode has only just been started when the crash is
+    seen, and while it starts it does not hear the request to restart: it is asked once it
+    answers, and again if ikernel has not taken the reset file (which it does when the next
+    SpringBoard starts). Left in safe mode, the next tweak installed would be called crashed."""
+    marker = Path(root or DATA / "root") / "private/var/idroid/safe-mode-reset"
+    for _ in range(tries):
+        if not hung:
+            springboard_answers(fifo, data)
+        before = guest_processes("SpringBoard")
+        if not end_safe_mode(fifo, root, hung):
+            return False
+        deadline = time.monotonic() + wait
+        while marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if not marker.exists():
+            time.sleep(0.25)  # (ikernel removes safe mode's note right after the reset file)
+            return watch_springboard(before, None, data=data) == "loaded"
+    return False
+
+
 def crash_words(root=None, lines=40, current=False):
     """The end of what the SpringBoard that crashed printed (its log of the run before), or,
     current, of what the one that hangs has printed."""
@@ -1435,8 +1457,19 @@ def install_tweak(name, dylib, plist, fifo=None, data=None, root=None):
                     pass
             answer["installed"] = None
             answer["removed"] = name
-            answer["recovered"] = bool(end_safe_mode(fifo, root, answer["springboard"] == "hung")) and \
-                watch_springboard(guest_processes("SpringBoard"), None, data=data) == "loaded"
+            answer["recovered"] = recover_springboard(fifo, root, data, answer["springboard"] == "hung")
+        elif answer["springboard"] == "not restarted":
+            # No SpringBoard at all any more: launchd restarts iOS when SpringBoard crashes three
+            # times in about a minute (a second crashing tweak soon after the first does it),
+            # and the device stops. The tweak does not stay in for the next start.
+            for file in (f"{folder}/{name}.dylib", f"{folder}/{name}.plist"):
+                try:
+                    guest_path(file, root).unlink()
+                except (OSError, ValueError):
+                    pass
+            answer["installed"] = None
+            answer["removed"] = name
+            answer["recovered"] = False
     return answer
 
 
@@ -1522,8 +1555,10 @@ def remove_tweak(name, fifo=None, data=None, root=None):
     answer["reloaded"] = reload_bundles(bundles, fifo, data)
     if answer["reloaded"].get(SPRINGBOARD) == "restarted":
         if packages_state(data).get("safeMode"):
-            end_safe_mode(fifo, root)
-        answer["springboard"] = "restarted" if watch_springboard(before, None, data=data) == "loaded" else "not up"
+            # What put SpringBoard into safe mode may be this tweak: tweaks load again now.
+            answer["springboard"] = "restarted" if recover_springboard(fifo, root, data) else "not up"
+        else:
+            answer["springboard"] = "restarted" if watch_springboard(before, None, data=data) == "loaded" else "not up"
     return answer
 
 
@@ -1571,8 +1606,7 @@ def install_deb(deb, fifo=None, data=None, root=None):
                 answer["log"] = crash_words(root, current=answer["springboard"] == "hung")
                 gone = run_command([prefix + "/usr/bin/dpkg", "-r", package], "root", 120, None, fifo, data)
                 answer["removed"] = package if gone.get("code") == 0 else None
-                answer["recovered"] = bool(end_safe_mode(fifo, root, answer["springboard"] == "hung")) and \
-                    watch_springboard(guest_processes("SpringBoard"), None, data=data) == "loaded"
+                answer["recovered"] = recover_springboard(fifo, root, data, answer["springboard"] == "hung")
         return answer
     finally:
         try:

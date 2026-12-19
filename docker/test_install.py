@@ -176,16 +176,69 @@ class DevelopTests(unittest.TestCase):
         logs = self.root / "private/var/idroid/logs"
         logs.mkdir()
         (logs / "com.apple.springboard.previous.log").write_text("starting\n*** Terminating app: Demo\n")
-        with patch.object(panel, "restart_springboard", return_value=True), \
+        marker = self.root / "private/var/idroid/safe-mode-reset"
+        asked = []
+
+        def restart(fifo=None):
+            # The first request is for the tweak. Of those that end safe mode, the first is lost
+            # (SpringBoard in safe mode is still starting); at the next ikernel takes the file.
+            asked.append(marker.exists())
+            if asked.count(True) == 2:
+                marker.unlink()
+            return True
+
+        with patch.object(panel, "restart_springboard", restart), \
                 patch.object(panel, "guest_processes", return_value=[7]), \
+                patch.object(panel, "springboard_answers", return_value=True), patch.object(panel.time, "sleep"), \
+                patch.object(panel.time, "monotonic", side_effect=iter(range(0, 10000, 3)).__next__), \
                 patch.object(panel, "watch_springboard", side_effect=["crashed", "loaded"]), patch.object(panel.os, "chown"):
             done = panel.install_tweak("Demo", dylib, plist, None, self.data, self.root)
         self.assertEqual((done["installed"], done["removed"], done["springboard"], done["recovered"]),
                          (None, "Demo", "crashed", True))
         self.assertEqual(done["log"][-1], "*** Terminating app: Demo")
         self.assertEqual(list((self.root / "private/var/jb/usr/lib/TweakInject").iterdir()), [])
-        # ikernel ends its safe mode on finding this.
-        self.assertTrue((self.root / "private/var/idroid/safe-mode-reset").exists())
+        # Asked again until ikernel, which ends its safe mode on finding the file, has taken it.
+        self.assertEqual(asked, [False, True, True])
+
+    def test_a_tweak_after_which_no_springboard_comes_up_is_taken_out(self):
+        # launchd restarts iOS at SpringBoard's third crash in a row: nothing is left to ask.
+        dylib = b"\xca\xfe\xba\xbe" + b"\0" * 64
+        plist = b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }'
+        with patch.object(panel, "restart_springboard", return_value=True) as restart, \
+                patch.object(panel, "guest_processes", return_value=[7]), \
+                patch.object(panel, "watch_springboard", return_value="not restarted"), patch.object(panel.os, "chown"):
+            done = panel.install_tweak("Demo", dylib, plist, None, self.data, self.root)
+        self.assertEqual((done["installed"], done["removed"], done["springboard"], done["recovered"]),
+                         (None, "Demo", "not restarted", False))
+        self.assertEqual(list((self.root / "private/var/jb/usr/lib/TweakInject").iterdir()), [])
+        self.assertEqual(restart.call_count, 1)
+
+    def test_removing_a_tweak_in_safe_mode_ends_safe_mode(self):
+        folder = self.root / "private/var/jb/usr/lib/TweakInject"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "Demo.dylib").write_bytes(b"x")
+        (folder / "Demo.plist").write_bytes(b'{ Filter = { Bundles = ( "com.apple.springboard" ); }; }')
+        (self.root / "private/var/idroid").mkdir(parents=True, exist_ok=True)
+        (self.root / "private/var/idroid/safe-mode.txt").write_text("crashes=2\n")
+        with patch.object(panel, "run_command", return_value={"result": "exit 1", "code": 1, "output": ""}), \
+                patch.object(panel, "restart_springboard", return_value=True), \
+                patch.object(panel, "recover_springboard", return_value=True) as recover, \
+                patch.object(panel, "watch_springboard", return_value="crashed"):
+            done = panel.remove_tweak("Demo", None, self.data, self.root)
+        self.assertEqual(done["springboard"], "restarted")
+        self.assertEqual(recover.call_count, 1)
+
+    def test_safe_mode_that_never_ends_is_not_called_recovered(self):
+        (self.root / "private/var/idroid").mkdir(parents=True, exist_ok=True)
+        with patch.object(panel, "restart_springboard", return_value=True) as restart, \
+                patch.object(panel, "guest_processes", return_value=[7]), \
+                patch.object(panel, "springboard_answers", return_value=True), patch.object(panel.time, "sleep"), \
+                patch.object(panel.time, "monotonic", side_effect=iter(range(0, 10000, 3)).__next__), \
+                patch.object(panel, "watch_springboard", return_value="loaded"):
+            self.assertFalse(panel.recover_springboard(None, self.root, self.data))
+        self.assertEqual(restart.call_count, 4)
+        with patch.object(panel, "restart_springboard", return_value=False):
+            self.assertFalse(panel.recover_springboard(None, self.root, self.data))  # iOS is not up
 
     def _proc(self, processes):
         proc = self.data / "proc"
@@ -243,9 +296,11 @@ class DevelopTests(unittest.TestCase):
         logs.mkdir()
         (logs / "com.apple.springboard.log").write_text("Hello world, SpringBoard!\n")
         ended = []
+        marker = self.root / "private/var/idroid/safe-mode-reset"
         with patch.object(panel, "restart_springboard", return_value=True), \
                 patch.object(panel, "guest_processes", return_value=[7]), \
-                patch.object(panel.os, "kill", lambda pid, sig: ended.append((pid, sig))), \
+                patch.object(panel.os, "kill", lambda pid, sig: (ended.append((pid, sig)), marker.unlink())), \
+                patch.object(panel.time, "sleep"), \
                 patch.object(panel, "watch_springboard", side_effect=["hung", "loaded"]), patch.object(panel.os, "chown"):
             done = panel.install_tweak("Demo", dylib, plist, None, self.data, self.root)
         self.assertEqual((done["removed"], done["springboard"], done["recovered"]), ("Demo", "hung", True))
