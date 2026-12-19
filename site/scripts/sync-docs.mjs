@@ -15,7 +15,7 @@ const github = 'https://github.com/everettjf/carryseed';
 // Repository file -> document id (its URL under /docs/), sidebar label and order.
 export const pages = [
   { src: 'docs/user-guide.md', id: 'user-guide', label: 'User guide', slug: '/' },
-  { src: 'docs/packages.md', id: 'packages', label: 'Packages & tweaks (Sileo)' },
+  { src: 'docs/packages.md', id: 'packages', label: 'Packages & tweaks (Irisin)' },
   { src: 'docs/agents.md', id: 'agents', label: 'Agents (MCP)' },
   { src: 'docs/tweak-development.md', id: 'tweak-development', label: 'Developing tweaks' },
   { src: 'KNOWN-ISSUES.md', id: 'known-issues', label: 'Known issues', cut: "The rest of this file is iDroid's" },
