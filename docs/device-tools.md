@@ -114,8 +114,9 @@ to the Mac.
    carryseed push file=$HOME/.ssh/id_ed25519.pub path=/var/root/key.pub
    carryseed exec sh="mkdir -p /var/jb/var/mobile/.ssh"
    carryseed exec sh="cp /var/root/key.pub /var/jb/var/mobile/.ssh/authorized_keys"
-   carryseed exec sh="chown -R mobile /var/jb/var/mobile/.ssh"
-   carryseed exec sh="chmod -R go= /var/jb/var/mobile/.ssh"
+   carryseed exec sh="chown -R 501:501 /var/jb/var/mobile/.ssh"
+   carryseed exec sh="chmod 700 /var/jb/var/mobile/.ssh"
+   carryseed exec sh="chmod 600 /var/jb/var/mobile/.ssh/authorized_keys"
    ```
 
 2. Forward the port. Ports below 1024 get 10000 more on the Mac:
