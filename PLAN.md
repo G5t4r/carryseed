@@ -753,7 +753,7 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
      - 不取：SHM GPU RPC v3（新传输层）、reims-vgpu 0044–0052（约 3500 行）、`displaySyncEnabled = NO`（main 明确不要）、libkrun 0004–0007、`entry.S` 快路径和各种缓存（跟了四个修复提交，且是在骁龙上验证的）、放松磁盘同步和 `mitigations=off`（耐久与安全的代价）、全局 `-O3 -march`、fwprep 多禁约 30 个守护进程（改了固件行为）。
    - [ ] issue #1（微信启动即崩溃，`brk` 在同一个地址）：已回复近期会尝试。先查这个 `brk` 是缺了哪个内核行为；微信的风控很严，能启动不等于能登录，登录和风控不在范围内（不做绕过检测）。
    - [ ] issue #6（M1 Max 黑屏）：等对方确认；PR #13 合并后请对方再试。
-4. **0.10 设备上的开发工具**（2026-12-19 用户定：原来排在 0.9.13 之后的这一段改成 0.10）：
+4. **0.10 设备上的开发工具**（2026-12-19 用户定：原来排在 0.9.13 之后的这一段改成 0.10）。**已完成**：0.10.0 到 0.10.16 都在 2026-12-19 发布，0.10.16（build 93）是最后一版，下一版是 0.11（Skydive，走 B）：
    - [x] 0.10.0 Irisin（包管理器）：新开包的设备装 Irisin 5.1.11，不再装 Sileo（2026-12-19 用户定：Irisin 测试没问题就默认，能完全替代就只留 Irisin；已有设备的 Sileo 不动）。rootless（iPhone Duo）和 RootHide（iPhone 14）都走通：加源、安装、卸载、升级、重载主屏幕。为它改了三处底层，对 Sileo 的老设备同样生效：
      - 包的 LaunchDaemons 每次开机加载（`idroid-installd` 的 `loadJBDaemons`，跳过 Disabled 和引导包自带的 shshd）。Irisin 的安装全靠它的 root 守护进程 irisind。
      - 包里的 `launchctl` 除了重启类命令以外都转给真的 launchctl（Procursus 1.2.0，`fwprep jb` 按固定 SHA-256 下载，只取程序本身，放在 `usr/libexec/idroid/launchctl`）。以前是什么都不做的替身，包的安装脚本加载不了自己的守护进程。
