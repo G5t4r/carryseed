@@ -117,6 +117,8 @@ namespace {
 // since guest swaps are already paced and WindowServer composites CALayerHost on vsync),
 // skip redundant no-op setter calls on this layer, and flush real changes immediately.
 std::atomic<const void*> g_display_layer{nullptr};
+std::atomic<void (*)(const char*, ...)> g_display_say{nullptr};
+std::atomic<uint64_t> g_next_drawable_nils{0};
 
 using SetSizeFn = void (*)(id, SEL, CGSize);
 using SetObjFn = void (*)(id, SEL, id);
@@ -124,6 +126,7 @@ using SetFmtFn = void (*)(id, SEL, MTLPixelFormat);
 using SetBoolFn = void (*)(id, SEL, BOOL);
 using SetCSFn = void (*)(id, SEL, CGColorSpaceRef);
 using SetColorFn = void (*)(id, SEL, CGColorRef);
+using NextDrawableFn = id (*)(id, SEL);
 
 SetSizeFn g_orig_set_drawable_size = nullptr;
 SetObjFn g_orig_set_device = nullptr;
@@ -132,6 +135,7 @@ SetBoolFn g_orig_set_fb_only = nullptr;
 SetCSFn g_orig_set_colorspace = nullptr;
 SetColorFn g_orig_set_bg_color = nullptr;
 SetBoolFn g_orig_set_opaque = nullptr;
+NextDrawableFn g_orig_next_drawable = nullptr;
 
 inline bool is_display_layer(id self) {
   return (__bridge const void*)self == g_display_layer.load(std::memory_order_acquire);
@@ -245,7 +249,24 @@ void safe_set_opaque(id self, SEL _cmd, BOOL opaque) {
   }
 }
 
-void install_metal_layer_guards(CAMetalLayer* layer) {
+id safe_next_drawable(id self, SEL _cmd) {
+  id drawable = g_orig_next_drawable(self, _cmd);
+  if (!drawable && is_display_layer(self)) {
+    const uint64_t n = ++g_next_drawable_nils;
+    if (n <= 5 || n % 32 == 0) {
+      if (auto say = g_display_say.load(std::memory_order_acquire)) {
+        CAMetalLayer* l = (CAMetalLayer*)self;
+        say("the display: nextDrawable returned nil (%llu so far, %.0fx%.0f, sync=%d)",
+            (unsigned long long)n, l.drawableSize.width, l.drawableSize.height,
+            (int)l.displaySyncEnabled);
+      }
+    }
+  }
+  return drawable;
+}
+
+void install_metal_layer_guards(CAMetalLayer* layer, void (*say)(const char* fmt, ...)) {
+  g_display_say.store(say, std::memory_order_release);
   g_display_layer.store((__bridge const void*)layer, std::memory_order_release);
   static std::once_flag once;
   std::call_once(once, [] {
@@ -271,6 +292,9 @@ void install_metal_layer_guards(CAMetalLayer* layer) {
     if (Method m = class_getInstanceMethod(cls, @selector(setOpaque:)))
       g_orig_set_opaque = reinterpret_cast<SetBoolFn>(
           method_setImplementation(m, reinterpret_cast<IMP>(safe_set_opaque)));
+    if (Method m = class_getInstanceMethod(cls, @selector(nextDrawable)))
+      g_orig_next_drawable = reinterpret_cast<NextDrawableFn>(
+          method_setImplementation(m, reinterpret_cast<IMP>(safe_next_drawable)));
   });
 }
 
@@ -308,7 +332,7 @@ bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socke
     d.context.layer = d.layer;
     [CATransaction commit];
     [CATransaction flush];
-    install_metal_layer_guards(d.layer);
+    install_metal_layer_guards(d.layer, d.say);
   }
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
@@ -372,6 +396,7 @@ void DisplayOut::set_live(bool live) {
   if (d.live == live) return;
   d.live = live;
   send_packet(d.app, kLive, live, 0, 0);
+  d.say("the display: %s", live ? "live" : "fallback");
 }
 
 // MTLHeapDescriptor's setPinnedGPUAddress: (v@:Q, the method reims-vgpu's Metal platform pins a
