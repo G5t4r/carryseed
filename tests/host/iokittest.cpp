@@ -108,6 +108,11 @@ void cpu_reads(uint32_t) {}
 int32_t method(uint32_t, const std::vector<uint64_t>&, const std::string&, const Props*,
                std::vector<uint64_t>&, std::vector<uint8_t>&) { return -1; }
 uint64_t trap(uint32_t, const uint64_t*) { return 0; }
+bool read_values(uint32_t, uint32_t*, std::vector<uint8_t>*) { return false; }
+int32_t write_values(uint32_t, const std::vector<uint8_t>&, uint32_t*) { return -1; }
+int32_t update_values(uint32_t,
+                      int32_t (*)(const uint8_t*, size_t, std::vector<uint8_t>&, void*),
+                      void*, uint32_t*) { return -1; }
 }  // namespace iosurface
 
 namespace ipc {

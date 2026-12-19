@@ -582,6 +582,28 @@ int main() {
       check(set(2, 0x10) == 0 && at[57] == 2 && at[100] == 0, "another one set later does not bring it back");
       check(take(id, 0x3fffff) == 0 && at[56] == 0 && at[57] == 0, "all of them taken away");
       check(take(id + 1, 0x4000) != 0, "there is none to take from a surface that does not exist");
+
+      // Values dictionary round-trip, atomic update_values, and capacity overflow rejection.
+      {
+        std::vector<uint8_t> blob = {0xd3, 0x00, 0x00, 0x00, 0x01, 0x02};
+        uint32_t seed1 = 0, seed2 = 0, read_seed = 0;
+        std::vector<uint8_t> got;
+        check(iosurface::write_values(id, blob, &seed1) == 0 && seed1 > 0, "write_values stores blob");
+        check(iosurface::read_values(id, &read_seed, &got) && read_seed == seed1 && got == blob,
+              "read_values returns stored blob and seed");
+        auto append_byte = [](const uint8_t* cur, size_t cur_len, std::vector<uint8_t>& next, void*) -> int32_t {
+          next.assign(cur, cur + cur_len);
+          next.push_back(0x99);
+          return 0;
+        };
+        check(iosurface::update_values(id, append_byte, nullptr, &seed2) == 0 && seed2 == seed1 + 1,
+              "update_values mutates atomically and bumps seed");
+        check(iosurface::read_values(id, &read_seed, &got) && got.size() == blob.size() + 1 && got.back() == 0x99,
+              "read_values reflects atomic update");
+        std::vector<uint8_t> huge(5000, 0xaa);
+        check(iosurface::write_values(id, huge, &seed2) == static_cast<int32_t>(0xe00002d5),
+              "write_values rejects > 4064-byte payload with kIOReturnNoSpace");
+      }
       const uint64_t a[6] = {id};
       iosurface::trap(5, a);  // its last reference, and its file
     }
