@@ -18,8 +18,10 @@ can be tried on both of its screens and with the hinge at any angle, which no ph
 desk does on command.
 
 This is the first stage of [the plan](https://github.com/everettjf/carryseed/blob/main/PLAN-0.9.md)
-for Carryseed as a tweak development platform. Crash reports with symbols, tools for reading
-the system's own code, and a debugger are the stages after it.
+for Carryseed as a tweak development platform. Crash reports came in 0.9.11
+([below](#reading-a-crash-report)) and an IDE on the device in 0.10.1
+([below](#on-the-device-apelin)); tools for reading the system's own code are in
+[mtweak](https://mtweak.dev/docs/agent/), and a debugger is not there yet.
 
 ## Set up, once
 
