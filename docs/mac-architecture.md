@@ -42,6 +42,7 @@ The app and the VM talk over vsock. The service's ports in the VM appear to the 
 | 8080 | The web panel: installing apps, the list of installed apps, packages |
 | 27045 | iOS's volume level |
 | 27046 | The camera |
+| 27048 | Forwards (`carryseed forward`): a connection names a TCP port and becomes that port's at 127.0.0.1 in the VM |
 
 Metal calls go over their own vsock connection, from `ikernel` to `gpu-host`. The network goes
 through gvproxy (virtio-net).

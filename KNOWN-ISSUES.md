@@ -153,6 +153,11 @@ Also known:
   Paste in the toolbar. Nothing goes from iOS to the Mac, files and other kinds do not go
   across, and a copy made by touch inside iOS (Copy in a menu) is not noticed: Command-V then
   pastes the Mac's if that changed since. Not on Apple Watch.
+- Ports (since 0.10.2): what listens in iOS is reached from the Mac only through
+  `carryseed forward` ([guide](docs/packages.md#reach-a-port-of-the-device-from-the-mac)), TCP
+  only, until the device stops; there is no window for it yet. The OpenSSH package's server does
+  not answer on port 22 (launchd's start per connection does not work here): run `sshd` on
+  another port by hand.
 - Developing tweaks (since 0.9, [guide](docs/tweak-development.md)): tried on an iPhone Duo, an
   iPhone 14 and (since 0.9.3) an iPad mini with rootless packages on a Mac with an M6. Not tried: a real Theos project (a package made
   with `dpkg-deb` was), RootHide (`tweak setup` refuses it; install

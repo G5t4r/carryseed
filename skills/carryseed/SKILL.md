@@ -153,6 +153,8 @@ carryseed exec user=mobile -- /var/jb/usr/bin/id     # a program by its full pat
 carryseed push file=/path/on/mac path=/var/mobile/x  # a file into iOS
 carryseed pull path=/var/mobile/x.log file=/tmp/x.log
 carryseed kill bundle=com.apple.Preferences          # end an app, then `open` it afresh
+carryseed forward port=8000                          # this Mac's 127.0.0.1:8000 reaches the device's TCP port 8000 (below 1024: 10000 more, 22 -> 10022; or local=M)
+carryseed forward list                               # a device's forwards; `forward remove local=M` ends one; all end when the device stops
 ```
 
 The loop:

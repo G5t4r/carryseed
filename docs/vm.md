@@ -63,6 +63,10 @@ web, volume and camera links. Through krun-vm's Unix socket for each, vsock conn
 thread, so the display stream never delays touches and keys. (The app does not dial the
 VM's NAT address: macOS Local Network privacy refuses that without a prompt.)
 On quit the app connects to a guest-only vsock listener on 27044 to signal PID 1 directly.
+vsock port 27048 is the one for forwards (`carryseed forward`): the app listens on a port of
+the Mac's loopback, and each connection there names a TCP port to `vm/vsock-relay`, which
+connects it to that port at 127.0.0.1 in the VM. ikernel keeps iOS's listening sockets on the
+VM's loopback interface, so this is the only way in to them.
 After 15 seconds it ends krun-vm if needed. Check the log for failed mounts or missing poweroff messages.
 
 ## Kernel source and redistribution

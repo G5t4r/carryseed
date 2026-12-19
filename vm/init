@@ -156,7 +156,7 @@ echo 1024 > /sys/block/vdb/queue/read_ahead_kb
 [ -z "$kernel_args" ] || export IDROID_ARGS="$kernel_args"
 [ -z "$packages" ] || export IDROID_PACKAGES="$packages"
 log "Starting vsock relay"
-/usr/bin/python3 -I /sbin/carryseed-vsock-relay 27042 27043 8080 27045 27046 &
+/usr/bin/python3 -I /sbin/carryseed-vsock-relay 27042 27043 8080 27045 27046 any:27048 &
 log "Starting Carryseed"
 /usr/bin/tini -s -g -- /opt/idroid/docker/entrypoint.sh &
 service=$!

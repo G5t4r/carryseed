@@ -3503,7 +3503,8 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         return ControlDevice(id: vm.device.id, name: vm.device.name, model: model.name, system: model.os,
                              family: model.family.rawValue, state: vm.active ? vm.state : "Stopped",
                              panelPort: on ? vm.ports[0] : nil, web: on ? vm.webPanelURL : nil,
-                             turn: view.turn, front: window.isMainWindow, develop: vm.develops)
+                             turn: view.turn, front: window.isMainWindow, develop: vm.develops,
+                             relay: on ? vm.forwardSocket : nil)
     }
 
     // An agent's side of the window (ControlService): what it does, whether agents are stopped,

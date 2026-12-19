@@ -52,6 +52,90 @@ private func loopbackListener() throws -> (Int32, UInt16) {
     return (listener, UInt16(bigEndian: address.sin_port))
 }
 
+// A port of this Mac (127.0.0.1 alone) joined to a TCP port inside a running device
+// (ControlService's `forward`). Each connection goes to the VM's relay for forwards
+// (vm/vsock-relay, vsock port 27048: `relay` is krun-vm's socket for it), names the port, and
+// is connected to it at 127.0.0.1 in the VM, where everything iOS listens on is. `relay` lies
+// in the directory of one run of the device, so a forward ends with that run (`stale`).
+final class PortForward: @unchecked Sendable {
+    static let relayPort = 27048
+    let local: UInt16
+    let port: UInt16
+    let device: String
+    let relay: String
+    private let source: DispatchSourceRead
+
+    init(local: UInt16, port: UInt16, device: String, relay: String) throws {
+        (self.local, self.port, self.device, self.relay) = (local, port, device, relay)
+        let listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard listener >= 0 else { throw systemError() }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = local.bigEndian
+        address.sin_addr.s_addr = in_addr_t(INADDR_LOOPBACK).bigEndian
+        // A port something on this Mac answers on is taken, also one bound to every address
+        // (AirPlay's *:5000), which a bind to 127.0.0.1 with SO_REUSEADDR would not notice.
+        // SO_REUSEADDR itself is for a forward made again right after it was removed.
+        let probe = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        let answered = probe >= 0 && withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(probe, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
+        if probe >= 0 { close(probe) }
+        guard !answered else { close(listener); throw NSError(domain: NSPOSIXErrorDomain, code: Int(EADDRINUSE)) }
+        var one: Int32 = 1
+        _ = setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 && listen(listener, 16) == 0
+            }
+        }
+        guard bound, fcntl(listener, F_SETFL, O_NONBLOCK) == 0 else { let error = systemError(); close(listener); throw error }
+        source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .global())
+        source.setEventHandler {
+            while true {
+                let client = accept(listener, nil, nil)
+                if client < 0 { if errno == EINTR || errno == ECONNABORTED { continue }; return }
+                var one: Int32 = 1
+                _ = setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+                _ = setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
+                Thread.detachNewThread { Self.serve(client, port: port, relay: relay) }
+            }
+        }
+        source.setCancelHandler { close(listener) }
+        source.resume()
+    }
+
+    deinit { source.cancel() }
+
+    /// The run of the device it went to is over.
+    var stale: Bool { !FileManager.default.fileExists(atPath: relay) }
+
+    // Names the port to the relay, and joins the two once the relay says something listens there.
+    private static func serve(_ client: Int32, port: UInt16, relay: String) {
+        guard let guest = connectUnix(relay) else { close(client); return }
+        var one: Int32 = 1
+        _ = setsockopt(guest, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var limit = timeval(tv_sec: 10, tv_usec: 0)
+        _ = setsockopt(guest, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        let line = Array("\(port)\n".utf8)
+        var answer = [UInt8](repeating: 0, count: 3)
+        var got = 0
+        if write(guest, line, line.count) == line.count {
+            while got < 3 {
+                let n = read(guest, &answer[got], 3 - got)
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 { break }
+                got += n
+            }
+        }
+        guard got == 3, answer == Array("ok\n".utf8) else { close(client); close(guest); return }
+        limit = timeval(tv_sec: 0, tv_usec: 0)
+        _ = setsockopt(guest, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        PortBridge.relay(client, guest)
+    }
+}
+
 // The socket gpu-host shows the screen through (gpu/host/display_out_mac.mm), while the VM runs;
 // nil otherwise.
 final class HostDisplaySocket: @unchecked Sendable {
@@ -114,7 +198,7 @@ final class PortBridge: @unchecked Sendable {
         }
     }
 
-    private static func relay(_ client: Int32, _ guest: Int32) {
+    fileprivate static func relay(_ client: Int32, _ guest: Int32) {
         blocking(guest)
         blocking(client)
         var one: Int32 = 1
@@ -141,6 +225,11 @@ final class PortBridge: @unchecked Sendable {
 
 @MainActor
 final class GuestVM: NSObject {
+    /// The socket of the VM's relay for forwards (PortForward), while the device runs.
+    var forwardSocket: String? {
+        displaySocket.path.map { (($0 as NSString).deletingLastPathComponent as NSString).appendingPathComponent("\(PortForward.relayPort).sock") }
+    }
+
     let device: Device
     let displaySocket = HostDisplaySocket()
     var shouldStart: (() -> Bool)?

@@ -105,6 +105,30 @@ with tweaks loaded, Carryseed starts it without tweaks until iOS restarts, and s
 suspects. Remove or update that tweak in Irisin, then restart iOS to load tweaks again. ElleKit's own
 safe mode works too.
 
+## Reach a port of the device from the Mac
+
+What listens on a TCP port in iOS (a package's SSH server, a file manager's share, a debug
+server) is not reachable from outside the device: Carryseed keeps every listening port of iOS on
+the device's own loopback. Since 0.10.2 `carryseed forward` joins a port of this Mac to one:
+
+```sh
+carryseed forward port=2223            # this Mac's 127.0.0.1:2223 is the device's port 2223
+carryseed forward port=22              # ports below 1024 get 10000 more here: 127.0.0.1:10022
+carryseed forward port=8000 local=9000 # or name this Mac's port
+carryseed forward list
+carryseed forward remove local=9000
+```
+
+Only this Mac reaches it (127.0.0.1, never the network), and only what you forward. A forward
+lasts until the device stops or Carryseed quits. While nothing listens on the port in iOS, a
+connection is closed at once. It needs "Let agents control devices" in Settings > Agents, as the
+other commands that act on a device do. The device's own service ports (8080, 27042 to 27048)
+are not forwarded.
+
+The OpenSSH package's server does not answer on port 22 yet: launchd starts it per connection
+there, and that start does not work in Carryseed. Run it yourself on another port
+(`/var/jb/usr/sbin/sshd -D -p 2223`) and forward that one.
+
 ## Turn it off
 
 Choosing **Off** keeps what is installed: the packages stay where they are, and turning the same

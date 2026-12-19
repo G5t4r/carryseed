@@ -34,7 +34,8 @@
 extern char** environ;
 
 #define RAM_BASE "0x80000000"  // libkrun's aarch64 RAM, without firmware
-static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080};
+// 27048: the port for forwards (vm/vsock-relay's any:27048; the app's `forward`).
+static const uint32_t ports[] = {27042, 27043, 27044, 27045, 27046, 8080, 27048};
 // CARRYSEED_DEBUG_SHELL=1 (development): a root shell in the VM's Linux on SOCKETS-DIR/27047.sock.
 static const uint32_t debug_shell_port = 27047;
 

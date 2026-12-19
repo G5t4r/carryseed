@@ -92,6 +92,7 @@ earlier) and without it (2026-07-28).
 | `tilt`, `shake` | Hold the device at another pitch and roll, or shake it, for what reads the motion sensors |
 | `hinge` | Fold or unfold an iPhone Duo, or hold its hinge at an angle (`carryseed fold`, `unfold`, `hinge to=half`, `hinge angle=120`) |
 | `wait` | Wait until some text is on the screen, or gone from it |
+| `forward` | Join a port of this Mac (127.0.0.1) to a TCP port of the device, to reach what listens in iOS ([Packages](packages.md#reach-a-port-of-the-device-from-the-mac)) |
 
 Where several devices run, each tool takes the device's name or id; without one it means the
 device whose window is in front.

@@ -36,6 +36,8 @@ struct ControlDevice {
     let front: Bool
     /// Its user develops on it (Settings > General > Develop on this device).
     var develop = false
+    /// The socket of its relay for forwards, while it runs (GuestVM.forwardSocket).
+    var relay: String? = nil
 }
 
 @MainActor
@@ -689,6 +691,18 @@ final class ControlService: @unchecked Sendable {
             let answer = try ["start", "stop", "install"].contains(op) ? manage(op, request) : act(op, request)
             log(op, request, answer)
             return answer
+        case "forward":
+            guard Self.actions else {
+                throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
+            }
+            guard !stopped else { throw ControlError(message: Self.stoppedMessage) }
+            // Not one of the actions that wait for each other: a forward is often made while
+            // an `exec` still runs the very server it is for.
+            forwarding.lock()
+            defer { forwarding.unlock() }
+            let answer = try forward(request)
+            log(op, request, ["state": answer["address"] ?? answer["removed"] ?? "done"])
+            return answer
         case "push", "pull", "exec", "kill", "tweak", "log", "crash":
             guard Self.actions else {
                 throw ControlError(message: "Agents may look but not act: turn on \"Let agents control devices\" in Carryseed's Settings > Agents.")
@@ -908,6 +922,70 @@ final class ControlService: @unchecked Sendable {
     // starts again with it. The device's own panel does the work (docker/web-panel.py,
     // api/dev/…), and only on a device started with Develop on. All of it is as root inside
     // that iOS; nothing of it reaches the Mac beyond the files named here.
+
+    // MARK: Ports
+    //
+    // A port of this Mac joined to a TCP port of a running device (PortForward): what listens
+    // in iOS (sshd, a file share, a debug server) is reached at 127.0.0.1 here, and from
+    // nowhere else. A forward lasts until its device stops or Carryseed quits.
+
+    private var portForwards = [UInt16: PortForward]()  // by this Mac's port; under `forwarding`
+    private let forwarding = NSLock()
+    /// The device's own service (GuestVM's bridges, the shutdown port, the debug shell, the
+    /// relay): reached through the commands here, with their checks, and not through a forward.
+    private static let ownPorts: Set<Int> = [8080, 27042, 27043, 27044, 27045, 27046, 27047, 27048]
+
+    private func forward(_ request: [String: Any]) throws -> [String: Any] {
+        let device = try device(request)
+        func number(_ key: String) throws -> Int? {
+            guard let value = request[key] else { return nil }
+            guard let number = value as? Double, number == number.rounded(), (1...65535).contains(Int(number)) else {
+                throw ControlError(message: "\"\(key)\" is a port: 1 to 65535.")
+            }
+            return Int(number)
+        }
+        portForwards = portForwards.filter { !$0.value.stale }
+        func entry(_ forward: PortForward) -> [String: Any] {
+            ["local": Int(forward.local), "port": Int(forward.port), "address": "127.0.0.1:\(forward.local)"]
+        }
+        let action = request["action"] as? String ?? (request["port"] != nil ? "add" : "list")
+        switch action {
+        case "list":
+            let mine = portForwards.values.filter { $0.device == device.id }.sorted { $0.local < $1.local }
+            return ["device": device.id, "forwards": mine.map(entry)]
+        case "add":
+            guard let port = try number("port") else { throw ControlError(message: "`forward` needs \"port\": the port in iOS.") }
+            guard !Self.ownPorts.contains(port) else { throw ControlError(message: "Port \(port) is Carryseed's own in the device, not iOS's.") }
+            guard let relay = device.relay else { throw ControlError(message: "\(device.name) is not running.") }
+            // This Mac's port: the same one, or 10000 more for the ports only root may listen on.
+            let local = try number("local") ?? (port < 1024 ? port + 10000 : port)
+            guard local >= 1024 else { throw ControlError(message: "\"local\" is a port of this Mac from 1024 up.") }
+            if let had = portForwards[UInt16(local)] {
+                guard had.device == device.id, Int(had.port) == port else {
+                    let whose = devices().first { $0.id == had.device }?.name ?? "another device"
+                    throw ControlError(message: "This Mac's port \(local) already goes to port \(had.port) of \(whose): `forward remove local=\(local)` there first, or give another \"local\".")
+                }
+                return ["device": device.id].merging(entry(had)) { a, _ in a }
+            }
+            let made: PortForward
+            do { made = try PortForward(local: UInt16(local), port: UInt16(port), device: device.id, relay: relay) }
+            catch let error as NSError where error.code == Int(EADDRINUSE) {
+                throw ControlError(message: "This Mac's port \(local) is in use: give another with local=PORT.")
+            } catch { throw ControlError(message: "This Mac's port \(local) cannot be listened on: \(error.localizedDescription)") }
+            portForwards[UInt16(local)] = made
+            show(device, ControlMark(text: "Forward port \(port)", from: nil, to: nil))
+            return ["device": device.id, "note": "Until the device stops or Carryseed quits."].merging(entry(made)) { a, _ in a }
+        case "remove":
+            guard let local = try number("local") else { throw ControlError(message: "`forward remove` needs \"local\": this Mac's port, as `forward list` gives it.") }
+            guard let had = portForwards[UInt16(local)], had.device == device.id else {
+                throw ControlError(message: "This Mac's port \(local) is not forwarded to \(device.name).")
+            }
+            portForwards[UInt16(local)] = nil
+            return ["device": device.id, "removed": local]
+        default:
+            throw ControlError(message: "`forward` takes add, list or remove.")
+        }
+    }
 
     private func developing(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)

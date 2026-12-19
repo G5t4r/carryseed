@@ -15,7 +15,7 @@
 
 import Foundation
 
-let serverVersion = "0.10.1"
+let serverVersion = "0.10.2"
 
 var socketPath: String {
     if let path = ProcessInfo.processInfo.environment["CARRYSEED_CONTROL_SOCKET"], !path.isEmpty { return path }
@@ -194,6 +194,10 @@ let tools: [[String: Any]] = [
           "match": ["type": "string", "description": "Only lines containing this text."] as [String: Any],
           "previous": ["type": "boolean", "description": "The run before the current one."] as [String: Any]],
          readOnly: true),
+    tool("forward", "Reach a port of the device from this Mac", "Joins a port of this Mac (127.0.0.1 alone) to a TCP port of a running device, so that what listens in iOS (sshd, a file share, a debug server) is reached from the Mac. action=add with port=N (the default when a port is given) answers the address to connect to; without local=M this Mac's port is the same number, or 10000 more for ports below 1024 (22 becomes 10022). action=list gives a device's forwards, action=remove with local=M ends one. A forward lasts until the device stops or Carryseed quits. A connection is closed at once while nothing listens on the port in iOS.",
+         ["action": ["type": "string", "enum": ["add", "list", "remove"], "description": "add (the default with a port), list (the default without) or remove."] as [String: Any],
+          "port": ["type": "integer", "description": "The port in iOS."] as [String: Any],
+          "local": ["type": "integer", "description": "This Mac's port, from 1024 up."] as [String: Any]]),
     tool("crash", "Read iOS's crash reports", "The crash reports of a running device: one is written when a process dies of a fault or an abort (a bad pointer in a tweak, an uncaught exception, a failed assertion), into iOS's own /var/mobile/Library/Logs/CrashReporter, where iOS's tools read them too. action=list lists them, the newest first (`name` keeps one process's: its name, or an app's bundle identifier). action=show reads one: the newest (of `name`, if given) or the one `report` names; `summary` holds why it ended, the frames of the thread that crashed as image + offset, and the images loaded that are not the system's (a tweak in the frames is the likely cause); full=true adds the report's own text (JSON, large).",
          ["action": ["type": "string", "enum": ["list", "show"], "description": "list (default) or show."] as [String: Any],
           "name": ["type": "string", "description": "A process's name (SpringBoard) or an app's bundle identifier."] as [String: Any],
@@ -417,6 +421,8 @@ func usage() -> Never {
       log [bundle=BUNDLE] [lines=N] [match=TEXT] [previous=true]
                                                 what SpringBoard (or an app) printed: NSLog,
                                                 stderr, stdout; previous: the run before
+      forward port=N [local=M]                  this Mac's 127.0.0.1:M (N, or 10000+N below 1024) reaches the device's port N
+      forward list | forward remove local=M     a device's forwards; end one
       crash list [name=PROCESS]                 iOS's crash reports, the newest first
       crash show [name=PROCESS] [report=FILE.ips] [out=FILE]
                                                 one report (the newest): why, and the crashed
@@ -460,8 +466,9 @@ if let dashes = rest.firstIndex(of: "--") {
     request["argv"] = Array(rest[(dashes + 1)...])
     rest = Array(rest[..<dashes])
 }
-// `tweak install|list|remove|setup`, `crash list|show`: the first word is what to do.
-if command == "tweak" || command == "crash", let action = rest.first, !action.contains("=") {
+// `tweak install|list|remove|setup`, `crash list|show`, `forward add|list|remove`: the first
+// word is what to do.
+if command == "tweak" || command == "crash" || command == "forward", let action = rest.first, !action.contains("=") {
     request["action"] = action
     rest.removeFirst()
 }

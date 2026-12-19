@@ -188,6 +188,7 @@ device set up before 0.10).
 | `push file=FILE path=/path/in/ios [owner=mobile] [mode=755]` | Copies a file of the Mac into iOS (up to 256 MB). |
 | `pull path=/path/in/ios file=FILE` | Copies a file of iOS to the Mac. |
 | `kill bundle=BUNDLE` | Ends an app, to open it again with `open`. |
+| `forward port=N [local=M]`, `forward list`, `forward remove local=M` | Joins this Mac's 127.0.0.1:M to the device's TCP port N (a debug server, an SSH server), until the device stops. |
 
 Each takes `device=NAME` where several devices are running. `carryseed mcp` has the same as
 tools (`tweak`, `log`, `exec`, `push`, `pull`, `kill`), and the
