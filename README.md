@@ -68,7 +68,7 @@ app's window.
   restarts SpringBoard and says whether it loaded; a tweak that crashes SpringBoard is taken out
   again, and `carryseed log` reads what SpringBoard and apps print. Two examples are in
   [examples/tweaks](examples/tweaks) ([guide](docs/tweak-development.md)). With the
-  [mtweak](https://mtweak.dev/docs/agent/) skill, a coding agent makes one from a sentence: open
+  [mtweak](https://mtweak.dev/docs/agent/) skill, a coding agent does most of the work: open
   an app's page and say what should change.
 
 Graphics go through the Mac's own Metal, and video playback and recording through the Mac's
