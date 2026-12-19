@@ -50,7 +50,7 @@ bool send_packet(int fd, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
 }  // namespace
 
 struct DisplayOut::Impl {
-  void (*say)(const char* fmt, ...);
+  void (*say)(const char* fmt, ...) = nullptr;
   CAContext* context = nil;
   CAMetalLayer* layer = nil;
   int listener = -1;
@@ -124,6 +124,16 @@ bool DisplayOut::start(uint32_t width, uint32_t height, const std::string& socke
     d.layer.bounds = CGRectMake(0, 0, width, height);
     d.layer.contentsScale = 1;
     d.layer.drawableSize = CGSizeMake(width, height);
+    d.layer.device = MTLCreateSystemDefaultDevice();
+    d.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    if (CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
+      d.layer.colorspace = srgb;
+      CGColorSpaceRelease(srgb);
+    }
+    d.layer.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+    d.layer.opaque = YES;
+    d.layer.framebufferOnly = NO;
+    d.layer.displaySyncEnabled = NO;
     d.context.layer = d.layer;
     [CATransaction commit];
     [CATransaction flush];
