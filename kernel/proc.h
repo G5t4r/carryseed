@@ -164,6 +164,11 @@ bool sandboxed(int32_t pid);
 // issetugid: whether this process's image changed its ids as it was entered (set-user-ID or
 // set-group-ID), or its parent's had when it forked (P_SUGID).
 bool issetugid();
+// dyld's dyld_all_image_infos: dyld names it (proc_info SET_DYLD_IMAGES) once it runs from the
+// shared cache, and task_info(TASK_DYLD_INFO) reports it, so a debugger or Inspector can walk
+// the process's images. Forgotten at exec until the new dyld names its own.
+void set_dyld_info(uint64_t addr, uint32_t size);
+bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint32_t* size);
 // Whether the managed opt-in ElleKit tweak injector was applied to this process by ikernel.
 bool tweak_injected(int32_t pid);
 // The sandbox data container path of a process (empty if uncontainerized).

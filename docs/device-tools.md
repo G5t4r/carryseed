@@ -90,6 +90,11 @@ on the Home Screen.
 A process viewer. Open it and it lists every process with its memory and processor use
 (0.10.4; before, it listed only its own daemon). Tried on rootless and RootHide.
 
+Select a process for its threads, open files and ports, and its **Loaded Modules** (0.10.12):
+every library in it, with a tweak's among them, which is how to see that a tweak loaded. Tried
+on a rootless iPhone Duo: backboardd's list, and Notes' 1,593 with a tweak's library found by
+name.
+
 In a shell, `ps -ax` as root lists the same processes.
 
 ## Fila

@@ -307,8 +307,17 @@ uint32_t task_info(int task, int32_t flavor, int32_t* out, uint32_t cap) {
       memcpy(out, v, 32);
       return 8;
     }
-    case 17:  // TASK_DYLD_INFO: all_image_info_addr, size, format (none registered)
-      return cap < 5 ? cap : 5;
+    case 17: {  // TASK_DYLD_INFO: all_image_info_addr, all_image_info_size (u64 each), format
+      if (cap < 5) return 0;
+      uint64_t addr = 0;
+      uint32_t size = 0;
+      if (proc::dyld_info_of_pid(ipc::pid_of_task(task), &addr, &size)) {
+        uint64_t v[2] = {addr, size};
+        memcpy(out, v, 16);
+        out[4] = 1;  // TASK_DYLD_ALL_IMAGE_INFO_64
+      }
+      return 5;
+    }
     case 25:  // TASK_WAIT_STATE_INFO (osfmk/mach/task_info.h: 2 u64 + 4 u32 = 8 words)
       return cap < 8 ? 0 : 8;
     case 20: {  // MACH_TASK_BASIC_INFO
@@ -372,7 +381,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     return -1;
   };
   if ((kind == Kobj::kTaskInfo && rq.id != gen::MIG_task_info_from_user &&
-       rq.id != gen::MIG_mach_port_space_basic_info && rq.id != gen::MIG_mach_vm_region_recurse) ||
+       rq.id != gen::MIG_mach_port_space_basic_info && rq.id != gen::MIG_mach_vm_region_recurse &&
+       rq.id != gen::MIG_mach_vm_read_overwrite && rq.id != gen::MIG_vm_read_overwrite) ||
       (kind == Kobj::kProcessorSet && rq.id != gen::MIG_processor_set_statistics)) {
     n = r.simple(MIG_BAD_ID);
     return 0;
@@ -1066,6 +1076,26 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint32_t name = arg<uint32_t>(rq, 0), disp = arg<uint32_t>(rq, 4);
       if (static_cast<int>(rq.kobj_data) != ipc::current_task()) { n = r.simple(KERN_INVALID_ARGUMENT); return 0; }
       n = r.ports(&name, &disp, 1);
+      return 0;
+    }
+    case gen::MIG_mach_vm_read_overwrite:
+    case gen::MIG_vm_read_overwrite: {
+      // (address, size, data) -> outsize: the target task's memory copied into the caller's
+      // own at data. A task read port (task_read_for_pid) allows it as a task port does.
+      int task = resolve_task();
+      uint64_t addr = arg<uint64_t>(rq, 0), size = arg<uint64_t>(rq, 8), data = arg<uint64_t>(rq, 16);
+      int32_t hp = task < 0 ? -1 : proc::host_pid_of(ipc::pid_of_task(task));
+      if (hp < 0 || rq.data_size < 24) { n = r.simple(KERN_INVALID_ARGUMENT); return 0; }
+      uint64_t copied = 0;
+      if (size) {
+        struct iovec l{reinterpret_cast<void*>(data), size}, rm{reinterpret_cast<void*>(addr), size};
+        if (process_vm_readv(hp, &l, 1, &rm, 1, 0) != static_cast<ssize_t>(size)) {
+          n = r.simple(1);  // KERN_INVALID_ADDRESS
+          return 0;
+        }
+        copied = size;
+      }
+      n = r.simple(KERN_SUCCESS, &copied, 8);
       return 0;
     }
     case gen::MIG_mach_vm_read: {

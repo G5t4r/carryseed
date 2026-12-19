@@ -267,9 +267,12 @@ Sys proc_info(Ctx& c, const uint64_t* a) {
       if (r.err) return r;
       return Sys::ok(15);
     }
+    case 0xf:  // SET_DYLD_IMAGES (proc_set_dyld_images): the caller's own dyld_all_image_infos
+      if (pid != self) return Sys::fail(d::EINVAL_);
+      proc::set_dyld_info(buf, static_cast<uint32_t>(cap));
+      return Sys::ok();
     case 5:   // SETCONTROL
     case 8:   // DIRTYCONTROL
-    case 0xf: // SET_DYLD_IMAGES
     case 0xe: // UDATA_INFO
       return Sys::ok();
     default:

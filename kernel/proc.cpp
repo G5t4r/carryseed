@@ -119,6 +119,8 @@ struct Proc {
   bool jetsam_set;                // runningboardd gave it a jetsam priority (band)
   int32_t jetsam_priority;
   bool sugid;                     // P_SUGID: its image changed its ids (setuid/setgid); issetugid
+  uint64_t dyld_info_addr;        // where dyld keeps its dyld_all_image_infos (TASK_DYLD_INFO)
+  uint32_t dyld_info_size;
 };
 
 struct Table {
@@ -720,6 +722,8 @@ void exec_image(const char* path_in, const char* const* argv_in, const char* con
     cr.svuid = cr.euid;
     cr.svgid = cr.egid;
     self().sugid = changed;
+    self().dyld_info_addr = 0;  // the new image's dyld says where its own is
+    self().dyld_info_size = 0;
     if (changed) ILOG(kLoad, "exec %s: set-id, euid %u egid %u", path_buf, cr.euid, cr.egid);
   }
   // The Sandbox policy puts a program into a sandbox as it is entered when its signature
@@ -1477,6 +1481,8 @@ trap::Sys fork() {
     p.start_abstime = commpage::absolute_time();
     p.sandboxed = self().sandboxed;
     p.sugid = self().sugid;
+    p.dyld_info_addr = self().dyld_info_addr;  // the same memory, so the same dyld state
+    p.dyld_info_size = self().dyld_info_size;
     memcpy(p.container, self().container, sizeof p.container);
     p.task = slot;
     snprintf(p.path, sizeof p.path, "%s", self().path);
@@ -1577,6 +1583,18 @@ int assume_identity(uint32_t uid, uint32_t gid) {
 // (sandbox_check with no operation) and some insist on.
 void set_sandboxed() { self().sandboxed = true; }
 bool issetugid() { return self().sugid; }
+void set_dyld_info(uint64_t addr, uint32_t size) {
+  self().dyld_info_addr = addr;
+  self().dyld_info_size = size;
+}
+bool dyld_info_of_pid(int32_t pid, uint64_t* addr, uint32_t* size) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p || !p->dyld_info_addr) return false;
+  *addr = p->dyld_info_addr;
+  *size = p->dyld_info_size;
+  return true;
+}
 
 bool sandboxed(int32_t pid) {
   shm::Hold h(g->lock);
