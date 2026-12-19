@@ -84,6 +84,14 @@ func prepareData(root, ikernel string, lockscreen bool) error {
 			return err
 		}
 	}
+	// On visionOS, UXM blocks waiting for the absent IR-camera control expert unless
+	// RealityCameraUXMPlugin.plugin is denied (verified on RealityDevice14,1 24N124).
+	if isVision(root) {
+		if err := writePlist(filepath.Join(v, "mobile/Library/Preferences/com.apple.userexperiencemanagerd.plist"), map[string]any{
+			"PluginDenyList": []any{"RealityCameraUXMPlugin.plugin"}}); err != nil {
+			return err
+		}
+	}
 	// No lock screen: the phone is a window on an Android device, which has its own. With
 	// SpringBoard's SBDontLockEver the boot ends at the Home Screen, the screen stays on (no
 	// auto-lock) and the side button does not lock. Set as a managed preference of the user
