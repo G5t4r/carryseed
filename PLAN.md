@@ -777,6 +777,27 @@ M1–M4 的成果：Mac 上以 CPU 渲染运行，原生窗口、触控、键盘
    - CI 的 `loopdgram` 只在 CI（ubuntu-24.04-arm，`IDROID_TARGET=local`）上失败、设备里通过：已连接的客户端在服务端重启后 `write` 得到 ECONNREFUSED，即 `net_lo_reconnect` 没接上。读代码没找到原因（CI 的共享目录路径长，走的是 `/proc/self/fd/N/./udpPORT` 这种名字，设备里走短路径，这是已知的唯一差别），本机没有能复现的环境。
    - 这一晚看到、没修的：SpringBoard 在 Duo 上崩过一次（SIGBUS，reims-graphics 里 ImageIO 的 ASTC 拷贝按未压缩的 158×158 去读一个 25864 字节的 ASTC 文件，读过了映射的末尾）；locationd 每几分钟崩一次是栈溢出（sp 到了 8 MiB 主线程栈的底，像是无限递归）；Irisin 的两条外观警告；按需启动的 sshd 不给 banner；CI 上 loopdgram。
    - 版本号是顺序；摸底时一装就能用的那一项不单独发版。
+   - [x] 0.10.11（build 88）设置了 set-user-ID 位的程序以文件主人的身份运行，包里的 setuid 和 sticky 位保留下来（老设备修一次）；mobile 能用 `sudo`。
+   - [x] 0.10.12（build 89）Inspector 的 Loaded Modules：dyld 登记的 `dyld_all_image_infos` 记在进程上，`task_info(TASK_DYLD_INFO)` 照 XNU 回答；实现 `mach_vm_read_overwrite`（任务端口和只读任务端口）。
+
+**已知问题总表与后续版本（2026-12-19 整理，用户定"写进规划并开始"）**
+
+为什么总有新问题：ikernel 里没实现的调用记一笔、回个空答案（代码里这样的地方还有 92 处）。系统 App 早已跑通；OwnGoal 的工具专用内核里平时没人碰的角落，每接一个就踩到一个。今后不等用户撞上再修，主动把缺口扫出来（0.10.14）；几个修复攒成一版再发，不再一项一版。
+
+已知问题（不含"不做"的那些）：
+- 内核兼容：ssh 会话输出完不退出、`scp` 卡过一次；RootHide 上 `carryseed exec sh=` 找 `/var/jb` 的 shell；RootHide 的 `/var/tmp` 没有 sticky 位；CI 的 `loopdgram`；locationd 栈溢出反复崩；Duo 上 SpringBoard 一次 SIGBUS（ASTC）；`PROC_PIDREGIONPATHINFO` 没实现；Mach 异常缺主机一级、PROTECTED、非出错类和尸体；崩溃报告无符号；经链接启动的进程路径记链接本身（XNU 记目标）；ApelinWidgets 在 0.10.5 之后没复核。
+- Irisin：`irisin-cli` 找不到 App 目录；装 App 后误报 "Unable to add"；刚装好几秒内打开的 App 从副本运行。
+- 硬件和机型：Duo 展开瞬间黑屏、合上时偶有横着的帧、不能横屏、展开后相机预览黑、原始加速度计和陀螺仪无数据；旋转不转 CoreMotion 的重力；定位弹窗小地图黑、卫星图暗（HEVC）；iPad Air 的包、18 Pro 上的 tweak、M5 Mac、Fila 0.8.9 没验证。
+- Mac 端：剪贴板单向；端口转发无界面、无 UDP、重启不恢复。
+- PR：#14 Vision Pro（backboardd 反复中止）；#9 还有五项。
+
+顺序：
+- [ ] 0.10.13 收尾稳定：CI 的 `loopdgram` 变绿；ssh 会话不退出；RootHide 上 `exec sh=`；RootHide `/var/tmp` 的 sticky 位。
+- [ ] 0.10.14 主动排查：OwnGoal 六个工具和常用 App 都操作一遍，开着 `--log missing`，按次数补最常被调的缺口（含 `PROC_PIDREGIONPATHINFO`），每项对照这台 Mac 的 XNU 写测试；复核 Fila 0.8.9 和 ApelinWidgets。
+- [ ] 0.10.15 locationd 栈溢出、SpringBoard 的 ASTC SIGBUS。0.10 到此结束。
+- [ ] 0.11 Skydive（见下）。
+- [ ] 0.12（候选）Vision Pro（#14），#9 里真正有用的性能项。
+- [ ] 1.0 数据盘快照与回滚、自动更新、KNOWN-ISSUES 里能修的修完。
 5. **0.11 Skydive（内置助手）**（2026-12-19 用户定：由 0.10 改为 0.11.0；本文件里更早写的"0.10 Skydive""0.10 内置助手"指的都是它）：0.10 之后开始。动手前要用户定的三件事不变：用哪家模型或让用户自己选、key 存哪、语音是按住说话还是说出几个词自动开始。
 6. **1.0**：自动安装更新、数据盘快照、打磨。不提前。
 
