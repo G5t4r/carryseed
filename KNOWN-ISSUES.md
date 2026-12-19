@@ -20,13 +20,13 @@ Weather (no forecasts; see below), iTunes Store.
 **Partly**: Field Test (no SIM); Continuity and Xcode Previews (they serve a Mac or Xcode and show an
 empty screen on their own).
 
-**The Maps widget is black until it may use the location.** On a new iPhone Duo or iPad the
-Home Screen has a Maps widget, and it stays a black box with its two buttons until iOS has
-asked its question about it. Open Maps and answer "Allow “Maps” to use your location?", go
-Home, and answer "Allow widgets from “Maps” to use your location?" with Allow: the widget
-draws its map some seconds later (seen on an iPhone Duo, 0.9.4). The position is the one
-Carryseed gives iOS (Settings > Device > Location). Or hold the widget and remove it. Not
-compared with what a real device shows before the question is answered.
+**The Maps widget's map is black.** On a new iPhone Duo or iPad the Home Screen has a Maps
+widget, and where its map should be it is black, with its buttons (and the blue dot, once it
+may use the location) drawn over it. The Maps app draws its maps. Seen once drawing its map: right
+after "Allow widgets from “Maps” to use your location?" was answered with Allow; after the
+next start of the device it was black again. The cause is not found (the picture comes from
+MapKit's snapshot service, which draws off screen). Until then: hold the widget and choose
+Remove Widget.
 
 **Weather shows no forecasts.** It opens and draws its sky, but the app and its widget say
 "Weather Unavailable": every request to Apple's weather service is signed with FairPlay ("Mescal"),

@@ -214,9 +214,8 @@ iOS has no GPS here; the Mac app gives it a position. Choose it in Settings > De
   Services.
 - **None**: iOS gets no position.
 
-The Maps widget on the Home Screen of an iPhone Duo or iPad is black until it may use that
-position: open Maps and allow it there, then go Home and answer "Allow widgets from “Maps” to
-use your location?" with Allow.
+The Maps widget on the Home Screen of an iPhone Duo or iPad shows a black box where its map
+should be ([known issue](https://github.com/everettjf/carryseed/blob/main/KNOWN-ISSUES.md)): hold it and choose Remove Widget.
 
 Each iOS app still asks for permission the first time, as on a phone.
 
