@@ -233,6 +233,7 @@ int main(int argc, char** argv) {
   if (first_pid < 0) first_pid = strcmp(program, "/sbin/launchd") == 0 ? 1 : 100;
   ipc::init(first_pid);
   proc::init_first(first_pid);
+  path::make_tty_names();
   fileport::init();
   memobj::init();
   iosurface::init();

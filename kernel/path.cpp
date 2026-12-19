@@ -210,12 +210,39 @@ int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out
   if (guest_out) memcpy(guest_out, out, olen + 1);
   // Device nodes are the host's (null, zero, random, urandom, tty, ...).
   if (strncmp(out, "/dev/", 5) == 0 && olen < kMax) {
+    // A pseudo-terminal's slave has Darwin's name, /dev/ttysNNN, and is Linux's /dev/pts/N.
+    unsigned n = 0;
+    int used = 0;
+    if (olen == 12 && sscanf(out + 5, "ttys%3u%n", &n, &used) == 1 && used == 7) {
+      snprintf(host_out, kMax, "/dev/pts/%u", n);
+      if (access(host_out, F_OK) == 0) return 0;
+      // No terminal behind the name now: the name's own empty file (make_tty_names), so a
+      // listing of /dev finds every entry it names.
+      if (!to_host(out, host_out)) return darwin::ENAMETOOLONG_;
+      return 0;
+    }
     memcpy(host_out, out, olen + 1);
     return 0;
   }
   if (!to_host(out, host_out)) return darwin::ENAMETOOLONG_;
   ILOG(kPath, "path %s -> %s", guest, host_out);
   return 0;
+}
+
+// ttyname finds a terminal's name by listing /dev and comparing each entry's device with the
+// terminal's (lstat on /dev/NAME, which resolve() above leads to the pseudo-terminal). The
+// guest's /dev is the root's own directory, so the names are put there once, as empty files:
+// what one is comes from the path, and a name with no terminal behind it is that empty file.
+void make_tty_names() {
+  char dir[kMax];
+  if (!to_host("/dev", dir)) return;
+  for (unsigned n = 0; n < 256; ++n) {
+    char name[kMax + 16];
+    snprintf(name, sizeof name, "%s/ttys%03u", dir, n);
+    int fd = open(name, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0) return;  // a root that cannot be written: terminals stay nameless
+    close(fd);
+  }
 }
 
 namespace {

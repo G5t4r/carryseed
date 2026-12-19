@@ -17,6 +17,8 @@ inline bool has_nofollow_prefix(const char* guest) {
 }
 
 void set_root(const char* host_root);
+// The names of pseudo-terminals in the guest's /dev (path.cpp says why). Once, at boot.
+void make_tty_names();
 // roothide (--roothide): its jbroot as iOS sees it. A directory in it, or in its second
 // directory (/var/mobile/Containers/Shared/AppGroup/ of the same name), that has no ".jbroot"
 // of its own resolves one as a link to the jbroot, as roothide's runtime gives every

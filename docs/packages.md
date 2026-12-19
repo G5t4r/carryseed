@@ -52,8 +52,8 @@ Procursus, Chariz and Havoc in its sources files (and RootHide's on RootHide).
 From OwnGoal Packages these were tried, on rootless and RootHide:
 
 - **iGhostVT**, a terminal: since 0.10.3 it opens a shell (`zsh`, as `mobile`) with the
-  Procursus tools in its `PATH` (`apt`, `dpkg`, the core utilities). `tty` there says "not a
-  tty": the terminal has no name of iOS's kind yet, which programs that ask for it miss.
+  Procursus tools in its `PATH` (`apt`, `dpkg`, the core utilities). Since 0.10.6 the terminal
+  has a name as on iOS (`tty` says `/dev/ttys000`).
 - **Fila**, a file manager: opens and browses.
 - **Inspector**, a process viewer: since 0.10.4 it lists every process with its memory and
   processor use (before, only its own daemon). `ps -ax` in a root shell lists them since 0.10.3.

@@ -130,8 +130,8 @@ Also known:
   (Carryseed's installer registered it first). Irisin updating itself was not tried. Of the other
   OwnGoal apps, Xrash, Fila and Inspector were tried (they install and open, rootless and
   RootHide; Inspector lists every process since 0.10.4), Apelin builds a tweak since 0.10.1, and
-  iGhostVT, which stayed at "Connecting…", opens a shell since 0.10.3 (`tty` in it says "not a
-  tty"). The extensions of apps from packages (widgets, Live Activities) run since 0.10.5:
+  iGhostVT, which stayed at "Connecting…", opens a shell since 0.10.3 (and `tty` in it names
+  the terminal since 0.10.6). The extensions of apps from packages (widgets, Live Activities) run since 0.10.5:
   before, each ended as it started ("Invalid bundle record for current process").
 - An agent (since 0.7, [docs/agents.md](docs/agents.md)): what it types in a language other than
   plain English is pasted, which replaces what was on iOS's pasteboard (since 0.8; before, such

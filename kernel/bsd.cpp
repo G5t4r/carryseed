@@ -1604,11 +1604,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         int unlock = 0;
         return host(ioctl(fd, 0x40045431u, &unlock));
       }
-      if (req == 0x40807453u) {  // TIOCPTYGNAME -> Linux TIOCGPTN -> "/dev/pts/N"
+      if (req == 0x40807453u) {  // TIOCPTYGNAME -> Linux TIOCGPTN -> "/dev/ttysNNN" (path.cpp)
         unsigned int ptn = 0;
         if (ioctl(fd, 0x80045430u, &ptn) != 0) return Sys::fail(d::err(errno));
         char pty[128] = {};
-        snprintf(pty, sizeof pty, "/dev/pts/%u", ptn);
+        snprintf(pty, sizeof pty, ptn < 1000 ? "/dev/ttys%03u" : "/dev/pts/%u", ptn);
         if (a[2]) memcpy(gp<void>(a[2]), pty, sizeof pty);
         return Sys::ok();
       }
