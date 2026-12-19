@@ -64,6 +64,14 @@ struct Displays {
   std::atomic<bool> fresh[kDisplays];  // switched on, and nothing drawn on it since
   std::atomic<int> shown;
   std::atomic<int> hinged;  // the display the hinge says (-1: none told)
+  // Cross-process panel link coordination (e.g. visionOS, where backboardd owns HID and the panel
+  // TCP listener while wakeboardd owns IOMobileFramebuffer and swaps frames).
+  shm::Lock front_lock;                 // synchronizes front_surface swap vs front_lock() hold
+  std::atomic<int32_t> panel_owner;     // PID of the HID owner listening on the panel TCP port (0: none)
+  std::atomic<uint32_t> front_surface;  // IOSurfaceID of the current front buffer (0: none)
+  std::atomic<bool> front_on_host;      // whether the GPU host shows the front buffer directly
+  std::atomic<bool> power_on;           // power state of the shown display
+  std::atomic<uint32_t> panel_gen;      // bumped on cross-process present / settle / power updates
 };
 Displays* g_displays;
 }
@@ -74,6 +82,11 @@ void init_panel_power() {
   for (auto& on : g_displays->on) on.store(true);
   g_displays->shown.store(0);
   g_displays->hinged.store(-1);
+  g_displays->panel_owner.store(0);
+  g_displays->front_surface.store(0);
+  g_displays->front_on_host.store(false);
+  g_displays->power_on.store(true);
+  g_displays->panel_gen.store(0);
 }
 
 namespace {
@@ -1287,25 +1300,59 @@ void ool_reply(ReplySpec& out, const std::vector<uint8_t>& bytes) {
 struct FrontBuffer {
   std::mutex lock;  // its fields
   uint32_t id = 0;
-  hostlink::Picture picture{};
 };
 FrontBuffer g_front;
 // The surface a thread of the link reads: held for the read, so its pages stay.
 thread_local uint32_t t_front_read = 0;
 
-// The link's read of the front buffer. It holds the surface, not the front buffer's lock:
-// making the pixels current may wait for the GPU, whose work on the surface may wait for a
-// swap to be shown, and showing one takes the lock. (So a swap may come meanwhile, and what
-// is read is then a later picture of that surface: one that was or will be on the screen.)
+bool picture_of(const iosurface::Props& lay, void* base, hostlink::Picture* out) {
+  const uint32_t w = static_cast<uint32_t>(lay.width), h = static_cast<uint32_t>(lay.height);
+  const bool rgba16f = lay.pixel_format == 0x52476841 && lay.bytes_per_element == 8;  // RGhA
+  // Where the picture's rows are: the surface's own, or the colour plane of a 10-bit
+  // extended-range BGR plane and an 8-bit alpha one (what an iPhone Duo's compositor draws
+  // its framebuffers as on the GPU, once iOS takes the phone for no virtual machine), which
+  // the link reads alone. (From tiann/iDroid#2456.)
+  const iosurface::Plane& colour = lay.planes[0];
+  const bool xr = lay.plane_count == 2 && colour.bytes_per_element == 4 && colour.element_width == 1 &&
+                  colour.element_height == 1 && colour.width >= w && colour.height >= h;
+  const uint64_t first = xr ? colour.offset : lay.offset;
+  const uint64_t stride = xr ? colour.bytes_per_row : lay.bytes_per_row;
+  const uint64_t bpp = rgba16f ? 8 : 4;
+  const uint64_t row_bytes = uint64_t{w} * bpp;
+  uint64_t tail_rows = 0;
+  const bool valid_layout =
+      w && h && w <= 8192 && h <= 8192 && (rgba16f || lay.bytes_per_element == 4) &&
+      (lay.plane_count == 0 || xr) && (xr || lay.offset == 0) && lay.element_width == 1 &&
+      lay.element_height == 1 && stride >= row_bytes &&
+      !__builtin_mul_overflow(uint64_t{h - 1}, stride, &tail_rows) && first <= lay.alloc_size &&
+      tail_rows <= lay.alloc_size - first && row_bytes <= lay.alloc_size - first - tail_rows;
+  if (!valid_layout) return false;
+  if (out) *out = {static_cast<const uint8_t*>(base) + first, w, h, stride, rgba16f, xr};
+  return true;
+}
+
+// The link's read of the front buffer. It holds g_displays->front_lock only while reading the
+// current front_surface ID and acquiring an iosurface::hold() reference, so present() cannot
+// unhold the previous surface out from under it (in-process or cross-process), then releases the
+// lock before cpu_reads() so GPU waits cannot deadlock present().
 bool front_lock(hostlink::Picture* out) {
-  uint32_t id;
-  {
+  uint32_t id = 0;
+  iosurface::Props lay;
+  void* base = nullptr;
+  bool held = false;
+  if (g_displays) {
+    shm::Hold h(g_displays->front_lock);
+    id = g_displays->front_surface.load(std::memory_order_acquire);
+    if (id) held = iosurface::hold(id, &lay, &base);
+  } else {
     std::lock_guard<std::mutex> hold(g_front.lock);
     id = g_front.id;
-    iosurface::Props lay;
-    void* base = nullptr;
-    if (!id || !iosurface::hold(id, &lay, &base)) return false;
-    *out = g_front.picture;
+    if (id) held = iosurface::hold(id, &lay, &base);
+  }
+  if (!held) return false;
+  if (!picture_of(lay, base, out)) {
+    iosurface::unhold(id);
+    return false;
   }
   t_front_read = id;
   // (Where the GPU works on the surface in place, its pixels are made current first.)
@@ -1377,41 +1424,26 @@ void present(int display, uint32_t swap_id, uint32_t surface_id, bool by_host = 
       ILOG(kMissing, "framebuffer: swap %u names surface %u, which does not exist", swap_id, surface_id);
       return;
     }
-    uint32_t w = static_cast<uint32_t>(lay.width), h = static_cast<uint32_t>(lay.height);
-    const bool rgba16f = lay.pixel_format == 0x52476841 && lay.bytes_per_element == 8;  // RGhA
-    // Where the picture's rows are: the surface's own, or the colour plane of a 10-bit
-    // extended-range BGR plane and an 8-bit alpha one (what an iPhone Duo's compositor draws
-    // its framebuffers as on the GPU, once iOS takes the phone for no virtual machine), which
-    // the link reads alone. (From tiann/iDroid#2456.)
-    const iosurface::Plane& colour = lay.planes[0];
-    const bool xr = lay.plane_count == 2 && colour.bytes_per_element == 4 && colour.element_width == 1 &&
-                    colour.element_height == 1 && colour.width >= w && colour.height >= h;
-    const uint64_t first = xr ? colour.offset : lay.offset;
-    const uint64_t stride = xr ? colour.bytes_per_row : lay.bytes_per_row;
-    const uint64_t bpp = rgba16f ? 8 : 4;
-    const uint64_t row_bytes = uint64_t{w} * bpp;
-    uint64_t tail_rows = 0;
-    const bool valid_layout =
-        w && h && w <= 8192 && h <= 8192 && (rgba16f || lay.bytes_per_element == 4) &&
-        (lay.plane_count == 0 || xr) && (xr || lay.offset == 0) && lay.element_width == 1 &&
-        lay.element_height == 1 && stride >= row_bytes &&
-        !__builtin_mul_overflow(uint64_t{h - 1}, stride, &tail_rows) && first <= lay.alloc_size &&
-        tail_rows <= lay.alloc_size - first && row_bytes <= lay.alloc_size - first - tail_rows;
-    if (!valid_layout) {
+    if (!picture_of(lay, base, nullptr)) {
       ILOG(kMissing,
-           "framebuffer: swap %u surface %u invalid layout (%ux%u, format %08x, bpe=%u, stride=%llu, planes=%u, elem=%ux%u, alloc=%llu)",
-           swap_id, surface_id, w, h, lay.pixel_format, lay.bytes_per_element,
-           static_cast<unsigned long long>(lay.bytes_per_row), lay.plane_count,
+           "framebuffer: swap %u surface %u invalid layout (%llux%llu, format %08x, bpe=%u, stride=%llu, planes=%u, elem=%ux%u, alloc=%llu)",
+           swap_id, surface_id, static_cast<unsigned long long>(lay.width), static_cast<unsigned long long>(lay.height),
+           lay.pixel_format, lay.bytes_per_element, static_cast<unsigned long long>(lay.bytes_per_row), lay.plane_count,
            lay.element_width, lay.element_height, static_cast<unsigned long long>(lay.alloc_size));
       iosurface::unhold(surface_id);
       return;
     }
-    uint32_t old;
-    {
+    uint32_t old = 0;
+    if (g_displays) {
+      shm::Hold sh(g_displays->front_lock);
       std::lock_guard<std::mutex> hold(g_front.lock);
       old = g_front.id;
       g_front.id = surface_id;
-      g_front.picture = {static_cast<const uint8_t*>(base) + first, w, h, stride, rgba16f, xr};
+      g_displays->front_surface.store(surface_id, std::memory_order_release);
+    } else {
+      std::lock_guard<std::mutex> hold(g_front.lock);
+      old = g_front.id;
+      g_front.id = surface_id;
     }
     if (old) iosurface::unhold(old);
   }
