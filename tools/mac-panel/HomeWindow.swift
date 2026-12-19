@@ -18,7 +18,7 @@ protocol HomeWindowDelegate: AnyObject {
 }
 
 @MainActor
-final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTableViewDataSource {
+final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTableViewDataSource, NSMenuDelegate {
     private let store: DeviceStore
     private unowned let delegate: HomeWindowDelegate
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
@@ -136,6 +136,10 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         table.target = self
         table.doubleAction = #selector(primaryPressed)
         table.setAccessibilityLabel("Devices")
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        table.menu = menu
         list.documentView = table
 
         let add = NSButton(title: "New Device", target: self, action: #selector(newDevice))
@@ -395,6 +399,59 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         memoryText.stringValue = "Memory: \(device.memory / 1024) GiB"
     }
 
+    // MARK: Context Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow
+        guard store.devices.indices.contains(row) else {
+            let item = NSMenuItem(title: "New Device…", action: #selector(newDevice), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+            item.isEnabled = window.attachedSheet == nil
+            menu.addItem(item)
+            return
+        }
+        let device = store.devices[row]
+        let state = delegate.state(of: device)
+        let stopped = state == "Stopped"
+        let unavailable = device.model.unavailable
+
+        func add(_ title: String, symbol: String, action: Selector, enabled: Bool = true) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = device
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+
+        let primaryTitle = stopped ? "Start" : state == "Stopping" ? "Stopping…" : "Show Window"
+        let primaryEnabled = state != "Stopping" && ((unavailable == nil && device.connected && !device.moving) || !stopped)
+        add(primaryTitle, symbol: stopped ? "play.fill" : "macwindow", action: #selector(contextPrimary(_:)), enabled: primaryEnabled)
+        if !stopped && state != "Stopping" {
+            add("Stop", symbol: "stop.fill", action: #selector(contextStop(_:)))
+        }
+        menu.addItem(.separator())
+        add("Rename…", symbol: "pencil", action: #selector(contextRename(_:)))
+        add("Duplicate", symbol: "plus.square.on.square", action: #selector(contextDuplicate(_:)),
+            enabled: stopped && device.installed && !device.moving)
+        add("Move…", symbol: "folder", action: #selector(contextMove(_:)),
+            enabled: stopped && device.connected && !device.moving && window.attachedSheet == nil)
+        add("Show in Finder", symbol: "arrow.up.right.square", action: #selector(contextReveal(_:)))
+        menu.addItem(.separator())
+        add("Move to Trash…", symbol: "trash", action: #selector(contextDelete(_:)),
+            enabled: stopped && !device.moving)
+    }
+
+    @objc private func contextPrimary(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performPrimary(d) } }
+    @objc private func contextStop(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performStop(d) } }
+    @objc private func contextRename(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performRename(d) } }
+    @objc private func contextDuplicate(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performDuplicate(d) } }
+    @objc private func contextMove(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performMove(d) } }
+    @objc private func contextReveal(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performReveal(d) } }
+    @objc private func contextDelete(_ sender: NSMenuItem) { if let d = sender.representedObject as? Device { performDelete(d) } }
+
     // MARK: Actions
 
     @objc private func changeResource(_ sender: NSStepper) {
@@ -403,19 +460,33 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     }
 
     @objc private func primaryPressed() {
-        guard let selected, delegate.state(of: selected) != "Stopping" else { return }
-        guard selected.model.unavailable == nil || delegate.state(of: selected) != "Stopped" else { return }
-        delegate.openDevice(selected)
+        if let selected { performPrimary(selected) }
+    }
+
+    private func performPrimary(_ device: Device) {
+        let state = delegate.state(of: device)
+        guard state != "Stopping" else { return }
+        guard device.model.unavailable == nil || state != "Stopped" else { return }
+        guard (device.connected && !device.moving) || state != "Stopped" else { return }
+        delegate.openDevice(device)
         refreshStates()
     }
 
     @objc private func stopSelected() {
-        if let selected { delegate.stopDevice(selected) }
+        if let selected { performStop(selected) }
+    }
+
+    private func performStop(_ device: Device) {
+        delegate.stopDevice(device)
         refreshStates()
     }
 
     @objc private func revealSelected() {
-        if let selected { NSWorkspace.shared.activateFileViewerSelecting([selected.connected ? selected.storage : selected.folder]) }
+        if let selected { performReveal(selected) }
+    }
+
+    private func performReveal(_ device: Device) {
+        NSWorkspace.shared.activateFileViewerSelecting([device.connected ? device.storage : device.folder])
     }
 
     private func add(_ makeDevice: () throws -> Device) {
@@ -439,27 +510,35 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     }
 
     @objc private func duplicateSelected() {
-        guard let selected, delegate.state(of: selected) == "Stopped" else { return }
-        add { try store.duplicate(selected) }
+        if let selected { performDuplicate(selected) }
+    }
+
+    private func performDuplicate(_ device: Device) {
+        guard delegate.state(of: device) == "Stopped", device.installed, !device.moving else { return }
+        add { try store.duplicate(device) }
     }
 
     // Move…: where to (the same choice as New Device's Location), then a sheet with how far
     // the disk's copy is and Cancel while the files go.
     @objc private func moveSelected() {
-        guard let selected, delegate.state(of: selected) == "Stopped", selected.connected,
+        if let selected { performMove(selected) }
+    }
+
+    private func performMove(_ device: Device) {
+        guard delegate.state(of: device) == "Stopped", device.connected, !device.moving,
               window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "Move \(selected.name)"
-        alert.informativeText = "Its disk, with iOS and all its apps and files, goes to the place you choose. To another volume this copies it, which can take minutes."
+        alert.messageText = "Move \(device.name)"
+        alert.informativeText = "Its disk, with \(device.model.os) and all its apps and files, goes to the place you choose. To another volume this copies it, which can take minutes."
         let picker = LocationPicker()
         picker.button.frame = NSRect(x: 0, y: 0, width: 320, height: 26)
         alert.accessoryView = picker.button
         alert.addButton(withTitle: "Move")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn, delegate.state(of: selected) == "Stopped" else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, delegate.state(of: device) == "Stopped" else { return }
         let work = DiskMove()
-        let sheet = MoveSheet(name: selected.name, work: work)
-        store.move(selected, to: picker.location, work: work) { [weak self] error in
+        let sheet = MoveSheet(name: device.name, work: work)
+        store.move(device, to: picker.location, work: work) { [weak self] error in
             guard let self else { return }
             if sheet.window.sheetParent != nil { self.window.endSheet(sheet.window) }
             sheet.finish()
@@ -468,15 +547,18 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             if let error, (error as? CocoaError)?.code != .userCancelled { NSApp.presentError(error) }
         }
         // Still going (a copy, not a rename on one volume): show how far.
-        if selected.moving { window.beginSheet(sheet.window) }
+        if device.moving { window.beginSheet(sheet.window) }
         refreshStates()
     }
 
     @objc private func renameSelected() {
-        guard let selected else { return }
+        if let selected { performRename(selected) }
+    }
+
+    private func performRename(_ device: Device) {
         let alert = NSAlert()
-        alert.messageText = "Rename \(selected.name)"
-        let field = NSTextField(string: selected.name)
+        alert.messageText = "Rename \(device.name)"
+        let field = NSTextField(string: device.name)
         field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
@@ -486,23 +568,27 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         do {
-            try store.rename(selected, to: name)
+            try store.rename(device, to: name)
             delegate.devicesChanged()
         } catch { NSApp.presentError(error) }
     }
 
     @objc private func deleteSelected() {
-        guard let selected, delegate.state(of: selected) == "Stopped" else { return }
+        if let selected { performDelete(selected) }
+    }
+
+    private func performDelete(_ device: Device) {
+        guard delegate.state(of: device) == "Stopped", !device.moving else { return }
         let alert = NSAlert()
-        alert.messageText = "Move \(selected.name) to the Trash?"
-        alert.informativeText = selected.connected ? "This removes its apps, files and settings."
-            : "Its storage is not connected, so its disk stays there: \(selected.storage.path). Only its entry here is removed."
+        alert.messageText = "Move \(device.name) to the Trash?"
+        alert.informativeText = device.connected ? "This removes its apps, files and settings."
+            : "Its storage is not connected, so its disk stays there: \(device.storage.path). Only its entry here is removed."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-        guard alert.runModal() == .alertSecondButtonReturn, delegate.state(of: selected) == "Stopped" else { return }
+        guard alert.runModal() == .alertSecondButtonReturn, delegate.state(of: device) == "Stopped" else { return }
         do {
-            try store.delete(selected)
-            delegate.stopDevice(selected)
+            try store.delete(device)
+            delegate.stopDevice(device)
             delegate.devicesChanged()
         } catch { NSApp.presentError(error) }
     }
