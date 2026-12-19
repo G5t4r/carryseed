@@ -1098,6 +1098,21 @@ private final class SetupView: NSView {
 // An iPhone Duo's hinge under the toolbar's button: a slider from shut to flat, which holds
 // at its three stops, and a button for each of them. `changed` is told the angle, and whether
 // to sweep there (a button) or be there (the slider, whose steps are the sweep).
+/// A popover's content with room around it: the popover takes its size from this view, and
+/// a stack view's own insets did not keep the controls off the popover's round edges.
+private func padded(_ content: NSView) -> NSView {
+    let box = NSView()
+    content.translatesAutoresizingMaskIntoConstraints = false
+    box.addSubview(content)
+    NSLayoutConstraint.activate([
+        content.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 22),
+        content.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -22),
+        content.topAnchor.constraint(equalTo: box.topAnchor, constant: 18),
+        content.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -18),
+    ])
+    return box
+}
+
 private final class HingeControl: NSViewController {
     var changed: ((Float, Bool) -> Void)?
     private let slider = NSSlider(value: 0, minValue: 0, maxValue: 180, target: nil, action: nil)
@@ -1133,9 +1148,8 @@ private final class HingeControl: NSViewController {
         let stack = NSStackView(views: [slider, label, buttons])
         stack.orientation = .vertical
         stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
         buttons.widthAnchor.constraint(equalTo: slider.widthAnchor).isActive = true
-        view = stack
+        view = padded(stack)
         show(degrees)
     }
 
@@ -4045,10 +4059,11 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let popover = NSPopover()
         popover.contentViewController = control
         popover.behavior = .transient
-        // Under the toolbar, over the crease: the window folds about its middle, so the
-        // slider stays where it is under the pointer that drags it (under the toolbar's
-        // button it would move away as the window narrows).
-        popover.show(relativeTo: hingeAnchor, of: view, preferredEdge: .minY)
+        // Over the crease: the window folds about its middle, so the slider stays where it
+        // is under the pointer that drags it (at the toolbar's button it would move away as
+        // the window narrows). Above the screen, so that the fold it drives can be seen;
+        // macOS puts it below where there is no room above.
+        popover.show(relativeTo: hingeAnchor, of: view, preferredEdge: .maxY)
         hingeControl = control
         hingePopover = popover
     }
@@ -5231,8 +5246,7 @@ final class TiltControl: NSViewController {
         stack.orientation = .vertical
         stack.alignment = .trailing
         stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
-        view = stack
+        view = padded(stack)
     }
 
     @objc private func dragged(_ sender: NSSlider) {

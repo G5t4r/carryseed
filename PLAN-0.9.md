@@ -175,6 +175,10 @@
 
 - **双击**：`carryseed tap ... count=2`（MCP 的 `tap` 也有 `count`），两下间隔和手指一样近；`count=3` 是三击。起因是 mtweak 的 skill 让 agent 做"双击某处做某事"的 tweak 时没法验证。
 
+## 0.9.9 做完的（2026-12-18）
+
+- **弹出面板**：Hinge 和 Tilt 面板四周留出内边距（原来文字和按钮贴着圆角边）；Hinge 面板改为往上弹，不再挡住它正在折的屏幕（窗口贴着屏幕顶端、上方放不下时系统仍会翻到下面）。
+
 ## 风险
 
 - **18 Pro、Duo 上 ElleKit 能否工作**没验证过。缓存被改写过（函数开头的 `pacibsp` 可能是 NOP），ElleKit 跨 128 MB 的 hook 靠 `brk` 加 Mach 异常端口，而我们现在不投递异常。iPhone 14 上 0.4 验收时是好的；新机型可能需要给 ikernel 补 `EXC_BREAKPOINT` 投递，或限定只用近跳转。0.9.4 才碰，结果可能是"0.9 只支持 iPhone 14"。
