@@ -403,19 +403,33 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     }
 
     @objc private func primaryPressed() {
-        guard let selected, delegate.state(of: selected) != "Stopping" else { return }
-        guard selected.model.unavailable == nil || delegate.state(of: selected) != "Stopped" else { return }
-        delegate.openDevice(selected)
+        if let selected { performPrimary(selected) }
+    }
+
+    private func performPrimary(_ device: Device) {
+        let state = delegate.state(of: device)
+        guard state != "Stopping" else { return }
+        guard device.model.unavailable == nil || state != "Stopped" else { return }
+        guard (device.connected && !device.moving) || state != "Stopped" else { return }
+        delegate.openDevice(device)
         refreshStates()
     }
 
     @objc private func stopSelected() {
-        if let selected { delegate.stopDevice(selected) }
+        if let selected { performStop(selected) }
+    }
+
+    private func performStop(_ device: Device) {
+        delegate.stopDevice(device)
         refreshStates()
     }
 
     @objc private func revealSelected() {
-        if let selected { NSWorkspace.shared.activateFileViewerSelecting([selected.connected ? selected.storage : selected.folder]) }
+        if let selected { performReveal(selected) }
+    }
+
+    private func performReveal(_ device: Device) {
+        NSWorkspace.shared.activateFileViewerSelecting([device.connected ? device.storage : device.folder])
     }
 
     private func add(_ makeDevice: () throws -> Device) {
@@ -439,27 +453,35 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
     }
 
     @objc private func duplicateSelected() {
-        guard let selected, delegate.state(of: selected) == "Stopped" else { return }
-        add { try store.duplicate(selected) }
+        if let selected { performDuplicate(selected) }
+    }
+
+    private func performDuplicate(_ device: Device) {
+        guard delegate.state(of: device) == "Stopped", device.installed, !device.moving else { return }
+        add { try store.duplicate(device) }
     }
 
     // Move…: where to (the same choice as New Device's Location), then a sheet with how far
     // the disk's copy is and Cancel while the files go.
     @objc private func moveSelected() {
-        guard let selected, delegate.state(of: selected) == "Stopped", selected.connected,
+        if let selected { performMove(selected) }
+    }
+
+    private func performMove(_ device: Device) {
+        guard delegate.state(of: device) == "Stopped", device.connected, !device.moving,
               window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "Move \(selected.name)"
-        alert.informativeText = "Its disk, with iOS and all its apps and files, goes to the place you choose. To another volume this copies it, which can take minutes."
+        alert.messageText = "Move \(device.name)"
+        alert.informativeText = "Its disk, with \(device.model.os) and all its apps and files, goes to the place you choose. To another volume this copies it, which can take minutes."
         let picker = LocationPicker()
         picker.button.frame = NSRect(x: 0, y: 0, width: 320, height: 26)
         alert.accessoryView = picker.button
         alert.addButton(withTitle: "Move")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn, delegate.state(of: selected) == "Stopped" else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, delegate.state(of: device) == "Stopped" else { return }
         let work = DiskMove()
-        let sheet = MoveSheet(name: selected.name, work: work)
-        store.move(selected, to: picker.location, work: work) { [weak self] error in
+        let sheet = MoveSheet(name: device.name, work: work)
+        store.move(device, to: picker.location, work: work) { [weak self] error in
             guard let self else { return }
             if sheet.window.sheetParent != nil { self.window.endSheet(sheet.window) }
             sheet.finish()
@@ -468,15 +490,18 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
             if let error, (error as? CocoaError)?.code != .userCancelled { NSApp.presentError(error) }
         }
         // Still going (a copy, not a rename on one volume): show how far.
-        if selected.moving { window.beginSheet(sheet.window) }
+        if device.moving { window.beginSheet(sheet.window) }
         refreshStates()
     }
 
     @objc private func renameSelected() {
-        guard let selected else { return }
+        if let selected { performRename(selected) }
+    }
+
+    private func performRename(_ device: Device) {
         let alert = NSAlert()
-        alert.messageText = "Rename \(selected.name)"
-        let field = NSTextField(string: selected.name)
+        alert.messageText = "Rename \(device.name)"
+        let field = NSTextField(string: device.name)
         field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
@@ -486,23 +511,27 @@ final class HomeWindow: NSObject, NSWindowDelegate, NSTableViewDelegate, NSTable
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         do {
-            try store.rename(selected, to: name)
+            try store.rename(device, to: name)
             delegate.devicesChanged()
         } catch { NSApp.presentError(error) }
     }
 
     @objc private func deleteSelected() {
-        guard let selected, delegate.state(of: selected) == "Stopped" else { return }
+        if let selected { performDelete(selected) }
+    }
+
+    private func performDelete(_ device: Device) {
+        guard delegate.state(of: device) == "Stopped", !device.moving else { return }
         let alert = NSAlert()
-        alert.messageText = "Move \(selected.name) to the Trash?"
-        alert.informativeText = selected.connected ? "This removes its apps, files and settings."
-            : "Its storage is not connected, so its disk stays there: \(selected.storage.path). Only its entry here is removed."
+        alert.messageText = "Move \(device.name) to the Trash?"
+        alert.informativeText = device.connected ? "This removes its apps, files and settings."
+            : "Its storage is not connected, so its disk stays there: \(device.storage.path). Only its entry here is removed."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-        guard alert.runModal() == .alertSecondButtonReturn, delegate.state(of: selected) == "Stopped" else { return }
+        guard alert.runModal() == .alertSecondButtonReturn, delegate.state(of: device) == "Stopped" else { return }
         do {
-            try store.delete(selected)
-            delegate.stopDevice(selected)
+            try store.delete(device)
+            delegate.stopDevice(device)
             delegate.devicesChanged()
         } catch { NSApp.presentError(error) }
     }
