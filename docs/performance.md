@@ -81,3 +81,16 @@ Same Mac and device as above:
 What remains is mostly backboardd's compositor, which draws the still Home Screen about 10 times a second.
 On 0.10.26, an iPhone Duo device idles at 31 % (`krun-vm`) and 7 % (`gpu-host`), and an Apple Vision Pro device at 60 % and 20 %.
 
+## 0.10.27: `vm_region` asks the Linux kernel for one mapping
+
+`vm_region` (and `mach_vm_region` on another task) found its answer by reading the whole of `/proc/self/maps` and taking the first mapping that ended above the address: in a process of a few thousand mappings, some 18 µs a call.
+It now asks the Linux kernel for that one mapping with `PROCMAP_QUERY`, an ioctl on the same file since Linux 6.11 (the VM runs 6.12), and reads the text only where the kernel cannot answer.
+`tests/host/regiontest` checks the two answers agree on a live process, PROT_NONE mappings and shared ones among them.
+
+| Benchmark | 0.10.24 | 0.10.27 | XNU |
+| --- | ---: | ---: | ---: |
+| vm_region_5k | 90.77 | 3.91 | 1.91 |
+
+`stat` is still three to four times XNU's: ikernel walks the path a component at a time (`lstat` on each, to turn the guest's symbolic links into host paths), and most of the rest is the trap itself.
+Making it faster means remembering what each component is between calls, and forgetting it when any process renames or links over it; that is left for later.
+

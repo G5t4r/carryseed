@@ -1103,7 +1103,9 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
         if (fd >= 0) {
           memobj::MapsReader reader(want, vm::kGuestLo, vm::guest_hi());
           static thread_local char text[1 << 16];
-          for (;;) {
+          if (const int asked = reader.query(fd); asked >= 0) {
+            if (asked) lo = reader.lo, hi = reader.hi, off = reader.offset, prot = reader.prot, shared = reader.shared;
+          } else for (;;) {
             ssize_t got = read(fd, text, sizeof text);
             if (got <= 0) break;
             if (reader.take(text, static_cast<size_t>(got))) {

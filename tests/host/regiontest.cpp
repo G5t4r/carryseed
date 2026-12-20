@@ -4,6 +4,10 @@
 // plain sscanf of each line, with the text cut anywhere, and the notes of memory ikernel made
 // (kernel/region_notes.h) against a model that keeps every page. What the two answer
 // together is in memobjtest.cpp.
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <cstdio>
 #include <random>
@@ -91,6 +95,44 @@ void test_reader() {
   check(same, "the reader finds what sscanf of each line finds");
 }
 
+// The kernel's answer (PROCMAP_QUERY) against the reader of the text, on this process's own
+// mappings, a PROT_NONE one between others among them. Skipped on a kernel older than 6.11.
+void test_query() {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  char* m = static_cast<char*>(mmap(nullptr, 6 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  mprotect(m + page, page, PROT_NONE);
+  mprotect(m + 2 * page, page, PROT_READ);
+  mprotect(m + 3 * page, page, PROT_READ | PROT_EXEC);
+  char* sh = static_cast<char*>(mmap(nullptr, page, PROT_READ, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+  // Everything read and asked with nothing mapped or unmapped meanwhile: no allocation below.
+  static char text[1 << 20];
+  static uint64_t ats[64];
+  int nat = 0;
+  for (uint64_t a : {uint64_t{0}, uint64_t(uintptr_t(m)) - 1})
+    ats[nat++] = a;
+  for (int i = 0; i <= 6; ++i) ats[nat++] = uint64_t(uintptr_t(m)) + i * page, ats[nat++] = uint64_t(uintptr_t(m)) + i * page + 5;
+  ats[nat++] = uint64_t(uintptr_t(sh));
+  ats[nat++] = uint64_t(uintptr_t(&text));
+  ats[nat++] = ~uint64_t{0} - 1;
+  const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  size_t len = 0;
+  for (ssize_t got; (got = read(fd, text + len, sizeof text - len)) > 0;) len += static_cast<size_t>(got);
+  bool same = true, asked = true;
+  for (int i = 0; i < nat && asked; ++i) {
+    MapsReader q(ats[i], 0, ~uint64_t{0}), t(ats[i], 0, ~uint64_t{0});
+    const int got = q.query(fd);
+    if (got < 0) { asked = false; break; }
+    const bool found = t.take(text, len);
+    same = same && (got == 1) == found &&
+           (!found || (q.lo == t.lo && q.hi == t.hi && q.offset == t.offset && q.prot == t.prot && q.shared == t.shared));
+  }
+  close(fd);
+  munmap(m, 6 * page);
+  munmap(sh, page);
+  if (!asked) { printf("  skipped: the kernel has no PROCMAP_QUERY\n"); return; }
+  check(same, "the kernel's answer is the text's");
+}
+
 void test_notes() {
   std::mt19937 g(11);
   RegionNotes notes;
@@ -160,6 +202,7 @@ void test_threads() {
 int main() {
   printf("regiontest:\n");
   test_reader();
+  test_query();
   test_notes();
   test_threads();
   printf("regiontest: %s\n", g_fails ? "FAILED" : "all ok");

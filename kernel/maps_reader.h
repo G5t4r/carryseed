@@ -3,9 +3,27 @@
 // Finds in the text of /proc/self/maps, taken in pieces, the first mapping that ends above an
 // address, is not PROT_NONE and meets [guest_lo, guest_hi).
 #pragma once
+#include <errno.h>
+#include <sys/ioctl.h>
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+
+// Linux 6.11's PROCMAP_QUERY (include/uapi/linux/fs.h): an ioctl on a maps file that answers
+// for one mapping, so a lookup need not read the whole text. Declared here for headers older
+// than that kernel; the layout is the interface's.
+#ifndef PROCMAP_QUERY
+struct procmap_query {
+  uint64_t size, query_flags, query_addr;
+  uint64_t vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
+  uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
+  uint64_t vma_name_addr, build_id_addr;
+};
+#define PROCMAP_QUERY _IOWR('f', 17, struct procmap_query)
+#define PROCMAP_QUERY_VMA_SHARED 0x08
+#define PROCMAP_QUERY_COVERING_OR_NEXT_VMA 0x10
+#endif
 
 namespace idroid::memobj {
 
@@ -37,6 +55,31 @@ class MapsReader {
       text = nl + 1;
     }
     return false;
+  }
+
+  // The same mapping asked of the kernel (PROCMAP_QUERY) on an open maps file: 1 found (the
+  // fields below), 0 none, -1 the kernel cannot say (older than 6.11): then read the text.
+  int query(int fd) {
+    uint64_t addr = at_ > glo_ ? at_ : glo_;
+    for (;;) {
+      procmap_query q{};
+      q.size = sizeof q;
+      q.query_flags = PROCMAP_QUERY_COVERING_OR_NEXT_VMA;
+      q.query_addr = addr;
+      if (ioctl(fd, PROCMAP_QUERY, &q) != 0) return errno == ENOENT ? 0 : -1;
+      if (q.vma_start >= ghi_) return 0;
+      if (q.vma_end <= addr) return -1;  // (not an answer this asks for)
+      if (!(q.vma_flags & 7)) {  // PROT_NONE: passed over, as in the text
+        addr = q.vma_end;
+        continue;
+      }
+      lo = q.vma_start < glo_ ? glo_ : q.vma_start;
+      hi = q.vma_end;
+      prot = static_cast<int>(q.vma_flags & 7);
+      shared = (q.vma_flags & PROCMAP_QUERY_VMA_SHARED) != 0;
+      offset = q.vma_offset;
+      return 1;
+    }
   }
 
   uint64_t lo = 0, hi = 0, offset = 0;
