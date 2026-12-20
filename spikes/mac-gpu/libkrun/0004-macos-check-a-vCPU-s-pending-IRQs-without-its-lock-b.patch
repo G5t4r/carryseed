@@ -1,0 +1,388 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ryan Nair <ryan@swiftbyte.app>
+Date: Sun, 20 Dec 2026 06:35:28 -0800
+Subject: [PATCH] macos: check a vCPU's pending IRQs without its lock, borrow
+ the vCPU list on exit
+
+Every VM exit asked whether its vCPU had an IRQ pending by taking that
+vCPU's interrupt-controller lock, and cloned the Arc of the vCPU list
+twice. A flag beside the queue, set and cleared under the same lock as
+the queue, answers the question without the lock; the exit path borrows
+the list instead of cloning it.
+
+kevent(2) wait and control lists use stack arrays instead of a Vec per
+call (a heap list only past 64 events); the wait stays bounded at three
+seconds as before.
+
+From PR everettjf/carryseed#9 (patches 0004 and 0005), without its thread
+QoS changes and its change to the wait timeout.
+
+Signed-off-by: Everett <everettjf@live.com>
+---
+ src/devices/src/legacy/vcpu.rs | 80 +++++++++++++++++++---------------
+ src/hvf/src/lib.rs             |  8 ++--
+ src/utils/src/macos/epoll.rs   | 61 +++++++++++++++-----------
+ src/vmm/src/macos/vstate.rs    |  2 +-
+ 4 files changed, 87 insertions(+), 64 deletions(-)
+
+diff --git a/src/devices/src/legacy/vcpu.rs b/src/devices/src/legacy/vcpu.rs
+index a6d5a3db..9cb8433f 100644
+--- a/src/devices/src/legacy/vcpu.rs
++++ b/src/devices/src/legacy/vcpu.rs
+@@ -1,5 +1,6 @@
+ use crossbeam_channel::Sender;
+ use std::collections::VecDeque;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::Mutex;
+ 
+ use arch::aarch64::layout::VTIMER_IRQ;
+@@ -65,21 +66,46 @@ impl PerCPUInterruptControllerState {
+     }
+ }
+ 
++#[repr(align(128))]
++struct PerCpuSlot {
++    has_pending: AtomicBool,
++    state: Mutex<PerCPUInterruptControllerState>,
++}
++
++impl PerCpuSlot {
++    fn set_irq_common(&self, irq: u32) {
++        let mut st = self.state.lock().unwrap();
++        self.has_pending.store(true, Ordering::Release);
++        st.set_irq_common(irq);
++    }
++
++    fn get_pending_irq(&self) -> u32 {
++        let mut st = self.state.lock().unwrap();
++        let irq = st.get_pending_irq();
++        self.has_pending
++            .store(!st.pending_irqs.is_empty(), Ordering::Release);
++        irq
++    }
++}
++
+ pub struct VcpuList {
+     cpu_count: u64,
+-    vcpus: Vec<Mutex<PerCPUInterruptControllerState>>,
++    vcpus: Vec<PerCpuSlot>,
+ }
+ 
+ impl VcpuList {
+     pub fn new(cpu_count: u64) -> Self {
+         let mut vcpus = Vec::with_capacity(cpu_count as usize);
+         for vcpuid in 0..cpu_count {
+-            vcpus.push(Mutex::new(PerCPUInterruptControllerState {
+-                vcpuid,
+-                status: VcpuStatus::Running,
+-                pending_irqs: VecDeque::new(),
+-                wfe_sender: None,
+-            }));
++            vcpus.push(PerCpuSlot {
++                has_pending: AtomicBool::new(false),
++                state: Mutex::new(PerCPUInterruptControllerState {
++                    vcpuid,
++                    status: VcpuStatus::Running,
++                    pending_irqs: VecDeque::new(),
++                    wfe_sender: None,
++                }),
++            });
+         }
+ 
+         Self { cpu_count, vcpus }
+@@ -91,55 +117,46 @@ impl VcpuList {
+ 
+     pub fn set_irq_common(&self, vcpuid: u64, irq: u32) {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .set_irq_common(irq);
++        self.vcpus[vcpuid as usize].set_irq_common(irq);
+     }
+ 
+     pub fn set_sgi_irq(&self, vcpuid: u64, irq: u32) {
+         assert!(vcpuid < self.cpu_count);
+         assert!(irq < 16);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .set_irq_common(irq);
++        self.vcpus[vcpuid as usize].set_irq_common(irq);
+     }
+ 
+     pub fn register(&self, vcpuid: u64, wfe_sender: Sender<u32>) {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize].lock().unwrap().wfe_sender = Some(wfe_sender);
++        self.vcpus[vcpuid as usize].state.lock().unwrap().wfe_sender = Some(wfe_sender);
+     }
+ }
+ 
+ impl Vcpus for VcpuList {
+     fn set_vtimer_irq(&self, vcpuid: u64) {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .set_irq_common(VTIMER_IRQ);
++        self.vcpus[vcpuid as usize].set_irq_common(VTIMER_IRQ);
+     }
+ 
+     fn should_wait(&self, vcpuid: u64) -> bool {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize].lock().unwrap().should_wait()
++        self.vcpus[vcpuid as usize]
++            .state
++            .lock()
++            .unwrap()
++            .should_wait()
+     }
+ 
+     fn has_pending_irq(&self, vcpuid: u64) -> bool {
+         assert!(vcpuid < self.cpu_count);
+         self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .has_pending_irq()
++            .has_pending
++            .load(Ordering::Acquire)
+     }
+ 
+     fn get_pending_irq(&self, vcpuid: u64) -> u32 {
+         assert!(vcpuid < self.cpu_count);
+-        self.vcpus[vcpuid as usize]
+-            .lock()
+-            .unwrap()
+-            .get_pending_irq()
++        self.vcpus[vcpuid as usize].get_pending_irq()
+     }
+ 
+     fn handle_sysreg_read(&self, vcpuid: u64, reg: u32) -> Option<u64> {
+@@ -150,12 +167,7 @@ impl Vcpus for VcpuList {
+         }
+ 
+         match reg {
+-            SYSREG_ICC_IAR1_EL1 => Some(
+-                self.vcpus[vcpuid as usize]
+-                    .lock()
+-                    .unwrap()
+-                    .get_pending_irq() as u64,
+-            ),
++            SYSREG_ICC_IAR1_EL1 => Some(self.vcpus[vcpuid as usize].get_pending_irq() as u64),
+             SYSREG_ICC_PMR_EL1 => Some(0),
+             SYSREG_ICC_CTLR_EL1 => Some(
+                 (1 << ICC_CTLR_EL1_RSS_SHIFT)
+diff --git a/src/hvf/src/lib.rs b/src/hvf/src/lib.rs
+index 2c6d5d06..db2a5618 100644
+--- a/src/hvf/src/lib.rs
++++ b/src/hvf/src/lib.rs
+@@ -19,7 +19,7 @@ use std::arch::asm;
+ 
+ use std::convert::TryInto;
+ use std::fmt::{Display, Formatter};
+-use std::sync::{Arc, LazyLock};
++use std::sync::LazyLock;
+ use std::time::Duration;
+ 
+ #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+@@ -591,7 +591,7 @@ impl HvfVcpu<'_> {
+         }
+     }
+ 
+-    fn hvf_sync_vtimer(&mut self, vcpu_list: Arc<dyn Vcpus>) {
++    fn hvf_sync_vtimer(&mut self, vcpu_list: &dyn Vcpus) {
+         if !self.vtimer_masked {
+             return;
+         }
+@@ -635,7 +635,7 @@ impl HvfVcpu<'_> {
+         }
+     }
+ 
+-    pub fn run(&mut self, vcpu_list: Arc<dyn Vcpus>) -> Result<VcpuExit<'_>, Error> {
++    pub fn run(&mut self, vcpu_list: &dyn Vcpus) -> Result<VcpuExit<'_>, Error> {
+         let pending_irq = vcpu_list.has_pending_irq(self.vcpuid);
+ 
+         if let Some(mmio_read) = self.pending_mmio_read.take() {
+@@ -688,7 +688,7 @@ impl HvfVcpu<'_> {
+             }
+         }
+ 
+-        self.hvf_sync_vtimer(vcpu_list.clone());
++        self.hvf_sync_vtimer(vcpu_list);
+ 
+         let syndrome = self.vcpu_exit.exception.syndrome;
+         let ec = (syndrome >> 26) & 0x3f;
+diff --git a/src/utils/src/macos/epoll.rs b/src/utils/src/macos/epoll.rs
+index e2f92445..96da7cdc 100644
+--- a/src/utils/src/macos/epoll.rs
++++ b/src/utils/src/macos/epoll.rs
+@@ -7,7 +7,6 @@
+ use std::io;
+ use std::os::unix::io::{AsRawFd, RawFd};
+ use std::ptr;
+-use std::time::Duration;
+ 
+ use bitflags::bitflags;
+ use log::debug;
+@@ -171,7 +170,8 @@ impl Epoll {
+ 
+         match operation {
+             ControlOperation::Add | ControlOperation::Modify => {
+-                let mut kevs: Vec<Kevent> = Vec::new();
++                let mut kevs = [Kevent::default(); 2];
++                let mut n = 0usize;
+                 let clear = if eset.contains(EventSet::EDGE_TRIGGERED) {
+                     libc::EV_CLEAR
+                 } else {
+@@ -179,27 +179,29 @@ impl Epoll {
+                 };
+                 if eset.contains(EventSet::IN) {
+                     debug!("add fd in: {fd}");
+-                    kevs.push(Kevent::new(
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_READ,
+                         libc::EV_ADD | clear,
+                         event.u64,
+-                    ));
++                    );
++                    n += 1;
+                 }
+                 if eset.contains(EventSet::OUT) {
+                     debug!("add fd out: {fd}");
+-                    kevs.push(Kevent::new(
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_WRITE,
+                         libc::EV_ADD | clear,
+                         event.u64,
+-                    ));
++                    );
++                    n += 1;
+                 }
+                 let ret = unsafe {
+                     libc::kevent(
+                         self.queue,
+                         kevs.as_ptr() as *const libc::kevent,
+-                        kevs.len() as i32,
++                        n as i32,
+                         ptr::null_mut(),
+                         0,
+                         ptr::null(),
+@@ -208,46 +210,51 @@ impl Epoll {
+                 assert_eq!(ret, 0);
+             }
+             ControlOperation::Delete => {
+-                let mut kevs: Vec<Kevent> = Vec::new();
++                let mut kevs = [Kevent::default(); 2];
++                let mut n = 0usize;
+                 if eset.bits() == 0 {
+                     debug!("remove fd in and out: {fd}");
+-                    kevs.push(Kevent::new(
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_READ,
+                         libc::EV_DELETE,
+                         event.u64,
+-                    ));
+-                    kevs.push(Kevent::new(
++                    );
++                    n += 1;
++                    kevs[n] = Kevent::new(
+                         fd as usize,
+                         libc::EVFILT_WRITE,
+                         libc::EV_DELETE,
+                         event.u64,
+-                    ));
++                    );
++                    n += 1;
+                 } else {
+                     if eset.contains(EventSet::IN) {
+                         debug!("remove fd in: {fd}");
+-                        kevs.push(Kevent::new(
++                        kevs[n] = Kevent::new(
+                             fd as usize,
+                             libc::EVFILT_READ,
+                             libc::EV_DELETE,
+                             event.u64,
+-                        ));
++                        );
++                        n += 1;
+                     }
+                     if eset.contains(EventSet::OUT) {
+                         debug!("remove fd out: {fd}");
+-                        kevs.push(Kevent::new(
++                        kevs[n] = Kevent::new(
+                             fd as usize,
+                             libc::EVFILT_WRITE,
+                             libc::EV_DELETE,
+                             event.u64,
+-                        ));
++                        );
++                        n += 1;
+                     }
+                 }
+                 let _ = unsafe {
+                     libc::kevent(
+                         self.queue,
+                         kevs.as_ptr() as *const libc::kevent,
+-                        kevs.len() as i32,
++                        n as i32,
+                         ptr::null_mut(),
+                         0,
+                         ptr::null(),
+@@ -264,18 +271,22 @@ impl Epoll {
+         timeout: i32,
+         events: &mut [EpollEvent],
+     ) -> io::Result<usize> {
+-        let _tout = if timeout >= 0 {
+-            Some(Duration::from_millis(timeout as u64))
+-        } else {
+-            None
+-        };
+-
++        // The wait is bounded at three seconds whatever `timeout` asks, as before.
++        let _ = timeout;
++        let cap = max_events.min(events.len());
+         let ts = libc::timespec {
+             tv_sec: 3,
+             tv_nsec: 0,
+         };
+ 
+-        let mut kevs = vec![Kevent::default(); events.len()];
++        let mut stack_kevs = [Kevent::default(); 64];
++        let mut heap_kevs: Vec<Kevent>;
++        let kevs: &mut [Kevent] = if cap <= stack_kevs.len() {
++            &mut stack_kevs[..cap]
++        } else {
++            heap_kevs = vec![Kevent::default(); cap];
++            &mut heap_kevs[..]
++        };
+         debug!("kevs len: {}", kevs.len());
+         let ret = unsafe {
+             libc::kevent(
+@@ -283,7 +294,7 @@ impl Epoll {
+                 ptr::null(),
+                 0,
+                 kevs.as_mut_ptr() as *mut libc::kevent,
+-                max_events as i32,
++                cap as i32,
+                 &ts as *const libc::timespec,
+             )
+         };
+diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
+index f32080b1..19c0b235 100644
+--- a/src/vmm/src/macos/vstate.rs
++++ b/src/vmm/src/macos/vstate.rs
+@@ -477,7 +477,7 @@ impl Vcpu {
+     fn run_emulation(&mut self, hvf_vcpu: &mut HvfVcpu) -> Result<VcpuEmulation> {
+         let vcpuid = hvf_vcpu.id();
+ 
+-        match hvf_vcpu.run(self.vcpu_list.clone()) {
++        match hvf_vcpu.run(self.vcpu_list.as_ref()) {
+             Ok(exit) => match exit {
+                 VcpuExit::Breakpoint => {
+                     debug!("vCPU {vcpuid} breakpoint");
+-- 
+2.54.0 (Apple Git-157)
+
