@@ -32,6 +32,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreLocation/CoreLocation.h>
 #import <Foundation/Foundation.h>
+#include <stdatomic.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -990,8 +991,17 @@ static void springBoardAliveForHost(void) {
 }
 
 // "-front": says in kFrontApp which app is in front, for the host to tell an agent where it is.
+// SpringBoard answers it, so it is asked on a thread of its own, as "-alive" is: a SpringBoard
+// that hangs would otherwise hold the reader of the host's commands, and with it every later
+// command ("-run", "-respring") that could find out why or recover. One question at a time; a
+// "-front" while one waits gets that one's answer, when there is one.
 static void frontAppForHost(void) {
-  [frontApp() writeToFile:@(kFrontApp) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  static atomic_bool asking;
+  if (atomic_exchange(&asking, true)) return;
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    [frontApp() writeToFile:@(kFrontApp) atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    atomic_store(&asking, false);
+  });
 }
 
 @interface UIPasteboard : NSObject
