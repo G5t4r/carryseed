@@ -112,10 +112,13 @@ fwprep registry -root "$ROOT_DIR" || echo "fwprep registry failed; booting with 
 # WebKit draws pages on the GPU, as the firmware does (an older root may have bitmaps set).
 fwprep drawing -root "$ROOT_DIR" -accelerated=true
 
-# These helpers and the HAL driver target iPhoneOS. fwprep skips their jobs on watchOS/visionOS.
-if ! "$NO_IOS_HELPERS" && [ -f /opt/idroid/guest/idroid-dns ]; then
+# These helpers and the HAL driver target iPhoneOS; on a Vision Pro the DNS stand-in and the
+# installer are their visionOS builds (/opt/idroid/guest/xros). fwprep skips their jobs on watchOS.
+HELPERS=/opt/idroid/guest
+if "$VISION"; then HELPERS=/opt/idroid/guest/xros; fi
+if ! "$WATCH" && [ -f "$HELPERS/idroid-dns" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
-  cp -f /opt/idroid/guest/idroid-dns "$ROOT_DIR/usr/libexec/idroid-dns"
+  cp -f "$HELPERS/idroid-dns" "$ROOT_DIR/usr/libexec/idroid-dns"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-dns"
 fi
 
@@ -123,9 +126,9 @@ fi
 # result) starts unsaid: the last boot's would be taken for this one's.
 rm -f "$ROOT_DIR/private/var/idroid/home-ready" "$ROOT_DIR/private/var/idroid/front-app" \
   "$ROOT_DIR/private/var/idroid/paste-text" "$ROOT_DIR/private/var/idroid/paste-result"
-if ! "$NO_IOS_HELPERS" && [ -f /opt/idroid/guest/idroid-installd ]; then
+if ! "$WATCH" && [ -f "$HELPERS/idroid-installd" ]; then
   mkdir -p "$ROOT_DIR/usr/libexec"
-  cp -f /opt/idroid/guest/idroid-installd "$ROOT_DIR/usr/libexec/idroid-installd"
+  cp -f "$HELPERS/idroid-installd" "$ROOT_DIR/usr/libexec/idroid-installd"
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
 fi
 

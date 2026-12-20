@@ -15,6 +15,14 @@ rm -rf "$O/idroid-installd.dSYM"
 codesign -f -s - --entitlements guest/installer/entitlements.plist "$O/idroid-installd" 2>/dev/null
 ls -l "$O/idroid-installd"
 
+# The same daemon for an Apple Vision Pro (open, paste, development commands): visionOS's dyld
+# wants its own platform. What it asks of SpringBoard is looked up at run time and absent there.
+xcrun -sdk xros clang -target arm64e-apple-xros27.0 -O1 -g -Wall -fobjc-arc \
+  -framework Foundation -framework CoreLocation guest/installer/idroid-installd.m -o "$O/idroid-installd-xros"
+rm -rf "$O/idroid-installd-xros.dSYM"
+codesign -f -s - --entitlements guest/installer/entitlements.plist "$O/idroid-installd-xros" 2>/dev/null
+ls -l "$O/idroid-installd-xros"
+
 # Sileo's client for the package service (idroid-installd runs dpkg and apt for it).
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall \
   guest/installer/idroid-pkgclient.c -o "$O/idroid-pkgclient"

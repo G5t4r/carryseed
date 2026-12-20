@@ -2137,3 +2137,41 @@ func TestRefreshMacDefaultWallpaper(t *testing.T) {
 		}
 	})
 }
+
+// visionOS gets iDroid's jobs (their visionOS builds); watchOS does not.
+func TestOwnJobsByOS(t *testing.T) {
+	for _, c := range []struct {
+		product string
+		want    bool
+	}{{"xrOS", true}, {"Watch OS", false}, {"iPhone OS", true}} {
+		root := t.TempDir()
+		cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+		version := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+		for _, file := range []string{cache, version} {
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writePlist(version, map[string]any{"ProductName": c.product}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ensureOwnJobs(root); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		_, got := doc["LaunchDaemons"].(map[string]any)[installerJobKey]
+		if got != c.want {
+			t.Errorf("%s: installer job there = %v, want %v", c.product, got, c.want)
+		}
+	}
+}

@@ -10,9 +10,11 @@ require_helper() {
     fi
 }
 require_helper dns idroid-dns
+require_helper dns idroid-dns-xros
 require_helper audio iDroidAudio.driver/iDroidAudio
 require_helper audio iDroidAudio.driver/Info.plist
 require_helper installer idroid-installd
+require_helper installer idroid-installd-xros
 require_helper installer idroid-pkgclient
 require_helper installer libroot.dylib
 require_helper camera ISP.mediacapture camera
@@ -52,6 +54,8 @@ install -D /camera/ISP.mediacapture "$guest/ISP.mediacapture"
 cp -R /gpu "$guest/gpu"
 install -D /dns/idroid-dns "$guest/idroid-dns"
 install -D /installer/idroid-installd "$guest/idroid-installd"
+install -D /dns/idroid-dns-xros "$guest/xros/idroid-dns"
+install -D /installer/idroid-installd-xros "$guest/xros/idroid-installd"
 install -D /installer/idroid-pkgclient "$guest/idroid-pkgclient"
 install -D -m 755 /installer/libroot.dylib "$guest/libroot.dylib"
 for file in iDroidAudio Info.plist; do

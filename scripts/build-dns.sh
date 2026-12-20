@@ -11,6 +11,12 @@ xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -Wall -fb
 # Its entitlement lets it publish en0's service to configd as mobile (guest/dns/idroid-dns.c).
 codesign -f -s - --entitlements guest/dns/idroid-dns.entitlements "$O/idroid-dns"
 
+# The same daemon for an Apple Vision Pro: visionOS's dyld wants its own platform.
+xcrun -sdk xros clang -target arm64e-apple-xros27.0 -O1 -Wall -fblocks \
+  -framework CoreFoundation -framework SystemConfiguration \
+  guest/dns/idroid-dns.c -o "$O/idroid-dns-xros"
+codesign -f -s - --entitlements guest/dns/idroid-dns.entitlements "$O/idroid-dns-xros"
+
 xcrun -sdk macosx clang -arch arm64e -mmacosx-version-min=27.0 -O1 -Wall -fblocks \
   -framework CoreFoundation -framework SystemConfiguration \
   guest/dns/idroid-dns.c -o "$O/idroid-dns-mac"
