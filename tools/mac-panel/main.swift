@@ -4645,8 +4645,13 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     static let pasteItem = NSToolbarItem.Identifier("paste")
 
     private var toolbarCommands: [Command] {
-        guard vm.device.model.family == .watch else { return Self.commands }
-        return [Self.home, Self.sideButton]
+        switch vm.device.model.family {
+        case .watch: return [Self.home, Self.sideButton]
+        // A Vision Pro has no lock button: its top button takes photos and videos, which here,
+        // with no cameras, opens a viewfinder on a test pattern. It sleeps when taken off.
+        case .vision: return Self.commands.filter { $0.tag != 0x30 }
+        case .phone, .pad: return Self.commands
+        }
     }
 
     // The app's own Settings, at the far right after the device buttons, apart from them.
@@ -4771,7 +4776,10 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     @objc private func pressButton(_ sender: Any) {
-        press((sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0)
+        let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSToolbarItem)?.tag ?? 0
+        // A hidden menu item's shortcut still fires: a Vision Pro's has no Lock (toolbarCommands).
+        if tag == 0x30 && vm.device.model.family == .vision { return }
+        press(tag)
     }
 
     @objc private func pasteMacClipboardItem(_ sender: Any) {
@@ -5077,12 +5085,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
 
     func focus(_ controller: DeviceController?) {
         let watch = controller?.vm.device.model.family == .watch
+        let vision = controller?.vm.device.model.family == .vision
         for item in deviceActions {
             item.target = controller
             if item.tag == 0x30 {
                 let command = watch ? DeviceController.sideButton : DeviceController.lock
                 item.title = command.title
                 item.image = NSImage(systemSymbolName: command.symbol, accessibilityDescription: command.title)
+                item.isHidden = vision
             }
             if item.tag == 0xea || item.tag == 0xe9 { item.isHidden = watch }
         }

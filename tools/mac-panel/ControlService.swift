@@ -1534,6 +1534,11 @@ final class ControlService: @unchecked Sendable {
             guard let name = request["name"] as? String, let (page, usage) = Self.keys[name] else {
                 throw ControlError(message: "`key` needs \"name\": one of \(Self.keys.keys.sorted().joined(separator: ", ")).")
             }
+            // A Vision Pro has no lock button: its top button (what "lock" presses) takes a
+            // photo or video, and here, with no cameras, opens a viewfinder on a test pattern.
+            guard name != "lock" || device.family != "vision" else {
+                throw ControlError(message: "Apple Vision Pro has no lock button: its top button takes photos, which needs the headset's cameras. Nothing was pressed. Use \"home\" (the Digital Crown) to go to the Home View.")
+            }
             try permit(device, "press the key \(name)", request, label: nil)
             show(device, ControlMark(text: "Key \(name)", from: nil, to: nil))
             watching = link.watch()
