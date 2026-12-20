@@ -24,7 +24,7 @@
 ---
 
 Carryseed (carry + seed) is a seed you carry with you: the same iOS, planted on whichever computer
-you take it to. It was called Pipsill until its 0.1.0 release.
+you take it to.
 
 ## Thanks to iDroid
 
