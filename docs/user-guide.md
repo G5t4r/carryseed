@@ -158,9 +158,10 @@ view into a black room with the Home View floating in it.
 | Click | Pinch |
 | **Home** (toolbar) | Press the Digital Crown: the Home View comes up in front of open apps |
 
-Apps open as windows side by side. visionOS has no network yet, and agents
-cannot drive a Vision Pro yet (`carryseed open` and `tap` do nothing on it);
-see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
+Apps open as windows side by side, and Safari reaches the web. Agents drive a
+Vision Pro as they do an iPhone (`open`, `tap`, `type`), and its Settings has
+**Develop on this device** too. It has no packages or tweaks, and apps cannot
+be installed on it; see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ### iPhone Duo
 

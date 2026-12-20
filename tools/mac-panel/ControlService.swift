@@ -74,6 +74,7 @@ private let frameWord: UInt32 = 0x42464449     // IDFB
 private let powerWord: UInt32 = 0x57504449     // IDPW
 private let touchWord: UInt32 = 0x43544449     // IDTC
 private let keyWord: UInt32 = 0x594b4449       // IDKY
+private let pointerWord: UInt32 = 0x54504449   // IDPT
 private let picturesWord: UInt32 = 0x504E4449  // IDNP
 
 private struct ControlError: Error { let message: String }
@@ -989,7 +990,7 @@ final class ControlService: @unchecked Sendable {
 
     private func developing(_ op: String, _ request: [String: Any]) throws -> [String: Any] {
         let device = try device(request)
-        guard device.family != "watch", device.family != "vision" else { throw ControlError(message: "\(device.name) has no development commands.") }
+        guard device.family != "watch" else { throw ControlError(message: "\(device.name) has no development commands.") }
         guard device.develop || Self.developForced else {
             throw ControlError(message: "\(device.name) is not a device to develop on: the user turns on \"Develop on this device\" in its Settings > General in Carryseed, then restarts it.")
         }
@@ -1365,6 +1366,21 @@ final class ControlService: @unchecked Sendable {
         }
     }
 
+    // An Apple Vision Pro takes no touches: a pointer, as the window's mouse is, that looks at a
+    // point (buttons 0) and pinches (button 1 held). Phase as touch's: 0 down, 1 moved, 2 up.
+    private func point(_ link: ControlLink, _ phase: UInt32, _ p: CGPoint) throws {
+        if phase == 0 {
+            guard link.send(inputRecord(pointerWord, 0, 1, Float(p.x).bitPattern, Float(p.y).bitPattern)) else {
+                throw ControlError(message: "The device's panel is not connected.")
+            }
+            // visionOS lights what is looked at before a pinch lands on it.
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        guard link.send(inputRecord(pointerWord, phase == 2 ? 0 : 1, 1, Float(p.x).bitPattern, Float(p.y).bitPattern)) else {
+            throw ControlError(message: "The device's panel is not connected.")
+        }
+    }
+
     private func key(_ link: ControlLink, page: UInt32, usage: UInt32, down: Bool) throws {
         guard link.send(inputRecord(keyWord, page, usage, down ? 1 : 0, 0)) else {
             throw ControlError(message: "The device's panel is not connected.")
@@ -1454,10 +1470,14 @@ final class ControlService: @unchecked Sendable {
             return text(device, before).first { $0.box.insetBy(dx: -0.01, dy: -0.008).contains(p) }?.text
         }
         func quoted(_ text: String?) -> String { text.map { " \u{201C}\($0.prefix(40))\u{201D}" } ?? "" }
+        // A finger on the glass, or on a Vision Pro the pointer and a pinch.
+        func finger(_ phase: UInt32, _ p: CGPoint) throws {
+            if device.family == "vision" { try point(link, phase, p) } else { try touch(link, phase, p) }
+        }
         func tap(_ p: CGPoint, held: Double = 0.07) throws {
-            try touch(link, 0, p)
+            try finger(0, p)
             Thread.sleep(forTimeInterval: held)
-            try touch(link, 2, p)
+            try finger(2, p)
         }
         func chord(_ modifier: UInt32?, page: UInt32 = 7, _ usage: UInt32) throws {
             if let modifier { try key(link, page: 7, usage: modifier, down: true); Thread.sleep(forTimeInterval: 0.03) }
@@ -1499,17 +1519,17 @@ final class ControlService: @unchecked Sendable {
             watching = link.watch()
             let duration = min(10, max(0.05, number(request, "duration") ?? (op == "drag" ? 0.8 : 0.3)))
             let steps = max(4, Int(duration * 60))
-            try touch(link, 0, from)
+            try finger(0, from)
             // A drag picks the thing up first (a long press), and holds before letting go so it
             // is dropped, not flung.
             if op == "drag" { Thread.sleep(forTimeInterval: 0.7) }
             for step in 1...steps {
                 Thread.sleep(forTimeInterval: duration / Double(steps))
                 let t = Double(step) / Double(steps)
-                try touch(link, 1, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+                try finger(1, CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
             }
             if op == "drag" { Thread.sleep(forTimeInterval: 0.3) }
-            try touch(link, 2, to)
+            try finger(2, to)
         case "key":
             guard let name = request["name"] as? String, let (page, usage) = Self.keys[name] else {
                 throw ControlError(message: "`key` needs \"name\": one of \(Self.keys.keys.sorted().joined(separator: ", ")).")

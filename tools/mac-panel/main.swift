@@ -2562,7 +2562,7 @@ private final class Settings: NSObject {
             [NSGridCell.emptyContentView, NSStackView(views: [reveal, reset])],
         ]
         var general = rows
-        if vm.device.model.family != .watch && vm.device.model.family != .vision {
+        if vm.device.model.family != .watch {
             // A device to develop on: the `carryseed` command, and an agent through it, may
             // then reach inside this iOS (docs/tweak-development.md).
             develop.state = vm.device.bool(forKey: GuestVM.developKey) ? .on : .off
@@ -4652,7 +4652,7 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let nonIOS = vm.device.model.family == .watch || vm.device.model.family == .vision
         return [.flexibleSpace] + (vm.device.model.hasHinge ? [Self.foldItem, Self.hingeItem] : [])
             + (nonIOS ? [] : [Self.tiltItem]) + toolbarCommands.map(\.id)
-            + [.space] + (nonIOS ? [] : [Self.pasteItem]) + [Self.settingsItem]
+            + [.space] + (vm.device.model.family == .watch ? [] : [Self.pasteItem]) + [Self.settingsItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {

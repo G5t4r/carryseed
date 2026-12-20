@@ -92,14 +92,13 @@ Also known:
 - An Apple Vision Pro (since 0.10.20, from pull request #14) shows visionOS's Home View, and
   apps open from it as windows in front of a black room, with no cameras or eyes and hands to
   track: the Mac's pointer stands in for your eyes (hovering lights an icon) and a click for a
-  pinch. Still missing, each to be fixed in its own pull request:
-  - visionOS reaches no network: Safari says the Vision Pro is not connected to the Internet.
-  - Agents and scripts cannot drive it: `carryseed open` starts no app and `carryseed tap`
-    lands nowhere; only the window's mouse reaches it. Development commands (`exec`) are not
-    offered on it.
-  - Mindfulness's Get Started does not react to a click.
-  - `makod` stops and is started again over and over; nothing it does is missed so far.
-  It is tried on an M6 only so far.
+  pinch. Since 0.10.21 visionOS reaches the network (Safari loads pages), and agents drive it
+  as they do an iPhone: `open`, `tap`, `swipe` and `type` (any text) work, and so do Paste and
+  the development commands (`exec`, `push`, `pull`); before, it had none of these, as iDroid's
+  helpers in iOS (the DNS stand-in and the installer) were built for iOS alone. Mindfulness's
+  Get Started, which did not react without the network, starts a session. Still: `makod` stops
+  and is started again over and over (nothing it does is missed so far); it has no packages,
+  tweaks or app installs; and it is tried on an M6 only so far.
 - An iPhone Duo (since 0.6.6) folds and unfolds since 0.8.5 (Device > Unfold, or the button at
   the top of its window): the hinge, the inner screen and its touches are there, and the
   window takes the shape of the screen in use. Since 0.8.7 the hinge also stays anywhere in
