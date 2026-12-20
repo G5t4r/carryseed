@@ -1108,6 +1108,9 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	selectCodePatches(all[0])
 	var files []string
 	for _, p := range all {
+		if filepath.Base(p) == islandFile {
+			continue
+		}
 		if discardCacheFile(filepath.Base(p)) {
 			if err := os.Remove(p); err != nil {
 				return err
@@ -1152,6 +1155,9 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 		if err := os.WriteFile(filepath.Join(dir, plainNewerFile), []byte("1\n"), 0o644); err != nil {
 			return err
 		}
+	}
+	if err := islandCSSC(dir); err != nil {
+		return err
 	}
 	return saveRestoreFiles(dir)
 }
@@ -1315,6 +1321,9 @@ func patchCache(dir string) error {
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)
 		}
 	}
+	if err := islandCSSC(dir); err != nil {
+		return err
+	}
 	return saveRestoreFiles(dir)
 }
 
@@ -1391,6 +1400,10 @@ func cloneCache(src, dir string) error {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// 新缓存的跳转地址可能不同，不能复用旧的指令岛。
+	if err := os.Remove(filepath.Join(dir, islandFile)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	for _, p := range all {

@@ -284,6 +284,46 @@ bool sha3(mcontext_t& m, uint32_t insn) {
   return true;
 }
 
+// 移植自 tiann/iDroid 7998fc4，处理共享缓存以外的 CSSC 指令。
+bool cssc(mcontext_t& m, uint32_t insn) {
+  const bool wide = insn >> 31;
+  const unsigned rd = insn & 31, rn = (insn >> 5) & 31;
+  const uint64_t mask = wide ? ~0ull : 0xffffffffull;
+  const uint64_t n = (rn == 31 ? 0 : m.regs[rn]) & mask;
+  const auto sext = [&](uint64_t v) { return wide ? static_cast<int64_t>(v) : static_cast<int64_t>(static_cast<int32_t>(v)); };
+  uint64_t r;
+  if ((insn & 0x7ffffc00u) == 0x5ac01800u) {         // CTZ
+    r = n ? std::countr_zero(n) : (wide ? 64 : 32);
+  } else if ((insn & 0x7ffffc00u) == 0x5ac01c00u) {  // CNT
+    r = std::popcount(n);
+  } else if ((insn & 0x7ffffc00u) == 0x5ac02000u) {  // ABS
+    const int64_t v = sext(n);
+    r = static_cast<uint64_t>(v < 0 ? -static_cast<uint64_t>(v) : static_cast<uint64_t>(v));
+  } else {
+    unsigned opc;
+    uint64_t b;
+    if ((insn & 0x7fe0f000u) == 0x1ac06000u) {  // the register forms
+      opc = (insn >> 10) & 3;
+      const unsigned rm = (insn >> 16) & 31;
+      b = (rm == 31 ? 0 : m.regs[rm]) & mask;
+    } else if ((insn & 0x7ff00000u) == 0x11c00000u) {  // the immediate forms
+      opc = (insn >> 18) & 3;
+      const uint32_t imm8 = (insn >> 10) & 0xff;
+      b = (opc & 1) ? imm8 : static_cast<uint64_t>(static_cast<int64_t>(static_cast<int8_t>(imm8)));
+      b &= mask;
+    } else {
+      return false;
+    }
+    // opc: 0 SMAX, 1 UMAX, 2 SMIN, 3 UMIN.
+    const bool sign = !(opc & 1), min = opc & 2;
+    const bool less = sign ? sext(n) < sext(b) : n < b;
+    r = (less == min) ? n : b;
+  }
+  if (rd != 31) m.regs[rd] = r & mask;
+  m.pc += 4;
+  return true;
+}
+
 // FEAT_PAuth_LR and FEAT_CPA: an iPhone 18 Pro's generation is built with both, and of Apple's
 // processors only those of its own generation have them (a Mac's M6; not an M5, which has
 // everything else that generation uses). With the address keys off and CPA's checks off they do
@@ -427,6 +467,7 @@ bool emulate(ucontext_t* uc) {
     m.pc += 4;
     return true;
   }
+  if (cssc(m, insn)) return true;
   if (!g_jscvt && !g_address_pac && !g_generic_pac && !g_rcpc && !g_sha3 && !g_pauth_lr && !g_cpa) return false;
   if (plain_forms::plain_form(insn, lacks()) && rewrite_page(m.pc)) return true;
   if (g_jscvt && (insn & 0xfffffc00u) == 0x1e7e0000u)

@@ -62,7 +62,14 @@ struct DeviceModel: Decodable, Hashable {
     /// (hw.optional.arm.* sysctls): instructions its shared cache uses throughout, which
     /// Carryseed runs as they are.
     var missingCPUFeatures: [String] {
-        (Self.table.generations[generation]?.cpuFeatures ?? []).filter { !HostCPU.has($0) }
+        missingFeatures(in: Self.table)
+    }
+
+    // 仅 Duo 的固件已验证可通过指令转换兼容旧芯片。
+    func missingFeatures(in table: Table) -> [String] {
+        (table.generations[generation]?.cpuFeatures ?? []).filter {
+            !(identifier == "iPhone19,4" && $0 == "FEAT_CSSC") && !HostCPU.has($0)
+        }
     }
     /// Why this Mac cannot run the model, or nil where it can.
     var unavailable: String? {
@@ -143,8 +150,7 @@ func checkModels(_ arguments: [String]) -> Int32 {
         }
         guard !table.devices.isEmpty else { throw CocoaError(.fileNoSuchFile) }
         for model in table.devices {
-            let needs = table.generations[model.generation]?.cpuFeatures ?? []
-            let missing = needs.filter { !HostCPU.has($0) }
+            let missing = model.missingFeatures(in: table)
             let state = missing.isEmpty ? "available" : "unavailable (no \(missing.joined(separator: ", ")))"
             print("\(model.identifier)\t\(model.subtitle)\t\(model.panel.width)x\(model.panel.height)@\(model.panel.scale)x\t"
                   + "\(model.generation)\t\(state)")

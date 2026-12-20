@@ -85,6 +85,7 @@ bool is_subcache(const char* name) {
   size_t n = strlen(g_cache_name);
   if (strncmp(name, g_cache_name, n) != 0 || name[n] != '.') return false;
   const char* suffix = name + n + 1;
+  if (g_cache_name == kArm64eX1 && strcmp(suffix, "idroid-islands") == 0) return true;
   size_t digits = strspn(suffix, "0123456789");
   if (!digits) return false;
   suffix += digits;
