@@ -1065,11 +1065,23 @@ static NSString *const kPasteResult = @"/private/var/idroid/paste-result";
 // type, or what the Mac's user copied there), and says in kPasteResult whether it is there.
 // "-paste-image": the same for the PNG picture the host left in kPasteImage. The host's file
 // is removed at once.
+static void pasteNow(BOOL image, NSData *png, NSString *text);
+
 static void pasteFromHost(BOOL image) {
   NSString *file = image ? kPasteImage : kPasteText;
   NSData *png = image ? [NSData dataWithContentsOfFile:file] : nil;
   NSString *text = image ? nil : [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
   unlink(file.fileSystemRepresentation);
+  // The rest asks SpringBoard which app is in front (allowFrontAppToPaste), so it runs on a queue
+  // of its own, as "-run" does: a SpringBoard that hangs would otherwise hold the reader of the
+  // host's commands. One paste at a time, in the order they came.
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ queue = dispatch_queue_create("dev.idroid.installd.paste", DISPATCH_QUEUE_SERIAL); });
+  dispatch_async(queue, ^{ @autoreleasepool { pasteNow(image, png, text); } });
+}
+
+static void pasteNow(BOOL image, NSData *png, NSString *text) {
   NSString *result = image ? @"no picture" : @"no text";
   if (image ? png.length > 0 : text.length > 0) {
     static dispatch_once_t once;
