@@ -2,14 +2,24 @@
 
 // Prints every way a guest can learn a path, to catch host paths leaking in.
 #import <Foundation/Foundation.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <fts.h>
 #include <stdlib.h>
 #include <sys/attr.h>
 #include <sys/param.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int main(int argc, char** argv) {
+  // 两种查询都应返回错误，随后仍可正常访问目录。
+  struct stat st;
+  if (stat(NULL, &st) != -1 || errno != EFAULT ||
+      lstat(NULL, &st) != -1 || errno != EFAULT ||
+      stat("", &st) != -1 || errno != ENOENT) {
+    fprintf(stderr, "空路径查询返回了错误的结果\n");
+    return 1;
+  }
   const char* d = argc > 1 ? argv[1] : "/System/Library/HIDPlugins";
   char buf[MAXPATHLEN];
   printf("realpath %s\n", realpath(d, buf));

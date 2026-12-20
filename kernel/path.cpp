@@ -130,9 +130,11 @@ void fork_child() {
 
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out,
             const char* base, bool no_link_anywhere) {
+  // 空路径指针要向调用方返回地址错误，空字符串仍按路径不存在处理。
+  if (!guest) return darwin::EFAULT_;
   // pending: the rest of the path still to walk; out: the resolved guest prefix.
   char pending[kMax], out[kMax], link[kMax], tmp[kMax];
-  size_t plen = strlen(guest);
+  size_t plen = strnlen(guest, kMax);
   if (plen >= kMax) return darwin::ENAMETOOLONG_;
   if (plen == 0) return darwin::ENOENT_;
   memcpy(pending, guest, plen + 1);
