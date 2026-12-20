@@ -1336,6 +1336,23 @@ int collect(int kq, Kev* out, int max, uint64_t* data_top, uint64_t data_bottom,
     }
     if (got) { g_knotes[i].delivered++; record('E', kq, out[n]); ++n; }
   }
+  // A kqueue's descriptor (its eventfd) is readable while it has events to give, as XNU's is:
+  // signal_kq adds to the eventfd when a knote fires, and it is emptied here once none is
+  // left. Left full, a kqueue watched from another (EVFILT_READ on its descriptor, which is
+  // how libdispatch watches one) would wake its watcher for ever with nothing to collect.
+  Kq& q = g_kqs[kq];
+  if (q.fd >= 0 && !q.workq) {
+    bool pending = false;
+    for (uint16_t cur = q.knote_head; cur && !pending; cur = g_knotes[cur - 1].kq_next) {
+      const Knote& k = g_knotes[cur - 1];
+      pending = k.used && k.enabled && k.active;
+    }
+    if (!pending) {
+      uint64_t count;
+      ssize_t r = read(q.fd, &count, sizeof count);
+      (void)r;
+    }
+  }
   return n;
 }
 

@@ -1,0 +1,9 @@
+add user: 0
+watch inner: 0
+ready before trigger: 0
+ready after trigger: 1
+inner gives: 1
+inner gives again: 0
+ready after taken: 0
+level ready after taken: 0
+end: reached

@@ -61,3 +61,23 @@ What the baseline shows:
 
 - **A device that is doing nothing still keeps about one Mac core busy** (`krun-vm`). Taken up in 0.10.26.
 - **`vm_region` is about 44 times slower than XNU's**, and `stat` three to four times. Both are path and address-space lookups. Taken up in 0.10.27.
+
+## 0.10.26: an idle device no longer keeps a core busy
+
+The core was configd's. It watches a kqueue of file notifications from its main queue: libdispatch watches the kqueue's descriptor for EVFILT_READ, as it does for any descriptor.
+In ikernel that descriptor is an eventfd that grows each time one of the kqueue's knotes fires, and nothing ever emptied it.
+After the first notification it was readable for good, so configd collected nothing and was woken again, about 5,200 times a second.
+Its two threads and ikernel's waker took half a core in the guest, and the wake-ups (about 160,000 interrupts and 310,000 context switches a second in the VM) cost the rest.
+Now the eventfd is emptied once the kqueue has nothing left to give, as XNU's kqueue stops being readable; `tests/abi/kqreadable` records XNU's answer.
+
+Same Mac and device as above:
+
+| Measure | 0.10.24 | 0.10.26 |
+| --- | ---: | ---: |
+| Idle CPU, `krun-vm` | 104 % | 19.6 % |
+| Interrupts in the VM, a second | about 158,000 | about 1,850 |
+| Context switches in the VM, a second | about 314,000 | about 2,360 |
+
+What remains is mostly backboardd's compositor, which draws the still Home Screen about 10 times a second.
+On 0.10.26, an iPhone Duo device idles at 31 % (`krun-vm`) and 7 % (`gpu-host`), and an Apple Vision Pro device at 60 % and 20 %.
+
