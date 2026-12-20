@@ -1,0 +1,63 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Measuring performance
+
+A change made for speed comes with numbers taken the same way before and after it.
+`scripts/perf.py` takes them from a running device:
+
+```sh
+scripts/build-guest.sh                      # builds tests/perf/rtbench for iOS and for this Mac
+scripts/perf.py device="Test 14"            # idle CPU and rtbench on a running device
+scripts/perf.py device="Test 14" --start    # stops it first and times its start as well
+```
+
+It talks to the running app through the `carryseed` command, the same way an agent does.
+The benchmark is pushed into the device and run there, so the device needs **Develop on this device** on (Settings > General).
+Point `CARRYSEED_CONTROL_SOCKET` at a second app to measure a test copy without touching your own devices.
+
+What it reports:
+
+- **`start_s`**: seconds from `carryseed start` until the device is Running (the VM is up; iOS is still booting).
+- **`idle_cpu_percent`**: CPU used by the device's own processes, in percent of one core. `krun-vm` is the VM itself, guest Linux and iOS included. It is measured on the Home Screen with nothing happening, after `--settle` seconds (default 20), over `--idle` seconds (default 30).
+- **`rtbench_ms`**: `tests/perf/rtbench` inside the device (`ikernel`) and on this Mac (`xnu`), in milliseconds. Each loop runs three times and its fastest run counts.
+- **`rtbench_failed_calls`**: loops in which some calls failed; their times mean little.
+
+`rtbench` times the kernel calls iOS programs make most:
+
+- `getppid`, `stat` (a file, a deep path, a missing path), `open`/`close` and `getxattr`
+- `vm_region` walking the address space
+- Mach port allocation, a message to the program's own port, and an `EVFILT_USER` kevent
+- thread creation and `dispatch_apply`
+
+The XNU column shows how far each call has to go. It is not a target to match exactly: XNU checks permissions and sandboxing that ikernel does not, and ikernel answers some Mach calls inside the process.
+
+## Baseline: 0.10.24
+
+Measured on 2026-12-20: an iPhone 14 device on an Apple M6 Mac (2 performance and 4 efficiency cores, 32 GB) running macOS 27.3.
+The device had 8 vCPUs and 10 GB of memory.
+
+| Measure | 0.10.24 |
+| --- | ---: |
+| Start until Running | 4.4 s |
+| Idle CPU, `krun-vm` | 104 % |
+| Idle CPU, `gpu-host` | 0.5 % |
+| Idle CPU, `gvproxy` | 0.0 % |
+
+| `rtbench` (ms) | ikernel | XNU |
+| --- | ---: | ---: |
+| `getppid_100k` | 1.44 | 9.47 |
+| `stat_10k` | 25.45 | 8.18 |
+| `stat_deep_10k` | 34.85 | 8.55 |
+| `stat_missing_10k` | 20.65 | 5.90 |
+| `open_close_10k` | 18.96 | 63.27 |
+| `getxattr_10k` | 16.92 | 51.32 |
+| `vm_region_5k` | 90.77 | 2.05 |
+| `port_alloc_10k` | 0.95 | 2.37 |
+| `mach_msg_self_10k` | 0.56 | 2.41 |
+| `kevent_user_30k` | 5.97 | 5.72 |
+| `thread_create_join_200` | 8.30 | 2.70 |
+| `dispatch_apply_100x1k` | 0.22 | 0.15 |
+
+What the baseline shows:
+
+- **A device that is doing nothing still keeps about one Mac core busy** (`krun-vm`). Taken up in 0.10.26.
+- **`vm_region` is about 44 times slower than XNU's**, and `stat` three to four times. Both are path and address-space lookups. Taken up in 0.10.27.

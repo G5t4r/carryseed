@@ -25,6 +25,7 @@ export const pages = [
   { src: 'docs/vm.md', id: 'build', label: 'Build Carryseed', about: 'Build Carryseed yourself on an Apple Silicon Mac: the Linux VM, the kernel stand-in, the app, and packaging.' },
   { src: 'docs/development.md', id: 'development', label: 'Development & debugging', about: "Developing Carryseed: ikernel's flags and logs, running programs and tests on a device, and debugging guest processes." },
   { src: 'docs/building.md', id: 'building', label: 'Building components', about: "Building Carryseed's components one by one: toolchains, ikernel, fwprep, and the code that runs inside iOS." },
+  { src: 'docs/performance.md', id: 'performance', label: 'Measuring performance', about: "How Carryseed's speed is measured: a device's idle CPU, its start time, and a benchmark of kernel calls beside the Mac's own XNU." },
   { src: 'tests/abi/README.md', id: 'abi-tests', label: 'ABI tests', about: "The ABI tests: programs run on both a Mac's XNU and Carryseed's kernel, whose records must agree, and how to add one." },
   { src: 'docs/how-it-works.md', id: 'how-it-works', label: 'How it works', about: "How Carryseed runs Apple's unmodified iOS on a Mac without CPU emulation: a Linux VM, a stand-in for XNU, and the Mac's GPU through Metal." },
   { src: 'docs/mac-architecture.md', id: 'mac-architecture', label: 'Architecture on the Mac', about: 'The pieces of Carryseed on the Mac and how they connect: the app, the VM, the kernel stand-in, display, input and sound.' },

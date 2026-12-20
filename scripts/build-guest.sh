@@ -37,4 +37,12 @@ for src in tests/abi/*.c; do
   xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g "$src" -o "build/guest/abi-$name"
   xcrun -sdk macosx clang -arch arm64 -O1 -g "$src" -o "build/abi/xnu/$name"
 done
+# The microbenchmarks (tests/perf), likewise for iOS (perf-NAME, scripts/perf.sh runs them in a
+# device) and for this Mac (build/perf/xnu), whose numbers are XNU's own for comparison.
+mkdir -p build/perf/xnu
+for src in tests/perf/*.c; do
+  name=$(basename "${src%.c}")
+  xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O2 -g "$src" -o "build/guest/perf-$name"
+  xcrun -sdk macosx clang -arch arm64 -O2 -g "$src" -o "build/perf/xnu/$name"
+done
 ls build/guest

@@ -71,7 +71,7 @@ emulation:
 | `tools/` | `panel.py` (panel/audio client), `display-relay.c`, `gen_logo.py`, `gen_*_names.py` |
 | `fw/` | Firmware analysis (`isa_census.py`) |
 | `scripts/` | Build, deploy, boot, test, and symbolication scripts (`device.sh` defines `IDROID_TARGET`) |
-| `tests/` | `tests/guest/` (arm64e iOS self-checking tests), `tests/abi/` (programs run on both XNU and ikernel, whose records must agree), `tests/host/` (ikernel unit tests on device) and `tests/agent/` (how often a coding agent with the skill gets tasks done on a device; run by hand) |
+| `tests/` | `tests/guest/` (arm64e iOS self-checking tests), `tests/abi/` (programs run on both XNU and ikernel, whose records must agree), `tests/host/` (ikernel unit tests on device) and `tests/perf/` (`rtbench`, kernel-call timings for `scripts/perf.py`) and `tests/agent/` (how often a coding agent with the skill gets tasks done on a device; run by hand) |
 | `docs/` | Developer documentation (`architecture.md`, `building.md`, `development.md`, `gpu/`) |
 | `skills/` | Skills for users' coding agents: `carryseed/SKILL.md` teaches one to operate a device with the `carryseed` command; the Mac app carries it (`carryseed skill install`) and the site serves it at `/skills/carryseed/SKILL.md` |
 | `examples/` | Things for users to start from: `examples/tweaks/` holds small tweaks built with the iOS SDK alone and installed with `carryseed tweak install` (`docs/tweak-development.md`) |
@@ -149,4 +149,5 @@ Load only the document that matches your current task:
 | GPU root-cause analyses & driver workarounds (e.g. Adreno in-place attachment reads) | [docs/gpu/README.md](docs/gpu/README.md) |
 | Known user-facing bugs, device/kernel/CPU floors, GPU compatibility status | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
 | Checking a kernel behavior against real XNU, adding an ABI test, listing a deviation | [tests/abi/README.md](tests/abi/README.md) |
+| A change made for speed: measuring a device's idle CPU, start time and kernel-call timings before and after | [docs/performance.md](docs/performance.md) |
 | License exceptions, DCO sign-off, clean-room policy, trademark rules | [CONTRIBUTING.md](CONTRIBUTING.md), [TRADEMARKS.md](TRADEMARKS.md) |
