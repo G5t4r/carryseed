@@ -97,6 +97,7 @@ Cred& cred() {
 int32_t self_pid() { return 10; }
 int32_t guest_pid_of(int32_t host_pid) { return host_pid == getpid() ? self_pid() : -1; }
 uint64_t start_abstime_of(int32_t) { return 500; }
+bool is_kernel_fd(int fd) { return fd == 1000; }  // the log descriptor, kLogFd
 int snapshot_net(NetSnapshot* out, int max_out) {
   if (!out || max_out < 1) return 0;
   NetSnapshot s{};
