@@ -525,7 +525,6 @@ private final class AudioLink: @unchecked Sendable {
             #else
             engine.connect(source, to: engine.mainMixerNode, format: format)
             #endif
-            try engine.start()
         } catch {
             fputs("Audio output could not start: \(error)\n", stderr)
             return
@@ -544,12 +543,48 @@ private final class AudioLink: @unchecked Sendable {
         let samples = UnsafeMutablePointer<Int16>.allocate(capacity: buffer.samplesPerChunk)
         defer { samples.deallocate() }
         let count = buffer.samplesPerChunk * MemoryLayout<Int16>.stride
+        // The Mac's output runs only while there is sound: it starts at the first chunk that is
+        // not silence and pauses after two seconds of silence or of nothing at all (iOS sends
+        // nothing between its StopIO and the next StartIO), so a quiet device keeps no audio
+        // thread of the Mac's busy.
+        let quietLimit: UInt64 = 2_000_000_000
+        var running = false
         var heard = false
-        while readExactly(fd, into: samples, count: count) {
+        var lastSound = DispatchTime.now().uptimeNanoseconds
+        while true {
+            if running {
+                var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let r = poll(&ready, 1, Int32(quietLimit / 1_000_000))
+                if r < 0 && errno == EINTR { continue }
+                if r == 0 {
+                    engine.pause()
+                    running = false
+                    continue
+                }
+            }
+            guard readExactly(fd, into: samples, count: count) else { break }
+            let now = DispatchTime.now().uptimeNanoseconds
+            if (0..<buffer.samplesPerChunk).contains(where: { samples[$0] != 0 }) {
+                lastSound = now
+                if !running {
+                    do {
+                        try engine.start()
+                        running = true
+                    } catch {
+                        fputs("Audio output could not start: \(error)\n", stderr)
+                        return
+                    }
+                }
+                if !heard {
+                    fputs("Audio 127.0.0.1:\(port) playing \(header.first) Hz, \(header.second) channels\n", stderr)
+                    heard = true
+                }
+            }
+            guard running else { continue }
             buffer.enqueue(samples)
-            if !heard, (0..<buffer.samplesPerChunk).contains(where: { samples[$0] != 0 }) {
-                fputs("Audio 127.0.0.1:\(port) playing \(header.first) Hz, \(header.second) channels\n", stderr)
-                heard = true
+            if now - lastSound >= quietLimit {
+                engine.pause()
+                running = false
             }
         }
     }
