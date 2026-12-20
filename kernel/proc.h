@@ -68,6 +68,9 @@ bool image_of(int32_t pid, char* path, size_t cap, ExecImage* out);
 // Whether fd is the descriptor this process holds on its executable: the guest's close,
 // dup2 and spawn file actions leave it alone.
 bool is_image_fd(int fd);
+// Whether fd is one of ikernel's own descriptors (the log, fileport endpoints, the executable's
+// image): to the guest it is not open, so its calls on it fail with EBADF.
+bool is_kernel_fd(int fd);
 int32_t ppid_of(int32_t pid);
 // Default process group for launchd (pid 1).
 inline constexpr int32_t kProcessGroup = 1;

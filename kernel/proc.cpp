@@ -1373,7 +1373,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         memcpy(&nfd, act + 8, 4);
         uint64_t key = 0;
         int got = ipc::kobject_of(static_cast<uint32_t>(fd), &key) == mig::Kobj::kFileport ? fileport::copy(key) : -1;
-        if (got < 0 || nfd < 0 || nfd >= 1024 || fileport::is_endpoint(nfd) || is_image_fd(nfd)) {
+        if (got < 0 || nfd < 0 || nfd >= 1024 || is_kernel_fd(nfd)) {
           ILOG(kMissing, "posix_spawn %s: fileport %#x for descriptor %d: no file", gpath, fd, nfd);
           if (got >= 0) close(got);
           continue;
@@ -1388,11 +1388,11 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         }
         continue;
       }
-      if (type >= 0 && type <= 3 && (fileport::is_endpoint(fd) || is_image_fd(fd))) continue;
+      if (type >= 0 && type <= 3 && is_kernel_fd(fd)) continue;
       if (type == 2) {
         int nfd;
         memcpy(&nfd, act + 8, 4);
-        if (fileport::is_endpoint(nfd) || is_image_fd(nfd)) continue;
+        if (is_kernel_fd(nfd)) continue;
         if (nfd >= 0 && nfd < 1024) keep[nfd] = true;
       } else if (fd >= 0 && fd < 1024 && type != 1) keep[fd] = true;
       // POSIX_SPAWN_SETEXEC keeps this process's kevent state (no reset_after_fork): the
@@ -2060,6 +2060,10 @@ bool image_of(int32_t pid, char* path, size_t cap, ExecImage* out) {
 }
 
 bool is_image_fd(int fd) { return fd >= 0 && fd == g_image_fd; }
+
+bool is_kernel_fd(int fd) {
+  return fd == kLogFd || fileport::is_endpoint(fd) || is_image_fd(fd);
+}
 
 int32_t ppid_of(int32_t pid) {
   shm::Hold h(g->lock);

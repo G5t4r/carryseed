@@ -1,0 +1,5 @@
+aio_read: -1 errno 9
+aio_cancel: -1 errno 9
+sendmsg rights: -1 errno 9
+close: -1 errno 9
+end: reached
