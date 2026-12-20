@@ -3417,6 +3417,9 @@ final class LocationSync: NSObject, CLLocationManagerDelegate {
 
 @MainActor
 private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDelegate, NSMenuDelegate, NSMenuItemValidation {
+    /// A device window's title: "Carryseed - iPhone 18 Pro".
+    static func title(_ name: String) -> String { "Carryseed - " + name }
+
     unowned let app: AppDelegate
     private(set) var closing = false
     private lazy var location = LocationSync(vm: vm)
@@ -3509,11 +3512,12 @@ private final class DeviceController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.contentView = view
         window.delegate = self
         window.isReleasedWhenClosed = false
-        window.title = device.name
+        window.title = Self.title(device.name)
         window.collectionBehavior.insert(.fullScreenPrimary)
-        // A phone-shaped window is narrow: the title gives its room to the device buttons.
-        window.titleVisibility = .hidden
-        window.toolbarStyle = .unifiedCompact
+        // The title says which device the window is. A phone's or a watch's window is too
+        // narrow for it beside the device buttons: there it has a row of its own above them.
+        window.titleVisibility = .visible
+        window.toolbarStyle = device.model.family == .phone || device.model.family == .watch ? .expanded : .unifiedCompact
         let toolbar = NSToolbar(identifier: "Device")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -4974,7 +4978,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, HomeWindowDele
     }
 
     func devicesChanged() {
-        for controller in controllers.values { controller.window.title = controller.vm.device.name }
+        for controller in controllers.values { controller.window.title = DeviceController.title(controller.vm.device.name) }
         if let editing { settings?.window.title = "Settings for " + editing.vm.device.name }
         populate(openMenu)
         refreshDevices()
