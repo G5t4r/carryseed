@@ -1119,9 +1119,12 @@ def run_command(argv, user="root", timeout=60, cwd=None, fifo=None, data=None):
         raise ValueError("the program needs its full path")
     # A program of the packages named under /var/jb (the Mac's `exec sh=` asks for
     # /var/jb/usr/bin/sh) is in roothide's jbroot where the packages are roothide.
-    if argv[0].startswith("/var/jb/"):
+    if argv[0].startswith(("/var/jb/", "/private/var/jb/")):
         prefix = _jb_prefix(data)
-        if prefix and prefix != "/var/jb":
+        if prefix is None:
+            raise ValueError(PACKAGES_OFF)
+        argv = ["/var/jb" + argv[0][len("/private/var/jb"):]] + argv[1:] if argv[0].startswith("/private/") else argv
+        if prefix != "/var/jb":
             argv = [prefix + argv[0][len("/var/jb"):]] + argv[1:]
     if user not in ("root", "mobile"):
         raise ValueError('user must be "root" or "mobile"')
@@ -1167,10 +1170,17 @@ def kill_app(bundle, fifo=None, data=None):
     return _ask_installd(b"-kill " + bundle.encode() + b"\n", "kill-result", fifo, data, 5.0)
 
 
+# What the development commands say about the packages while they are off.
+PACKAGES_OFF = ("packages are off on this device: turn on Packages and Tweaks in "
+                "Carryseed's Settings, under Packages, and restart it")
+
+
 def _jb_prefix(data=None):
-    """Where the packages are, as iOS names it: /var/jb, or roothide's jbroot. None: no packages."""
+    """Where the packages are, as iOS names it: /var/jb, or roothide's jbroot. None: no packages,
+    or packages that are off this boot (Settings > Packages > Off keeps what is installed on the
+    disk, and nothing reaches it, these commands included)."""
     state = packages_state(data)
-    if not state.get("installed"):
+    if not state.get("installed") or not (state.get("sileo") or state.get("roothide")):
         return None
     if state.get("scheme") == "roothide":
         base = Path(data or DATA) / "root/private/var/containers/Bundle/Application"
@@ -1541,7 +1551,10 @@ def crash_words(root=None, lines=40, current=False):
 def tweak_folder(data=None):
     prefix = _jb_prefix(data)
     if prefix is None:
-        raise ValueError("packages are not set up on this device: turn on Packages and Tweaks first")
+        raise ValueError(PACKAGES_OFF)
+    # Rootless loads tweaks only with Tweaks on (RootHide's go into the apps picked for them).
+    if not packages_state(data).get("roothide") and not packages_state(data).get("tweaks"):
+        raise ValueError("tweaks are off on this device: turn on Tweaks in Carryseed's Settings, under Packages, and restart it")
     return prefix + "/usr/lib/TweakInject"
 
 
@@ -1684,7 +1697,7 @@ def install_deb(deb, fifo=None, data=None, root=None):
         raise ValueError("not a .deb file")
     prefix = _jb_prefix(data)
     if prefix is None:
-        raise ValueError("packages are not set up on this device: turn on Packages and Tweaks first")
+        raise ValueError(PACKAGES_OFF)
     place = f"{prefix}/tmp/carryseed-{secrets.token_hex(4)}.deb"
     push_file(place, deb, 0o644, "root", root)
 

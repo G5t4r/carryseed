@@ -160,8 +160,11 @@ both ways. Before 0.10.13 a command over ssh often stayed open after its output.
 ## Turn it off
 
 Choosing **Off** keeps what is installed: the packages stay where they are, and turning the same
-kind on again finds them as you left them (a package you removed stays removed). With packages off,
-iOS starts as it would without them.
+kind on again finds them as you left them (a package you removed stays removed). With packages off
+nothing of them runs: no tweak is loaded, their daemons are not started, their apps leave the Home
+Screen, and the `carryseed` command's tweak, package and `/var/jb` requests are refused (since
+0.10.18). Their files are still on the disk, though, in `/var/jb` (or RootHide's hidden folder),
+where a program in iOS that looks can see them. To have nothing of them left, remove them.
 
 ### Remove the packages
 

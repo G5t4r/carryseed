@@ -124,18 +124,22 @@ if ! "$WATCH" && [ -f /opt/idroid/guest/idroid-installd ]; then
   chmod 755 "$ROOT_DIR/usr/libexec/idroid-installd"
 fi
 
-if "$MODEL_PACKAGES" && [ -f /opt/idroid/guest/idroid-pkgclient ]; then
-  mkdir -p "$ROOT_DIR/usr/libexec"
-  cp -f /opt/idroid/guest/idroid-pkgclient "$ROOT_DIR/usr/libexec/idroid-pkgclient"
-  chmod 755 "$ROOT_DIR/usr/libexec/idroid-pkgclient"
-fi
-
-# Before fwprep jb, so a rootless boot can copy it into /var/jb/usr/lib.
-if "$MODEL_PACKAGES" && [ -f /opt/idroid/guest/libroot.dylib ]; then
-  mkdir -p "$ROOT_DIR/usr/libexec"
-  cp -f /opt/idroid/guest/libroot.dylib "$ROOT_DIR/usr/libexec/libroot.dylib"
-  chmod 755 "$ROOT_DIR/usr/libexec/libroot.dylib"
-fi
+# The packages' two helpers (the client their tools reach idroid-installd with, and libroot,
+# which fwprep jb copies into /var/jb/usr/lib), before fwprep jb runs: in iOS only on a boot with
+# packages on, so that with them off nothing of theirs is in iOS but what Off keeps on the disk.
+case ",${IDROID_PACKAGES:-}," in
+*,sileo,*|*,roothide,*) PACKAGES_ON=true ;;
+*) PACKAGES_ON=false ;;
+esac
+for helper in idroid-pkgclient libroot.dylib; do
+  if "$MODEL_PACKAGES" && "$PACKAGES_ON" && [ -f "/opt/idroid/guest/$helper" ]; then
+    mkdir -p "$ROOT_DIR/usr/libexec"
+    cp -f "/opt/idroid/guest/$helper" "$ROOT_DIR/usr/libexec/$helper"
+    chmod 755 "$ROOT_DIR/usr/libexec/$helper"
+  else
+    rm -f "$ROOT_DIR/usr/libexec/$helper"
+  fi
+done
 
 if ! "$WATCH" && [ -f /opt/idroid/guest/iDroidAudio.driver/iDroidAudio ] && [ -f /opt/idroid/guest/iDroidAudio.driver/Info.plist ]; then
   HAL_DIR="$ROOT_DIR/Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"

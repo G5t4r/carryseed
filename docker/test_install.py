@@ -44,7 +44,7 @@ class DevelopTests(unittest.TestCase):
         (self.root / "private/var/idroid").mkdir(parents=True)
         (self.root / "private/var/jb/usr/lib/TweakInject").mkdir(parents=True)
         (self.root / "var").symlink_to("private/var")
-        (self.data / "packages.json").write_text(json.dumps({"installed": True, "scheme": "rootless", "tweaks": True}))
+        (self.data / "packages.json").write_text(json.dumps({"installed": True, "scheme": "rootless", "sileo": True, "tweaks": True}))
 
     def test_guest_path_follows_ios_links_inside_the_root(self):
         self.assertEqual(panel.guest_path("/var/jb/usr/lib/x", self.root),
@@ -351,6 +351,29 @@ class DevelopTests(unittest.TestCase):
     def test_no_tweaks_without_packages(self):
         (self.data / "packages.json").write_text("{}")
         with self.assertRaises(ValueError):
+            panel.install_tweak("Demo", b"\xca\xfe\xba\xbe", b'{ Filter = { Bundles = ( "a.b" ); }; }', None, self.data, self.root)
+
+    def test_nothing_reaches_packages_that_are_off(self):
+        # Off in Settings > Packages, still installed: the commands leave /var/jb alone.
+        (self.data / "packages.json").write_text(json.dumps(
+            {"installed": True, "scheme": "rootless", "sileo": False, "tweaks": False}))
+        self.assertIsNone(panel._jb_prefix(self.data))
+        with self.assertRaisesRegex(ValueError, "packages are off"):
+            panel.install_tweak("Demo", b"\xca\xfe\xba\xbe", b'{ Filter = { Bundles = ( "a.b" ); }; }', None, self.data, self.root)
+        with self.assertRaisesRegex(ValueError, "packages are off"):
+            panel.run_command(["/var/jb/usr/bin/sh", "-c", "true"], data=self.data)
+        with self.assertRaisesRegex(ValueError, "packages are off"):
+            panel.run_command(["/private/var/jb/usr/bin/sh"], data=self.data)
+        with self.assertRaisesRegex(ValueError, "packages are off"):
+            panel.install_deb(b"!<arch>\n", None, self.data, self.root)
+        self.assertEqual(panel.list_tweaks(self.data, self.root), [])
+        self.assertFalse(any((self.root / "private/var/jb/usr/lib/TweakInject").iterdir()))
+
+    def test_no_loose_tweaks_with_tweaks_off(self):
+        (self.data / "packages.json").write_text(json.dumps(
+            {"installed": True, "scheme": "rootless", "sileo": True, "tweaks": False}))
+        self.assertEqual(panel._jb_prefix(self.data), "/var/jb")
+        with self.assertRaisesRegex(ValueError, "tweaks are off"):
             panel.install_tweak("Demo", b"\xca\xfe\xba\xbe", b'{ Filter = { Bundles = ( "a.b" ); }; }', None, self.data, self.root)
 
     def test_development_is_off_unless_the_device_was_started_with_it(self):
