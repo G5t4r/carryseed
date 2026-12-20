@@ -149,8 +149,8 @@ Button** to wake it.
 
 Choose **Apple Vision Pro** in New Device for visionOS 27.2.1 (24N124), added in
 0.10.20 by a contributor. Its first start downloads about 12 GB from Apple and
-needs about 40 GB of disk; it uses 8 GiB of memory. Its window is a 1280×720
-view into a black room with the Home View floating in it.
+needs about 40 GB of disk; it uses 8 GiB of memory. Its window is a 2560×1440
+view (1280×720 before 0.10.22) into a black room with the Home View floating in it.
 
 | On the Mac | On the Vision Pro |
 | --- | --- |

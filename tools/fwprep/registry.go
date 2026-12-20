@@ -703,6 +703,12 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 			fb.props.set("IOMFBNumLayers", vDict{{"MaxNumLayers", vU32(1)}, {"FullFrameRequired", vBool(true)}})
 		}
 		if vision {
+			// The virtual display's one timing is the model's panel (devices.json), the size
+			// visionOS draws its view of the room at.
+			w, h := 1280, 720
+			if p, ok := panelFor(cstr(m)); ok {
+				w, h = p[0], p[1]
+			}
 			fb.props.set("IOFBTransform", vU32(0))
 			fb.props.set("IOMFBUUID", vStr(displayUUID(dt, 0)))
 			fb.props.set("IOMFBDisplayRefresh", vU32(60))
@@ -731,11 +737,11 @@ func buildRegistry(dt *dtNode, camera bool) *regNode {
 				vDict{
 					{"ID", vU32(1)}, {"IsPreferred", vBool(true)}, {"IsVirtual", vBool(false)}, {"Score", vU32(1)},
 					{"HorizontalAttributes", vDict{
-						{"Active", vU32(1280)}, {"Total", vU32(1360)},
+						{"Active", vU32(uint32(w))}, {"Total", vU32(uint32(w + 80))},
 						{"PreciseSyncRate", vU32(60 << 16)}, {"SyncRate", vU32(60 << 16)},
 					}},
 					{"VerticalAttributes", vDict{
-						{"Active", vU32(720)}, {"Total", vU32(780)},
+						{"Active", vU32(uint32(h))}, {"Total", vU32(uint32(h + 60))},
 						{"PreciseSyncRate", vU32(60 << 16)}, {"SyncRate", vU32(60 << 16)},
 					}},
 					{"ColorModes", vArray{vU32(1)}},
@@ -1065,7 +1071,7 @@ const macRegistryVersion = "mac-3\n"
 const padRegistryVersion = "2\n"
 
 // And of an Apple Vision Pro's tree.
-const visionRegistryVersion = "vision-2\n"
+const visionRegistryVersion = "vision-3\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {

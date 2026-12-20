@@ -247,7 +247,7 @@
     "deviceTree": {"name": "Firmware/all_flash/DeviceTree.n301ap.im4p", "packed": 47094, "size": 47079},
     "system": {"name": "141-17569-169.dmg.aea", "size": 12348030976}
    },
-   "panel": {"width": 1280, "height": 720, "ppi": 144, "scale": 2},
+   "panel": {"width": 2560, "height": 1440, "ppi": 288, "scale": 2},
    "firstStart": {"downloadGB": 12, "diskGB": 40},
    "memoryMB": 8192,
    "capabilities": {"rotation": false, "camera": false, "appInstall": false, "packages": false, "homeSwipe": false}
