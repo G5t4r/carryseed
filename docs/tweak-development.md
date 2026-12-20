@@ -42,6 +42,10 @@ for Carryseed as a tweak development platform. Crash reports came in 0.9.11
    carryseed tweak setup
    ```
 
+   From 0.9.11 to 0.10.16 this stopped with "Unmet dependencies" on a device whose package
+   manager is Irisin; update Carryseed, or install ElleKit in Irisin from
+   `https://ellekit.space/`.
+
 ## A first tweak
 
 [`examples/tweaks/LockText`](https://github.com/everettjf/carryseed/tree/main/examples/tweaks/LockText)
