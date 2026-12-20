@@ -1503,6 +1503,13 @@ int map_entry(uint64_t index, uint64_t* addr_io, uint64_t size, uint64_t mask, u
   Entry e{};
   int file_id = static_cast<int>(index);
   uint64_t backing_size = 0;
+  // Hold a count on the backing entry from the lookup until the mapping is in place, as
+  // map_entry_remote does: once the lock is dropped, the caller's port may go away on another
+  // thread and collect() would then free mem-<file_id> before /proc/<pid>/maps shows it mapped.
+  struct Pin {
+    int id = 0;
+    ~Pin() { if (id > 0) port_gone(static_cast<uint64_t>(id)); }
+  } pin;
   {
     shm::Hold h(g->lock);
     if (index == 0 || index >= kEntries) return 4;
@@ -1515,6 +1522,8 @@ int map_entry(uint64_t index, uint64_t* addr_io, uint64_t size, uint64_t mask, u
       } else {
         backing_size = e.size;
       }
+      __atomic_add_fetch(&g->entries[file_id].ports, 1, __ATOMIC_ACQ_REL);
+      pin.id = file_id;
     }
   }
   if (!e.used) return 4;
