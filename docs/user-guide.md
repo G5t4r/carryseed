@@ -65,13 +65,14 @@ models you can add; each says what its first start downloads:
 | iPad mini | iPadOS 27.2.1 | Any Apple silicon Mac. 6th generation, Wi-Fi. |
 | iPad Air | iPadOS 27.2.1 | Any Apple silicon Mac. 11-inch (M4), Wi-Fi, 1640×2360. |
 | Apple Watch Series 9 | watchOS 27.2 | Any Apple silicon Mac. |
+| Apple Vision Pro | visionOS 27.2.1 | Any Apple silicon Mac (tried on an M6 so far). Mouse only; see below. |
 
 **Which models your Mac can run.** Carryseed runs iOS's code directly on the
 Mac's processor, so the Mac's chip must have the instructions that iOS is built
 with. The iPhone 18 Pro and iPhone Duo are built for a newer chip than the
 other models:
 
-| Mac's chip | iPhone 14, iPads, Apple Watch | iPhone 18 Pro, iPhone Duo | What the chip lacks |
+| Mac's chip | iPhone 14, iPads, Apple Watch, Apple Vision Pro | iPhone 18 Pro, iPhone Duo | What the chip lacks |
 | --- | --- | --- | --- |
 | M1, M2, M3, M4 | Yes | **No** | CSSC, PAuth_LR, CPA |
 | M5 | Yes | Yes, since 0.8.14 | PAuth_LR, CPA (Carryseed replaces them) |
@@ -143,6 +144,23 @@ iPhone, and uses 4 GiB of memory plus 2 GiB for graphics.
 
 Like a real watch, the screen goes dark when idle; press **Home** or **Side
 Button** to wake it.
+
+### Apple Vision Pro
+
+Choose **Apple Vision Pro** in New Device for visionOS 27.2.1 (24N124), added in
+0.10.20 by a contributor. Its first start downloads about 12 GB from Apple and
+needs about 40 GB of disk; it uses 8 GiB of memory. Its window is a 1280×720
+view into a black room with the Home View floating in it.
+
+| On the Mac | On the Vision Pro |
+| --- | --- |
+| Move the pointer | Look at something (it lights up) |
+| Click | Pinch |
+| **Home** (toolbar) | Press the Digital Crown: the Home View comes up in front of open apps |
+
+Apps open as windows side by side. visionOS has no network yet, and agents
+cannot drive a Vision Pro yet (`carryseed open` and `tap` do nothing on it);
+see [KNOWN-ISSUES.md](../KNOWN-ISSUES.md#carryseed-on-the-mac).
 
 ### iPhone Duo
 

@@ -129,6 +129,8 @@ Where several devices are running, add `device=NAME` (or the id) to every comman
   `"settled": false`. That is not an error.
 - The devices have no Apple Account, no App Store and no cellular service. Do not try to sign
   in to an Apple Account.
+- An Apple Vision Pro cannot be operated with this command yet: `open` and `tap` do nothing on
+  it and it has no development commands. Tell the user it takes the mouse in its window only.
 
 ## Developing a tweak
 
